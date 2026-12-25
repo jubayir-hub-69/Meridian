@@ -46,6 +46,9 @@ jobs:
       - name: Verify Soroban Protocol 30 wasm32v1-none contract builds
         run: stellar contract build
 
+      - name: Verify SEP-58 reproducible source archive (dry-run)
+        run: stellar contract build archive --dry-run
+
   web-and-server:
     name: Backend Syntax & Web Typecheck / Build
     runs-on: ubuntu-latest
@@ -79,3 +82,19 @@ jobs:
 
       - name: Build production web bundle
         run: npm run web:build
+
+      - name: Verify browser zero-secret x402 hygiene & no committed Stellar secrets
+        run: |
+          if git grep -n "agentSecretKey" -- web/src/lib/ web/src/pages/ web/src/context/ web/src/components/; then
+            echo "ERROR: agentSecretKey reference found in browser runtime source"
+            exit 1
+          fi
+          if [ -n "$(git ls-files .env)" ]; then
+            echo "ERROR: .env is tracked in git"
+            exit 1
+          fi
+          if git grep -nE "S[A-Z2-7]{55}" -- contracts/ server/ web/src/; then
+            echo "ERROR: Potential Stellar S... secret key found in source"
+            exit 1
+          fi
+          echo "Verified: 0 browser agentSecretKey references, .env untracked, 0 committed Stellar S... secrets."

@@ -3,10 +3,9 @@
 > **Zero-XLM Smart Account on Stellar Protocol 30 ("Bell") for cross-border freelancers & small businesses (instant Gasless Testnet Ed25519 Smart Account default onboarding in `localStorage` + optional WebAuthn Passkey hardware-backed Smart Account): Receive via CAP-84 `W...` invoices, Protect with FIPS-204 ML-DSA-65 post-quantum recovery & fail-closed 3-oracle guards, Grow idle Circle USDC on live XOXNO Lending, Pay suppliers in Circle EURC, and delegate bounded x402 autonomous AI agents via zero-secret browser AuthEntry signing. Real Stellar Testnet on-chain settlement — simulated/seeded Testnet counterparties (client invoice payer, treasury faucet, supplier keeper, seeded parity AMM pool, `localStorage` session key) explicitly disclosed.**
 
 [![Meridian CI](https://github.com/jubayir-hub-69/Meridian/actions/workflows/ci.yml/badge.svg)](https://github.com/jubayir-hub-69/Meridian/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-059669)](./LICENSE)
-[![Security Policy](https://img.shields.io/badge/Security-SECURITY.md-0F172A)](./SECURITY.md)
+[![GitHub License](https://img.shields.io/github/license/jubayir-hub-69/Meridian)](./LICENSE)
 
-*Target network: **Stellar Testnet only** (`Protocol 30 "Bell"`, `soroban-sdk 30.0.0`, unaudited hackathon prototype). Live CI status above; all quantitative claims below include reproducible verification commands.*
+*Target network: **Stellar Testnet only** (`Protocol 30 "Bell"`, `soroban-sdk 30.0.0`, unaudited hackathon prototype). Click the live CI badge above to inspect public GitHub Actions logs verifying `cargo test --workspace`, `cargo clippy -- -D warnings`, `stellar contract build`, SEP-58 archive dry-run, browser zero-secret hygiene, and TypeScript/Vite builds.*
 
 **Quick Links:** [5-Minute Judge Runbook (`JUDGE.md`)](./JUDGE.md) · [Live In-App Docs (local app `/docs` · source)](./web/src/pages/DocsPage.tsx) · [Security Policy (`SECURITY.md`)](./SECURITY.md) · [MIT License (`LICENSE`)](./LICENSE) · [CI Workflow](.github/workflows/ci.yml)
 
@@ -189,7 +188,7 @@ Meridian follows a strict zero-overclaim policy. Every feature is explicitly cla
 | **Non-Custodial, Zero-Admin XOXNO Lending Circle-USDC Yield Buffer (`MeridianDeFiRouter`)** | **Working on Testnet** | Yield Router `CDZUMBFK...` (`unverified/meridian-defi-router`); live supply & full clean withdraw on XOXNO Hub 1 Core. |
 | **Oracle-Guarded `USDC → EURC` Swap-and-Pay (`MeridianDeFiRouter` → Soroswap v1)** | **Working on Testnet** | Public Skewed Router `CDZUMBFK...` refuses skewed public pool (`#7021`); Parity Swap Router `CBYJB3D5...` (same WASM hash `73a0d618...`, unaudited) executes live EURC payout via a canonical Soroswap v1 pool seeded at live 3-oracle parity (maintained within `OracleGuard` bounds by an on-chain AMM rebalance keeper). |
 | **Optional Varial Wallet Browser Detection (`@stellar/varial-sdk`)** | **Detection / Read-Only** | Optional browser extension detection & classic public-key read **only** — does **not** perform browser transaction signing. |
-| **Responsive Fintech UI & Theme System** | **Working on Testnet** | 9 routes (`/`, `/tour`, `/invoices`, `/grow`, `/pay`, `/agents`, `/recovery`, `/proof`, `/docs`), Light / Dark / System theme switcher with FOUC prevention & forced-light QR codes, 0px overflow across Mobile (`390px`), Tablet (`768px`), and Desktop (`1440px`). |
+| **Responsive Fintech UI & Theme System** | **Working on Testnet** | 9 routes (`/`, `/tour`, `/invoices`, `/grow`, `/pay`, `/agents`, `/recovery`, `/proof`, `/docs`), topbar Light / Dark / System theme switcher with FOUC prevention & forced-light QR codes, and container-query responsive tables/cards for Mobile, Tablet, and Desktop viewports. |
 | **Confidential Tokens / Privacy-Preserving Balances** | **Roadmap (Not Shipped)** | Explicitly excluded from Testnet MVP; planned once Protocol-level confidential token primitives stabilize on Stellar. |
 | **Circle CCTP Cross-Chain USDC Bridging** | **Roadmap (Not Shipped)** | Planned for multi-chain freelancer settlement inflows; not built in MVP. |
 | **SEP-24 / Fiat Anchor Off-Ramps (Bank / Mobile Money)** | **Roadmap (Not Shipped)** | Planned for local fiat cash-out; not built in MVP. |
