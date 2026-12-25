@@ -59,17 +59,12 @@ import {
 // Search Matching Helper
 // ============================================================================
 
-function collectSubsectionSearchText(
-  chapter: DocChapter,
-  sub: DocSubsection
-): string {
-  const parts: string[] = [
-    chapter.title,
-    chapter.summary,
-    ...chapter.keywords,
-    sub.title,
-    ...sub.keywords,
-  ];
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function collectSubsectionSearchText(sub: DocSubsection): string {
+  const parts: string[] = [sub.title, ...sub.keywords];
 
   for (const block of sub.blocks) {
     switch (block.type) {
@@ -136,7 +131,7 @@ function collectSubsectionSearchText(
     }
   }
 
-  return parts.join(" ").toLowerCase();
+  return parts.join(" ").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 const SUBSECTION_SEARCH_INDEX = new Map<string, string>();
@@ -144,7 +139,7 @@ for (const chapter of DOC_CHAPTERS) {
   for (const sub of chapter.subsections) {
     SUBSECTION_SEARCH_INDEX.set(
       `${chapter.id}:${sub.id}`,
-      collectSubsectionSearchText(chapter, sub)
+      collectSubsectionSearchText(sub)
     );
   }
 }
@@ -310,12 +305,17 @@ function DocDataTable({ table }: { table: DocTable }) {
           {table.caption}
         </div>
       ) : null}
-      <div className="max-w-full overflow-x-auto">
-        <table className="w-full min-w-[520px] border-collapse text-left text-xs sm:text-sm">
+      <div
+        className="meridian-table-region meridian-scroll"
+        role="region"
+        tabIndex={0}
+        aria-label={table.caption || "Documentation reference table"}
+      >
+        <table className="meridian-responsive-table w-full border-collapse text-left text-xs sm:text-sm">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
               {table.headers.map((header) => (
-                <th key={header} className="px-4 py-2.5 whitespace-nowrap">
+                <th key={header} className="px-3.5 py-2.5">
                   {header}
                 </th>
               ))}
@@ -327,18 +327,25 @@ function DocDataTable({ table }: { table: DocTable }) {
                 key={`${rIdx}-${row[0]}`}
                 className="align-top transition-colors hover:bg-slate-50/70"
               >
-                {row.map((cell, cIdx) => (
-                  <td
-                    key={cIdx}
-                    className={`px-4 py-2.5 leading-relaxed ${
-                      monoSet.has(cIdx)
-                        ? "mono-num font-medium text-slate-900 whitespace-nowrap"
-                        : "text-slate-700"
-                    }`}
-                  >
-                    {cell}
-                  </td>
-                ))}
+                {row.map((cell, cIdx) => {
+                  const isMono = monoSet.has(cIdx);
+                  const keepSingleLine = isMono && cell.length <= 12;
+                  return (
+                    <td
+                      key={cIdx}
+                      data-label={table.headers[cIdx] ?? ""}
+                      className={`px-3.5 py-2.5 leading-relaxed ${
+                        isMono
+                          ? `mono-num font-medium text-slate-900 ${
+                              keepSingleLine ? "whitespace-nowrap" : "break-words"
+                            }`
+                          : "break-words text-slate-700"
+                      }`}
+                    >
+                      {cell}
+                    </td>
+                  );
+                })}
               </tr>
             ))}
           </tbody>
@@ -592,13 +599,17 @@ function ApiRoutesCatalog() {
 function StatusMatrixList({ items }: { items: DocStatusItem[] }) {
   return (
     <div className="min-w-0 max-w-full overflow-hidden rounded-xl border border-slate-200 bg-white">
-      <div className="max-w-full overflow-x-auto">
-        <table className="w-full min-w-[540px] border-collapse text-left text-xs sm:text-sm">
+      <div
+        className="meridian-table-region meridian-scroll"
+        role="region"
+        tabIndex={0}
+        aria-label="Honest Feature Status Matrix"
+      >
+        <table className="meridian-responsive-table w-full border-collapse text-left text-xs sm:text-sm">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              <th className="px-4 py-2.5">Capability</th>
-              <th className="px-4 py-2.5 whitespace-nowrap">Status</th>
-              <th className="px-4 py-2.5">Verification & Scope</th>
+              <th className="w-[38%] px-3.5 py-2.5">Capability &amp; Status</th>
+              <th className="w-[62%] px-3.5 py-2.5">Verification &amp; Scope</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -607,25 +618,28 @@ function StatusMatrixList({ items }: { items: DocStatusItem[] }) {
                 key={item.capability}
                 className="align-top transition-colors hover:bg-slate-50/70"
               >
-                <td className="px-4 py-3 font-medium text-slate-900">
-                  {item.capability}
+                <td data-label="Capability & Status" className="px-3.5 py-3">
+                  <p className="font-medium text-slate-900">{item.capability}</p>
+                  <div className="mt-1.5">
+                    {item.status === "Working on Testnet" ? (
+                      <StatusBadge variant="emerald" dot>
+                        Working on Testnet
+                      </StatusBadge>
+                    ) : item.status === "Detection / Read-Only" ? (
+                      <StatusBadge variant="indigo" dot>
+                        Detection / Read-Only
+                      </StatusBadge>
+                    ) : (
+                      <StatusBadge variant="amber">
+                        Roadmap (Not Shipped)
+                      </StatusBadge>
+                    )}
+                  </div>
                 </td>
-                <td className="px-4 py-3 whitespace-nowrap">
-                  {item.status === "Working on Testnet" ? (
-                    <StatusBadge variant="emerald" dot>
-                      Working on Testnet
-                    </StatusBadge>
-                  ) : item.status === "Detection / Read-Only" ? (
-                    <StatusBadge variant="indigo" dot>
-                      Detection / Read-Only
-                    </StatusBadge>
-                  ) : (
-                    <StatusBadge variant="amber">
-                      Roadmap (Not Shipped)
-                    </StatusBadge>
-                  )}
-                </td>
-                <td className="px-4 py-3 leading-relaxed text-slate-600">
+                <td
+                  data-label="Verification & Scope"
+                  className="px-3.5 py-3 leading-relaxed break-words text-slate-600"
+                >
                   {item.notes}
                 </td>
               </tr>
@@ -749,7 +763,7 @@ export function DocsPage() {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [mobileTocOpen, setMobileTocOpen] = useState<boolean>(false);
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const normalizedQuery = searchQuery.trim().replace(/\s+/g, " ").toLowerCase();
   const isSearching = normalizedQuery.length > 0;
 
   const liveContractIds = useMemo(
@@ -766,20 +780,53 @@ export function DocsPage() {
 
   const searchMatches = useMemo(() => {
     if (!isSearching) return [];
-    const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
 
-    const matched: { chapter: DocChapter; subsections: DocSubsection[] }[] = [];
+    // Pass 1: Exact phrase match with word boundaries so "1 Circle USDC" matches
+    // exact "1 Circle USDC" without falsely matching "0.01 Circle USDC" or "16 ... Circle ... USDC".
+    const exactPhraseRx = new RegExp(
+      `(?:^|[^a-z0-9])${escapeRegExp(normalizedQuery)}(?:$|[^a-z0-9])`
+    );
+    const exactMatched: { chapter: DocChapter; subsections: DocSubsection[] }[] = [];
     for (const chapter of DOC_CHAPTERS) {
       const matchingSubs = chapter.subsections.filter((sub) => {
         const haystack =
           SUBSECTION_SEARCH_INDEX.get(`${chapter.id}:${sub.id}`) ?? "";
-        return tokens.every((tok) => haystack.includes(tok));
+        return exactPhraseRx.test(haystack);
       });
       if (matchingSubs.length > 0) {
-        matched.push({ chapter, subsections: matchingSubs });
+        exactMatched.push({ chapter, subsections: matchingSubs });
       }
     }
-    return matched;
+    if (exactMatched.length > 0) {
+      return exactMatched;
+    }
+
+    // Pass 2: Word-boundary token match for non-adjacent multi-word queries (e.g. "x402 revoke").
+    // Short/numeric tokens require full token boundaries so "1" never matches "1001" or "v0.1.0".
+    const tokens = normalizedQuery.split(" ").filter(Boolean);
+    const tokenRegexes = tokens.map((tok) => {
+      const escaped = escapeRegExp(tok);
+      const isShortOrNumeric = tok.length <= 2 || /^\d+$/.test(tok);
+      return isShortOrNumeric
+        ? new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`)
+        : new RegExp(`(?:^|[^a-z0-9])${escaped}`);
+    });
+
+    const tokenMatched: { chapter: DocChapter; subsections: DocSubsection[] }[] = [];
+    for (const chapter of DOC_CHAPTERS) {
+      const chapterTitleLower = chapter.title.toLowerCase();
+      const matchingSubs = chapter.subsections.filter((sub) => {
+        const haystack =
+          SUBSECTION_SEARCH_INDEX.get(`${chapter.id}:${sub.id}`) ?? "";
+        return tokenRegexes.every(
+          (rx) => rx.test(haystack) || rx.test(chapterTitleLower)
+        );
+      });
+      if (matchingSubs.length > 0) {
+        tokenMatched.push({ chapter, subsections: matchingSubs });
+      }
+    }
+    return tokenMatched;
   }, [isSearching, normalizedQuery]);
 
   const totalMatchingSubsections = useMemo(
@@ -947,9 +994,9 @@ export function DocsPage() {
       </div>
 
       {/* Main Responsive 2-Column Documentation Workspace */}
-      <div className="flex min-w-0 items-start gap-8">
+      <div className="flex min-w-0 items-start gap-6">
         {/* Desktop (lg+): Sticky Left TOC + Instant Search */}
-        <aside className="hidden w-64 shrink-0 lg:sticky lg:top-20 lg:block lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto lg:pr-2">
+        <aside className="hidden w-56 shrink-0 lg:sticky lg:top-20 lg:block lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto lg:pr-2">
           <div className="space-y-4">
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -1046,8 +1093,8 @@ export function DocsPage() {
           </div>
         </aside>
 
-        {/* Crisp Readable Prose Column (`max-w-3xl`) */}
-        <article className="min-w-0 flex-1 max-w-3xl space-y-6">
+        {/* Crisp Readable Prose Column */}
+        <article className="min-w-0 flex-1 max-w-4xl space-y-6">
           {isSearching ? (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/60 px-4 py-3 text-xs text-slate-700">

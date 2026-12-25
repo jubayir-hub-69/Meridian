@@ -133,6 +133,13 @@ export function ProofPage() {
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [txScope, setTxScope] = useState<"session" | "account">("session");
+  const [scopeUserSelected, setScopeUserSelected] = useState<boolean>(false);
+
+  // Reset manual tab override when switching active accounts
+  useEffect(() => {
+    setScopeUserSelected(false);
+    setTxScope("session");
+  }, [activeAccount?.contractId]);
 
   const activeSessionTxs = activeAccount
     ? currentSessionTxs.filter(
@@ -140,10 +147,12 @@ export function ProofPage() {
       )
     : currentSessionTxs;
 
-  // Auto-show recorded active-account history when opening /proof in a fresh tab
-  // where sessionStorage is new but the saved account already has recorded Testnet txs.
-  const effectiveScope =
-    txScope === "session" && activeSessionTxs.length === 0 && accountTxs.length > 0
+  // Auto-show recorded active-account history on initial load in a fresh tab where
+  // sessionStorage has 0 txs yet — while ALWAYS honoring explicit clicks on "This Session (0)".
+  const effectiveScope: "session" | "account" =
+    !scopeUserSelected &&
+    activeSessionTxs.length === 0 &&
+    accountTxs.length > 0
       ? "account"
       : txScope;
   const displayedSessionTxs =
@@ -302,51 +311,53 @@ export function ProofPage() {
             <span>Verifying contract WASM hashes on Stellar Testnet...</span>
           </div>
         ) : proof ? (
-          <div className="meridian-scroll overflow-x-auto">
-            <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+          <div
+            className="meridian-table-region meridian-scroll"
+            role="region"
+            tabIndex={0}
+            aria-label="5 Deployed Meridian Protocol 30 Contracts"
+          >
+            <table className="meridian-responsive-table meridian-responsive-table-wide w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  <th className="px-5 py-3">Contract & Role</th>
-                  <th className="px-4 py-3">Contract ID</th>
-                  <th className="px-4 py-3">Stellar Registry</th>
-                  <th className="px-4 py-3">WASM SHA-256</th>
-                  <th className="px-5 py-3 text-right">On-Chain Check</th>
+                  <th className="px-4 py-3">Contract &amp; Registry</th>
+                  <th className="px-3 py-3">Contract ID</th>
+                  <th className="px-3 py-3">WASM SHA-256</th>
+                  <th className="px-4 py-3 text-right whitespace-nowrap">On-Chain Check</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {proof.contracts.map((c) => (
                   <tr key={c.contractId} className="hover:bg-slate-50/60">
-                    <td className="px-5 py-3.5 align-top">
+                    <td data-label="Contract & Registry" className="px-4 py-3.5 align-top">
                       <p className="font-semibold text-slate-900">{c.name}</p>
-                      <p className="mt-0.5 max-w-xs text-[11px] leading-relaxed text-slate-500">
-                        {c.role}
-                      </p>
-                    </td>
-                    <td className="px-4 py-3.5 align-top">
-                      <AddressPill
-                        address={c.contractId}
-                        explorerUrl={c.explorerUrl}
-                        prefixChars={6}
-                        suffixChars={5}
-                      />
-                    </td>
-                    <td className="px-4 py-3.5 align-top">
                       <a
                         href={proof.stellarRegistry.explorerUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="mono-num inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-700 hover:text-[#1E3A8A]"
+                        className="mono-num mt-1 inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-slate-700 hover:text-[#1E3A8A]"
                       >
                         <span>{c.registryName}</span>
                         <ExternalLink className="h-3 w-3 shrink-0" />
                       </a>
+                      <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                        {c.role}
+                      </p>
                     </td>
-                    <td className="px-4 py-3.5 align-top">
+                    <td data-label="Contract ID" className="px-3 py-3.5 align-top">
+                      <AddressPill
+                        address={c.contractId}
+                        explorerUrl={c.explorerUrl}
+                        prefixChars={5}
+                        suffixChars={4}
+                      />
+                    </td>
+                    <td data-label="WASM SHA-256" className="px-3 py-3.5 align-top">
                       {c.wasmSha256 ? (
                         <AddressPill
                           address={c.wasmSha256}
-                          prefixChars={8}
-                          suffixChars={6}
+                          prefixChars={6}
+                          suffixChars={4}
                         />
                       ) : (
                         <span className="text-slate-400">Unavailable</span>
@@ -357,7 +368,7 @@ export function ProofPage() {
                         </p>
                       ) : null}
                     </td>
-                    <td className="px-5 py-3.5 text-right align-top">
+                    <td data-label="On-Chain Check" className="px-4 py-3.5 text-right align-top whitespace-nowrap">
                       <StatusBadge
                         variant={c.wasmVerifiedOnChain ? "emerald" : "amber"}
                         dot
@@ -469,40 +480,52 @@ export function ProofPage() {
         subtitle="Zero overclaims: every shipped capability is backed by live Testnet transactions; unbuilt items are explicitly listed as Roadmap."
         padding="none"
       >
-        <div className="meridian-scroll overflow-x-auto">
-          <table className="w-full min-w-[700px] border-collapse text-left text-xs">
+        <div
+          className="meridian-table-region meridian-scroll"
+          role="region"
+          tabIndex={0}
+          aria-label="Honest Status Matrix"
+        >
+          <table className="meridian-responsive-table w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                <th className="px-5 py-3">Capability</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">On-Chain Mechanism</th>
-                <th className="px-5 py-3">Honest Notes & Limits</th>
+                <th className="w-[30%] px-4 py-3">Capability &amp; Status</th>
+                <th className="w-[32%] px-3 py-3">On-Chain Mechanism</th>
+                <th className="w-[38%] px-4 py-3">Honest Notes &amp; Limits</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {HONEST_STATUS_MATRIX.map((row) => (
                 <tr key={row.capability} className="hover:bg-slate-50/60">
-                  <td className="px-5 py-3.5 font-medium text-slate-900">
-                    {row.capability}
+                  <td data-label="Capability & Status" className="px-4 py-3.5 align-top">
+                    <p className="font-medium text-slate-900">{row.capability}</p>
+                    <div className="mt-1.5">
+                      <StatusBadge
+                        variant={
+                          row.status === "Working on Testnet"
+                            ? "emerald"
+                            : row.status === "Detection / Read-Only"
+                              ? "indigo"
+                              : "neutral"
+                        }
+                        dot
+                      >
+                        {row.status}
+                      </StatusBadge>
+                    </div>
                   </td>
-                  <td className="px-4 py-3.5">
-                    <StatusBadge
-                      variant={
-                        row.status === "Working on Testnet"
-                          ? "emerald"
-                          : row.status === "Detection / Read-Only"
-                            ? "indigo"
-                            : "neutral"
-                      }
-                      dot
-                    >
-                      {row.status}
-                    </StatusBadge>
-                  </td>
-                  <td className="px-4 py-3.5 font-mono text-[11px] text-slate-600">
+                  <td
+                    data-label="On-Chain Mechanism"
+                    className="px-3 py-3.5 align-top font-mono text-[11px] leading-relaxed break-words text-slate-600"
+                  >
                     {row.mechanism}
                   </td>
-                  <td className="px-5 py-3.5 text-slate-600">{row.notes}</td>
+                  <td
+                    data-label="Honest Notes & Limits"
+                    className="px-4 py-3.5 align-top leading-relaxed text-slate-600"
+                  >
+                    {row.notes}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -528,10 +551,19 @@ export function ProofPage() {
         }
         headerAction={
           activeAccount ? (
-            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-medium">
+            <div
+              role="tablist"
+              aria-label="Transaction history scope"
+              className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-medium"
+            >
               <button
                 type="button"
-                onClick={() => setTxScope("session")}
+                role="tab"
+                aria-selected={effectiveScope === "session"}
+                onClick={() => {
+                  setScopeUserSelected(true);
+                  setTxScope("session");
+                }}
                 className={`rounded-md px-2.5 py-1 transition-colors ${
                   effectiveScope === "session"
                     ? "bg-white text-slate-900 shadow-xs"
@@ -542,7 +574,12 @@ export function ProofPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setTxScope("account")}
+                role="tab"
+                aria-selected={effectiveScope === "account"}
+                onClick={() => {
+                  setScopeUserSelected(true);
+                  setTxScope("account");
+                }}
                 className={`rounded-md px-2.5 py-1 transition-colors ${
                   effectiveScope === "account"
                     ? "bg-white text-slate-900 shadow-xs"
@@ -584,10 +621,24 @@ export function ProofPage() {
             ))}
           </ul>
         ) : (
-          <div className="px-5 py-6 text-xs text-slate-500">
-            No transactions executed in this browser session yet for the active
-            account. Verified baseline proofs from prior Testnet verification
-            runs are listed separately below.
+          <div className="flex flex-col gap-3 px-5 py-6 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between">
+            <p className="leading-relaxed">
+              {effectiveScope === "session"
+                ? "No transactions executed in this browser tab session yet for the active account. Run any live flow to populate this tab, or inspect prior recorded transactions."
+                : "No transactions recorded yet in this browser for the active account. Verified baseline proofs from prior Testnet verification runs are listed below."}
+            </p>
+            {effectiveScope === "session" && accountTxs.length > 0 ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setScopeUserSelected(true);
+                  setTxScope("account");
+                }}
+              >
+                View Active Account ({accountTxs.length})
+              </Button>
+            ) : null}
           </div>
         )}
       </Card>
