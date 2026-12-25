@@ -515,9 +515,9 @@ export function InvoicesPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Receive · Protocol 30 CAP-84"
+        eyebrow="Receive · CAP-84"
         title="Muxed Invoices"
-        subtitle="Issue on-chain Circle USDC invoices with unique Protocol 30 CAP-84 W... contract addresses and scannable SEP-7 QR codes. Incoming direct transfers are detected live via Soroban RPC events and reconciled on-chain."
+        subtitle="Create Circle USDC invoices with unique W... addresses, SEP-7 QR codes, and live RPC reconciliation."
         badge={
           <StatusBadge variant="indigo" dot>
             CAP-84 W... Routing
@@ -616,7 +616,7 @@ export function InvoicesPage() {
       {/* Create Invoice Form */}
       <Card
         title="Create On-Chain CAP-84 Invoice"
-        subtitle="Creates an on-chain Circle USDC invoice gaslessly and allocates a unique W... muxed address and scannable SEP-7 QR code."
+        subtitle="Mints a unique W... muxed address and SEP-7 QR code gaslessly."
         headerAction={
           <AddressPill
             label="InvoiceRouter"
@@ -724,15 +724,15 @@ export function InvoicesPage() {
               Live On-Chain Invoices
             </h2>
             <p className="text-xs text-slate-500">
-              Each invoice maps its numeric ID directly to a CAP-84{" "}
+              Invoice IDs increment globally across Stellar Testnet; direct{" "}
               <code className="rounded bg-slate-100 px-1 py-0.5 text-[11px]">
                 W...
               </code>{" "}
-              muxed address and scans live Soroban SAC{" "}
+              transfers match via RPC{" "}
               <code className="rounded bg-slate-100 px-1 py-0.5 text-[11px]">
                 to_muxed_id
-              </code>{" "}
-              transfer events.
+              </code>
+              .
             </p>
           </div>
           {invoicesData?.scanWindow ? (
@@ -1054,16 +1054,12 @@ export function InvoicesPage() {
                             </Button>
                           </div>
                           <p className="text-[11px] leading-relaxed text-slate-500">
-                            &ldquo;Simulate Real Testnet Client Payment&rdquo;
-                            executes a real on-chain Circle Testnet USDC transfer
-                            from Meridian&apos;s disclosed Testnet remote client
-                            payer account (pre-funded with automatic SDEX refill
-                            fallback) directly to{" "}
+                            Sends real Testnet USDC from Meridian&apos;s disclosed
+                            remote client payer to{" "}
                             <span className="mono-num">
                               {inv.muxedAddress.slice(0, 10)}...
-                            </span>
-                            . Disabled automatically once a payment is detected
-                            to prevent accidental double-pay.
+                            </span>{" "}
+                            (auto-disabled once payment is detected).
                           </p>
                         </div>
                       ) : null}
@@ -1076,15 +1072,12 @@ export function InvoicesPage() {
         )}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600">
-        <span>
-          Want the full Protocol 30 CAP-84 muxed XDR specification, SAC event matching, and replay-protection architecture?
-        </span>
+      <div className="flex justify-end text-xs">
         <Link
           to="/docs"
-          className="inline-flex shrink-0 items-center font-semibold text-[#1E3A8A] hover:underline"
+          className="inline-flex items-center font-medium text-[#1E3A8A] hover:underline"
         >
-          Learn how CAP-84 invoices work in Docs →
+          CAP-84 invoice &amp; SEP-7 specs in Docs →
         </Link>
       </div>
     </div>

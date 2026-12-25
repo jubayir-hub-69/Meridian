@@ -422,9 +422,9 @@ export function PayPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Pay · Oracle-Guarded FX Settlement"
+        eyebrow="Pay · Oracle-Guarded FX"
         title="USDC → EURC Swap & Pay"
-        subtitle="Pay European suppliers in real Circle EURC directly from your Circle USDC balance. MeridianDeFiRouter checks live 3-oracle consensus before touching funds and fails closed (#7021) on skewed AMM pools."
+        subtitle="Swap Circle USDC to Circle EURC and pay suppliers atomically under live 3-oracle price protection."
         badge={
           fxQuote ? (
             <StatusBadge variant="indigo" dot>
@@ -492,7 +492,7 @@ export function PayPage() {
       {/* Recipient & Payment Parameters Card */}
       <Card
         title="1. Supplier & Swap Configuration"
-        subtitle="Choose a Circle EURC supplier address (or provision a real Testnet supplier with USDC + EURC trustlines in 1 click)."
+        subtitle="Enter or provision a Testnet EURC supplier and set swap parameters."
         headerAction={
           summary ? (
             <span className="mono-num text-xs font-medium text-slate-600">
@@ -621,8 +621,7 @@ export function PayPage() {
               2. Live Soroswap Pools vs 3-Oracle Guard
             </h2>
             <p className="text-xs text-slate-500">
-              Live Soroswap reserves compared against on-chain 3-oracle floors (USDC: Reflector CEX
-              + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy).
+              Live AMM reserves compared against on-chain 3-oracle price floors.
             </p>
           </div>
           {oraclesLedger ? (
@@ -645,7 +644,7 @@ export function PayPage() {
             <Card
               className="border-rose-200/90"
               title="Public Skewed Soroswap Pool"
-              subtitle={`Distorted public Testnet AMM pool via Public Skewed Router (${skewedPool.defiRouterId.slice(0, 6)}...) — Meridian fails closed before moving user funds.`}
+              subtitle="Distorted public Testnet pool — fails closed (#7021) before moving funds."
               headerAction={
                 <StatusBadge variant="rose" dot>
                   Will Fail Closed (#7021)
@@ -743,7 +742,7 @@ export function PayPage() {
                   : "border-amber-200/90"
               }
               title="Oracle-Parity Soroswap Pool"
-              subtitle={`Seeded canonical Soroswap pool via Parity Swap Router (${contracts.defiRouterParityId.slice(0, 6)}...), maintained within OracleGuard bounds by on-chain AMM rebalance keeper.`}
+              subtitle="Parity-seeded canonical Soroswap pool maintained within OracleGuard bounds."
               headerAction={
                 <StatusBadge
                   variant={parityPool.oracleGuardWillApprove ? "emerald" : "amber"}
@@ -874,16 +873,12 @@ export function PayPage() {
         ) : null}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600">
-        <span>
-          EURC oracle floor uses Reflector CEX + Reflector FX + Chainlink Proxy (USDC uses Reflector
-          CEX + RedStone + Chainlink Proxy).
-        </span>
+      <div className="flex justify-end text-xs">
         <Link
           to="/docs"
-          className="inline-flex shrink-0 items-center font-semibold text-[#1E3A8A] hover:underline"
+          className="inline-flex items-center font-medium text-[#1E3A8A] hover:underline"
         >
-          How OracleGuard swap protection works in Docs →
+          OracleGuard swap &amp; 3-oracle specs in Docs →
         </Link>
       </div>
     </div>

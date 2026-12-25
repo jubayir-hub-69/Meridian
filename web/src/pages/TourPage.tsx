@@ -93,59 +93,45 @@ interface TourDefinition {
 const TOUR_STEPS: TourDefinition[] = [
   {
     id: 1,
-    title: "Gasless 0-XLM Smart Account + Real Circle Testnet USDC",
-    plainSummary:
-      "Verify your active Smart Account and live Circle Testnet USDC balance (tops up automatically only if below 12 USDC).",
-    proDetail:
-      "Reuse active Ed25519 Smart Account (or CreateContractV2 WASM c514d35e...) -> Circle Testnet USDC funding via /api/faucet/fund-account.",
+    title: "Gasless 0-XLM Smart Account + Real Circle USDC",
+    plainSummary: "Reuse or deploy a 0-XLM Smart Account and verify live Circle Testnet USDC balance.",
+    proDetail: "OZ v0.8.0 Smart Account + /api/faucet/fund-account.",
   },
   {
     id: 2,
-    title: "CAP-84 W... Invoice + Remote Client Payment + RPC Reconcile",
-    plainSummary:
-      "Create an on-chain invoice, receive a real remote client payment directly to its Protocol 30 W... muxed address, detect to_muxed_id via RPC, and reconcile.",
-    proDetail:
-      "InvoiceRouter.create_invoice -> idempotent /api/faucet/pay-invoice to W... -> RPC getEvents to_muxed_id scan -> InvoiceRouter.record_muxed_settlement.",
+    title: "CAP-84 W... Invoice + Remote Payment + Reconcile",
+    plainSummary: "Create an invoice, receive a direct W... payment, detect to_muxed_id, and reconcile.",
+    proDetail: "InvoiceRouter + RPC getEvents.",
   },
   {
     id: 3,
-    title: "Live 3-Oracle Guard + XOXNO Lending Supply & Full Withdraw",
-    plainSummary:
-      "Verify live 3-oracle consensus, lock a 10 USDC operating buffer, sweep excess USDC into XOXNO Lending, and withdraw cleanly back to your account.",
-    proDetail:
-      "GET /api/oracles (3/3 healthy) -> MeridianDeFiRouter.set_buffer(10 USDC) -> supply_excess (Hub 1) -> withdraw_yield(MAX_I128 full exit).",
+    title: "3-Oracle Guard + XOXNO Supply & Full Withdraw",
+    plainSummary: "Verify 3-oracle consensus, set a 10 USDC buffer, supply excess to XOXNO, and exit cleanly.",
+    proDetail: "OracleGuard + MeridianDeFiRouter -> XOXNO Hub 1.",
   },
   {
     id: 4,
-    title: "Fail-Closed Skewed Pool (#7021) + Parity USDC -> EURC Swap-and-Pay",
-    plainSummary:
-      "Prove the skewed public AMM fails closed on-chain (#7021), then swap real Circle USDC into real Circle EURC on the oracle-parity pool to pay a European supplier.",
-    proDetail:
-      "Create EURC supplier -> enforcing simulation on skewed router (#7021 SwapPriceGuardRefused) -> live swap_and_pay on parity router (0.01 USDC -> EURC).",
+    title: "Skewed Pool Refusal (#7021) + Parity USDC → EURC Swap",
+    plainSummary: "Prove skewed pool refuses (#7021), then deliver EURC to a supplier via parity pool.",
+    proDetail: "MeridianDeFiRouter (Skewed vs Parity) -> Soroswap.",
   },
   {
     id: 5,
-    title: "x402 Agent Policy + Browser-Signed $0.01 Settle + $0.02 Refusal (#4019)",
-    plainSummary:
-      "Install an expiring agent session capped at $0.015/tx, sign & settle a live $0.01 x402 API call in-browser without exposing keys, and prove $0.02 fails closed (#4019).",
-    proDetail:
-      "add_context_rule(CallContract USDC + MeridianAgentPolicy) -> POST /api/x402/agent/prepare -> browser AuthEntry sign -> POST /api/x402/agent/pay fx-brief ($0.01 -> 200 OK) -> yield-brief ($0.02 -> 402 #4019).",
+    title: "x402 Policy + $0.01 Settle + $0.02 Refusal (#4019)",
+    plainSummary: "Install a $0.015/tx agent cap, settle $0.01 in-browser, and block $0.02 (#4019).",
+    proDetail: "MeridianAgentPolicy + zero-secret browser x402.",
   },
   {
     id: 6,
-    title: "Instant Owner Kill-Switch revoke() + Post-Revoke Refusal (#4009)",
-    plainSummary:
-      "Revoke the agent policy in one owner transaction and verify that even a previously allowed $0.01 API request is immediately blocked on-chain (#4009).",
-    proDetail:
-      "MeridianAgentPolicy.revoke(ruleId, smartAccount) -> browser-signed retry fx-brief -> 402 #4009 PolicyRevoked.",
+    title: "Owner Kill-Switch revoke() + Refusal (#4009)",
+    plainSummary: "Revoke the agent policy via Rule #0 and verify $0.01 is immediately blocked (#4009).",
+    proDetail: "MeridianAgentPolicy.revoke() -> #4009.",
   },
   {
     id: 7,
-    title: "Protocol 30 CAP-87 ML-DSA-65 PQ Recovery + Post-Quantum Transfer",
-    plainSummary:
-      "Generate a real NIST FIPS-204 ML-DSA-65 keypair in-browser, register its hash commitment on your Smart Account, and execute a live Circle USDC transfer signed ONLY by ML-DSA-65.",
-    proDetail:
-      "@noble/post-quantum ml_dsa65.keygen -> add_context_rule(MeridianMlDsaVerifier) -> USDC_SAC.transfer authorized solely by 5,261B ML-DSA-65 proof (context meridian-mldsa-v1).",
+    title: "CAP-87 ML-DSA-65 Post-Quantum Recovery Transfer",
+    plainSummary: "Register a browser ML-DSA-65 keypair and move 0.50 USDC signed only by ML-DSA-65.",
+    proDetail: "MeridianMlDsaVerifier (FIPS-204, 5,261B proof).",
   },
 ];
 
@@ -1614,9 +1600,9 @@ export function TourPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Verify in 5 Minutes · Interactive Golden Path"
+        eyebrow="Verify in 5 Minutes"
         title="Live Stellar Testnet Tour"
-        subtitle="Execute all 7 Protocol 30 proofs end-to-end on live Stellar Testnet — every balance, CAP-84 invoice, XOXNO position, browser-signed x402 settlement, fail-closed refusal, and ML-DSA-65 recovery transfer executes on-chain."
+        subtitle="Run all 7 live Protocol 30 proofs end-to-end on Stellar Testnet with Stellar Expert links."
         actions={
           <>
             <Button
@@ -1807,18 +1793,10 @@ export function TourPage() {
                     <p className="text-xs leading-relaxed text-slate-600 sm:text-sm">
                       {def.id === 1
                         ? hasActiveEd25519 && !deployFreshForRun
-                          ? "Verify your active Smart Account and live Circle Testnet USDC balance (reuses your existing account and tops up only if below 12 USDC)."
-                          : "Deploy a new 0-XLM Smart Account gaslessly via /api/relayer and fund it with 15 real Circle Testnet USDC (existing accounts stay saved in Account Switcher)."
+                          ? "Reuse active Smart Account and verify live Circle USDC balance (tops up only if below 12 USDC)."
+                          : "Deploy a new 0-XLM Smart Account and fund 15 real Circle USDC (prior accounts stay saved)."
                         : def.plainSummary}
                     </p>
-                    <details className="pt-0.5 text-xs">
-                      <summary className="cursor-pointer select-none font-medium text-slate-400 hover:text-slate-600">
-                        Technical call path
-                      </summary>
-                      <p className="mt-1.5 rounded-md border border-slate-200/80 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-slate-500">
-                        {def.proDetail}
-                      </p>
-                    </details>
 
                     {isStepRunning && st.substatus ? (
                       <div className="mt-2.5 flex items-center gap-2 rounded-lg bg-indigo-50/70 px-3 py-2 text-xs font-medium text-[#1E3A8A]">
@@ -1900,6 +1878,15 @@ export function TourPage() {
             </Card>
           );
         })}
+      </div>
+
+      <div className="flex justify-end text-xs">
+        <Link
+          to="/docs"
+          className="inline-flex items-center font-medium text-[#1E3A8A] hover:underline"
+        >
+          Full Protocol 30 technical details in Docs →
+        </Link>
       </div>
     </div>
   );

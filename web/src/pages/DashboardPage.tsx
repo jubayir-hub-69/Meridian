@@ -41,32 +41,28 @@ const QUICK_ACTIONS = [
     to: "/invoices",
     verb: "Receive",
     title: "CAP-84 Invoices",
-    description:
-      "Generate invoice payment addresses, QR codes, and auto-reconcile incoming USDC.",
+    description: "W... payment addresses, SEP-7 QR, and live RPC reconciliation.",
     icon: Receipt,
   },
   {
     to: "/grow",
     verb: "Grow",
     title: "XOXNO Yield Buffer",
-    description:
-      "Keep an operating buffer liquid and supply idle Circle USDC into live XOXNO Lending under oracle protection.",
+    description: "Liquid USDC reserve with 3-oracle guarded XOXNO lending.",
     icon: TrendingUp,
   },
   {
     to: "/pay",
     verb: "Pay",
     title: "Guarded Swap & Pay",
-    description:
-      "Convert Circle USDC to EURC and pay suppliers atomically with fail-closed 3-oracle price protection.",
+    description: "Atomic USDC → EURC supplier payouts with fail-closed guard.",
     icon: ArrowLeftRight,
   },
   {
     to: "/agents",
     verb: "Agents",
     title: "x402 Session Policy",
-    description:
-      "Authorize scoped AI agents with per-tx caps, merchant allowlists, and an instant owner kill-switch.",
+    description: "Capped AI agent keys, allowlists, and owner kill-switch.",
     icon: Bot,
   },
 ] as const;
@@ -156,7 +152,7 @@ export function DashboardPage() {
       <PageHeader
         eyebrow="Overview · Stellar Testnet"
         title="Meridian Money Account"
-        subtitle="One programmable Smart Account for cross-border USDC invoicing, oracle-guarded XOXNO yield, fail-closed EURC supplier payments, x402 agent spending policies, and post-quantum recovery."
+        subtitle="One 0-XLM Smart Account for USDC invoicing, XOXNO yield, EURC payouts, x402 agents, and ML-DSA-65 recovery."
         actions={
           <>
             <Link
@@ -222,9 +218,7 @@ export function DashboardPage() {
                 Verify every Meridian flow live in under 5 minutes
               </h2>
               <p className="text-sm leading-relaxed text-slate-600">
-                Create a gasless Smart Account in-app funded with real Circle
-                Testnet USDC, set up an optional hardware Passkey, or inspect an
-                existing verified Testnet account.
+                Create a gasless Testnet Smart Account funded with 15 Circle USDC, set up a Passkey, or inspect a baseline account.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5 lg:shrink-0">

@@ -114,11 +114,11 @@ function OracleAssetCard({ asset }: { asset: OracleAssetInspection }) {
           return (
             <div
               key={`${asset.symbol}-${reading.contract}-${reading.provider}`}
-              className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50/80 px-2.5 py-2 text-xs"
+              className="min-w-0 space-y-1.5 rounded-lg border border-slate-100 bg-slate-50/80 px-3 py-2.5 text-xs"
             >
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="truncate font-medium text-slate-800">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="font-medium text-slate-800">
                     {reading.provider}
                   </span>
                   <a
@@ -131,15 +131,6 @@ function OracleAssetCard({ asset }: { asset: OracleAssetInspection }) {
                     <ExternalLink className="h-3 w-3" />
                   </a>
                 </div>
-                <p className="mono-num text-[11px] text-slate-500">
-                  {formatAgeSeconds(reading.ageSecs)}
-                  {isHeartbeatFeed ? " · 24h push heartbeat" : ""}
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <span className="mono-num font-medium text-slate-900">
-                  ${reading.normalizedPriceUsd.toFixed(6)}
-                </span>
                 <StatusBadge
                   variant={
                     !reading.passed
@@ -148,10 +139,19 @@ function OracleAssetCard({ asset }: { asset: OracleAssetInspection }) {
                         ? "indigo"
                         : "emerald"
                   }
-                  className="px-2 py-0 text-[11px]"
+                  className="shrink-0 px-2 py-0 text-[11px]"
                 >
                   {badgeLabel}
                 </StatusBadge>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="mono-num font-semibold text-slate-900">
+                  ${reading.normalizedPriceUsd.toFixed(6)}
+                </span>
+                <span className="mono-num text-[11px] text-slate-500">
+                  {formatAgeSeconds(reading.ageSecs)}
+                  {isHeartbeatFeed ? " · 24h push" : ""}
+                </span>
               </div>
             </div>
           );
@@ -471,9 +471,9 @@ export function GrowPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Grow · 3-Oracle Guard + XOXNO Lending"
+        eyebrow="Grow · XOXNO Lending"
         title="Treasury Yield"
-        subtitle="Protect your operating liquidity with an on-chain USDC buffer, automatically route idle surplus into live XOXNO Lending on Stellar Testnet, and require live 3-oracle consensus before every deposit."
+        subtitle="Set a liquid USDC reserve and supply idle surplus to XOXNO Lending under 3-oracle protection."
         badge={
           oracles ? (
             <StatusBadge variant={oracles.allHealthy ? "emerald" : "rose"} dot>
@@ -531,7 +531,7 @@ export function GrowPage() {
       ) : null}
 
       {/* Top Live Position KPIs */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Smart Account Liquid USDC"
           value={
@@ -600,7 +600,7 @@ export function GrowPage() {
         <div className="min-w-0 space-y-5 lg:col-span-7">
           <Card
             title="XOXNO Lending Position Controls"
-            subtitle="Set your operating buffer, supply idle Circle USDC surplus under 3-oracle protection, or withdraw directly back to your Smart Account."
+            subtitle="Configure your liquid reserve, supply idle surplus, or withdraw directly back to your Smart Account."
             headerAction={
               primaryPosition && primaryPosition.xoxnoAccountId !== "0" ? (
                 <StatusBadge variant="emerald" dot>
@@ -620,11 +620,10 @@ export function GrowPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-semibold text-slate-900">
-                      1. Update Liquid Operating Buffer
+                      1. Liquid Operating Buffer
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Keep a minimum Circle USDC reserve liquid in your Smart Account. Only idle
-                      surplus above this floor is eligible for XOXNO Lending yield.
+                      Minimum USDC kept liquid; only surplus above this floor can be supplied.
                     </p>
                   </div>
                 </div>
@@ -679,11 +678,10 @@ export function GrowPage() {
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-semibold text-slate-900">
-                      2. Supply Idle Excess to XOXNO Lending
+                      2. Supply Idle Excess to XOXNO
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Route idle Circle USDC above your liquid buffer into live XOXNO Lending (Hub 1
-                      Core). Fails closed if 3-oracle consensus fails.
+                      Routes surplus above buffer to XOXNO Hub 1 Core (fails closed if 3-oracle guard fails).
                     </p>
                   </div>
                   <span className="mono-num rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-[#1E3A8A]">
@@ -748,8 +746,7 @@ export function GrowPage() {
                     3. Withdraw to Smart Account
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Withdraw a partial amount or exit your entire supplied Circle USDC balance directly from XOXNO Pool to
-                    your Smart Account via non-custodial, zero-admin routing.
+                    Withdraw partial or full supplied USDC directly back to your Smart Account.
                   </p>
                 </div>
 
@@ -802,7 +799,7 @@ export function GrowPage() {
         <div className="min-w-0 space-y-5 lg:col-span-5">
           <Card
             title="Live XOXNO Position Telemetry"
-            subtitle="Live on-chain XOXNO Lending position balance and market APY on Stellar Testnet."
+            subtitle="On-chain XOXNO position and live Testnet market APY."
           >
             <dl className="divide-y divide-slate-100 text-xs">
               <div className="flex items-center justify-between gap-3 py-2.5">
@@ -858,7 +855,7 @@ export function GrowPage() {
 
           <Card
             title="Non-Custodial On-Chain Wiring"
-            subtitle="Immutable, zero-admin routing addresses locked at deployment — distinct from the Parity Swap Router (CBYJB3...) used on /pay."
+            subtitle="Immutable routing addresses locked at deployment (distinct from Parity Swap Router on /pay)."
             headerAction={
               <StatusBadge variant="indigo">
                 XOXNO Hub 1 Core
@@ -906,7 +903,7 @@ export function GrowPage() {
       {/* Live 3-Oracle Consensus Health Card */}
       <Card
         title="Live 3-Oracle Consensus Health"
-        subtitle="USDC & XLM use Reflector CEX + RedStone + Chainlink Proxy; EURC uses Reflector CEX + Reflector FX + Chainlink Proxy (Reflector CEX/FX share a provider and Chainlink is a proxy on Testnet). Any stale feed, divergence breach, or sub-quorum condition fails closed."
+        subtitle="Fail-closed 3-source median & spread check (Reflector CEX/FX share a provider; Chainlink is a Testnet proxy)."
         headerAction={
           <div className="flex flex-wrap items-center gap-2">
             {oraclesLedger ? (
@@ -931,7 +928,7 @@ export function GrowPage() {
             <span>Reading live Testnet oracle feeds on-chain...</span>
           </div>
         ) : oracles ? (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             <OracleAssetCard asset={oracles.assets.USDC} />
             <OracleAssetCard asset={oracles.assets.XLM} />
             <OracleAssetCard asset={oracles.assets.EURC} />
@@ -944,15 +941,12 @@ export function GrowPage() {
         )}
       </Card>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600">
-        <span>
-          Inspect full 3-oracle quorum rules, 24h push heartbeat windows, and XOXNO yield router specs.
-        </span>
+      <div className="flex justify-end text-xs">
         <Link
           to="/docs"
-          className="inline-flex shrink-0 items-center font-semibold text-[#1E3A8A] hover:underline"
+          className="inline-flex items-center font-medium text-[#1E3A8A] hover:underline"
         >
-          Learn how 3-Oracle Yield Protection works in Docs →
+          3-Oracle &amp; XOXNO specs in Docs →
         </Link>
       </div>
     </div>
