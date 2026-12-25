@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
@@ -150,6 +150,14 @@ export function RecoveryPage() {
 
   const webAuthnSupported = useMemo(() => isWebAuthnSupported(), []);
   const mldsaKeypair = activeAccount?.mldsaKeypair ?? ephemeralMlDsa;
+
+  // Always refresh live on-chain signer & policy statuses when entering /recovery
+  // so revocations performed on /tour or /agents are reflected immediately.
+  useEffect(() => {
+    if (activeAccount?.contractId) {
+      void refreshSummary(activeAccount.contractId);
+    }
+  }, [activeAccount?.contractId, refreshSummary]);
 
   // Match local ML-DSA keypair against live on-chain rules to detect registered rule ID
   const matchedOnChainPqRule = useMemo(() => {
@@ -849,15 +857,17 @@ export function RecoveryPage() {
         </div>
       </Card>
 
-      {/* Section 2: Active Smart Account Context Rules & Signers */}
+      {/* Section 2: Smart Account Context Rules & Signers */}
       <Card
-        title="Active Smart Account Signers & Rules"
+        title="Smart Account Signers & Rules"
         subtitle="Live context rules, authorized signers, and spending policies configured on your Smart Account."
         headerAction={
           summary ? (
             <div className="flex flex-wrap items-center gap-1.5">
               <StatusBadge variant="neutral">
-                {summary.smartAccount.contextRulesCount} Rule(s)
+                {summary.smartAccount.activeContextRulesCount ??
+                  summary.smartAccount.rules.filter((r) => r.active).length}{" "}
+                Active / {summary.smartAccount.contextRulesCount} Rule(s)
               </StatusBadge>
               {summary.smartAccount.hasPasskeySigner ? (
                 <StatusBadge variant="emerald">Passkey</StatusBadge>
@@ -866,7 +876,21 @@ export function RecoveryPage() {
                 <StatusBadge variant="indigo">ML-DSA-65</StatusBadge>
               ) : null}
               {summary.smartAccount.hasAgentSessionRule ? (
-                <StatusBadge variant="amber">Agent Policy</StatusBadge>
+                <StatusBadge
+                  variant={
+                    summary.smartAccount.agentPolicyStatus === "active"
+                      ? "indigo"
+                      : "amber"
+                  }
+                >
+                  {summary.smartAccount.agentPolicyStatus === "revoked"
+                    ? "Agent Policy: Revoked"
+                    : summary.smartAccount.agentPolicyStatus === "expired"
+                      ? "Agent Policy: Expired"
+                      : summary.smartAccount.agentPolicyStatus === "unknown"
+                        ? "Agent Policy: Status Unavailable"
+                        : "Agent Policy: Active"}
+                </StatusBadge>
               ) : null}
             </div>
           ) : null
@@ -909,19 +933,23 @@ export function RecoveryPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <StatusBadge
                       variant={
-                        rule.active
-                          ? "emerald"
-                          : rule.expired
-                            ? "amber"
-                            : "rose"
+                        rule.policyStatusUnknown
+                          ? "amber"
+                          : rule.active
+                            ? "emerald"
+                            : rule.expired
+                              ? "amber"
+                              : "rose"
                       }
                       dot
                     >
-                      {rule.active
-                        ? "Active"
-                        : rule.expired
-                          ? "Expired"
-                          : "Revoked"}
+                      {rule.policyStatusUnknown
+                        ? "Status Unavailable"
+                        : rule.active
+                          ? "Active"
+                          : rule.expired
+                            ? "Expired"
+                            : "Revoked"}
                     </StatusBadge>
                     <span className="mono-num text-xs text-slate-500">
                       Scope:{" "}

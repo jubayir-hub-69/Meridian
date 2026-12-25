@@ -425,7 +425,15 @@ export function DashboardPage() {
                 </p>
                 <p className="text-xs text-slate-500">
                   {smartAccount?.isSmartAccount
-                    ? `${smartAccount.contextRulesCount} active access rule${smartAccount.contextRulesCount === 1 ? "" : "s"} verified on-chain`
+                    ? (() => {
+                        const activeCount =
+                          smartAccount.activeContextRulesCount ??
+                          smartAccount.rules.filter((r) => r.active).length;
+                        const totalCount = smartAccount.contextRulesCount;
+                        return activeCount === totalCount
+                          ? `${activeCount} active access rule${activeCount === 1 ? "" : "s"} verified on-chain`
+                          : `${activeCount} active of ${totalCount} access rules verified on-chain`;
+                      })()
                     : "Create or inspect a Testnet Smart Account"}
                 </p>
               </div>
@@ -471,17 +479,21 @@ export function DashboardPage() {
                 </p>
               </div>
               {smartAccount?.hasAgentSessionRule ? (
-                smartAccount.agentPolicyStatus === "revoked" ||
-                (smartAccount.agentSessionRules?.length &&
-                  smartAccount.agentSessionRules.every(
-                    (r) => Boolean(r.agentPolicy?.revoked)
-                  )) ? (
+                smartAccount.agentPolicyStatus === "unknown" ? (
                   <StatusBadge variant="amber" dot>
-                    Installed (Revoked)
+                    Status Unavailable
+                  </StatusBadge>
+                ) : smartAccount.agentPolicyStatus === "revoked" ||
+                  (smartAccount.agentSessionRules?.length &&
+                    smartAccount.agentSessionRules.every(
+                      (r) => Boolean(r.agentPolicy?.revoked)
+                    )) ? (
+                  <StatusBadge variant="amber" dot>
+                    Revoked
                   </StatusBadge>
                 ) : smartAccount.agentPolicyStatus === "expired" ? (
                   <StatusBadge variant="neutral" dot>
-                    Installed (Expired)
+                    Expired
                   </StatusBadge>
                 ) : (
                   <StatusBadge variant="indigo" dot>

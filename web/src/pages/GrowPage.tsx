@@ -409,7 +409,7 @@ export function GrowPage() {
         }
         if (amountStroops > collateralRaw) {
           throw new Error(
-            `Requested withdrawal exceeds supplied collateral (${fromStroops(collateralRaw)} USDC). Use Full Clean Exit to withdraw 100%.`
+            `Requested withdrawal exceeds supplied collateral (${fromStroops(collateralRaw)} USDC). Use Full Clean Exit to withdraw the full supplied balance.`
           );
         }
       } catch (err) {
@@ -449,7 +449,7 @@ export function GrowPage() {
           ? "Full Clean Exit Completed — Circle USDC Returned to Smart Account"
           : `Withdrew ${fromStroops(amountStroops)} Circle USDC to Smart Account`,
         message: fullExit
-          ? "XOXNO Pool returned 100% of principal + accrued yield directly to your Smart Account and closed the Position NFT with zero dust."
+          ? "XOXNO Pool returned all supplied principal + accrued yield directly to your Smart Account and closed the Position NFT with zero dust."
           : "XOXNO Pool transferred real Circle USDC directly back to your Smart Account.",
         txHash: res.hash,
         explorerUrl: res.explorerUrl,
@@ -748,7 +748,7 @@ export function GrowPage() {
                     3. Withdraw to Smart Account
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Withdraw partial or 100% of supplied Circle USDC directly from XOXNO Pool to
+                    Withdraw a partial amount or exit your entire supplied Circle USDC balance directly from XOXNO Pool to
                     your Smart Account via non-custodial, zero-admin routing.
                   </p>
                 </div>
@@ -861,17 +861,16 @@ export function GrowPage() {
             subtitle="Immutable, zero-admin routing addresses locked at deployment — distinct from the Parity Swap Router (CBYJB3...) used on /pay."
             headerAction={
               <StatusBadge variant="indigo">
-                Yield Router ({contracts.defiRouterId.slice(0, 6)}...)
+                XOXNO Hub 1 Core
               </StatusBadge>
             }
           >
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs text-slate-500">
-                  Yield Router ({contracts.defiRouterId.slice(0, 6)}...)
+                  Yield Router
                 </span>
                 <AddressPill
-                  label="Yield Router"
                   address={contracts.defiRouterId}
                   explorerUrl={contractExplorerUrl(contracts.defiRouterId)}
                 />

@@ -95,9 +95,9 @@ const TOUR_STEPS: TourDefinition[] = [
     id: 1,
     title: "Gasless 0-XLM Smart Account + Real Circle Testnet USDC",
     plainSummary:
-      "Verify your active funded Smart Account (or deploy a brand-new 0-XLM Smart Account gaslessly) with at least 15 real Circle Testnet USDC ready.",
+      "Verify your active Smart Account and live Circle Testnet USDC balance (tops up automatically only if below 12 USDC).",
     proDetail:
-      "Reuse active Ed25519 Smart Account (or CreateContractV2 WASM c514d35e...) -> Friendbot XLM -> Horizon SDEX -> Official Circle USDC SAC transfer.",
+      "Reuse active Ed25519 Smart Account (or CreateContractV2 WASM c514d35e...) -> Circle Testnet USDC funding via /api/faucet/fund-account.",
   },
   {
     id: 2,
@@ -1700,6 +1700,7 @@ export function TourPage() {
               address={activeTourAccountId}
               label="Account"
               explorerUrl={accountExplorerUrl(activeTourAccountId)}
+              className="shrink-0 self-start sm:self-center"
             />
           ) : null}
         </div>
@@ -1804,7 +1805,11 @@ export function TourPage() {
                       </h3>
                     </div>
                     <p className="text-xs leading-relaxed text-slate-600 sm:text-sm">
-                      {def.plainSummary}
+                      {def.id === 1
+                        ? hasActiveEd25519 && !deployFreshForRun
+                          ? "Verify your active Smart Account and live Circle Testnet USDC balance (reuses your existing account and tops up only if below 12 USDC)."
+                          : "Deploy a new 0-XLM Smart Account gaslessly via /api/relayer and fund it with 15 real Circle Testnet USDC (existing accounts stay saved in Account Switcher)."
+                        : def.plainSummary}
                     </p>
                     <details className="pt-0.5 text-xs">
                       <summary className="cursor-pointer select-none font-medium text-slate-400 hover:text-slate-600">

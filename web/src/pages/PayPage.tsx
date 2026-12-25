@@ -211,8 +211,10 @@ export function PayPage() {
       }
       setNotice({
         tone: "success",
-        title: "Real Testnet EURC Supplier Created",
-        message: `Funded ${res.publicKey.slice(0, 8)}... via Friendbot and added official Circle Testnet USDC + EURC trustlines on Horizon.`,
+        title: "Real Testnet EURC Supplier Ready",
+        message: res.trustlineTx
+          ? `Provisioned Testnet supplier ${res.publicKey.slice(0, 8)}... with official Circle Testnet USDC + EURC trustlines on Horizon.`
+          : `Ready to pay disclosed Testnet EURC supplier ${res.publicKey.slice(0, 8)}... (verified Circle Testnet USDC + EURC trustlines active).`,
         txHash: res.trustlineTx ?? res.friendbotTx ?? undefined,
         explorerUrl:
           res.explorerUrls.trustline ?? res.explorerUrls.friendbot ?? undefined,
@@ -651,7 +653,7 @@ export function PayPage() {
                     explorerUrl={skewedPool.pairExplorerUrl}
                   />
                   <AddressPill
-                    label={`Public Skewed Router (${skewedPool.defiRouterId.slice(0, 6)}...)`}
+                    label="Public Skewed Router"
                     address={skewedPool.defiRouterId}
                     explorerUrl={contractExplorerUrl(skewedPool.defiRouterId)}
                   />
@@ -756,7 +758,7 @@ export function PayPage() {
                     explorerUrl={parityPool.pairExplorerUrl}
                   />
                   <AddressPill
-                    label={`Parity Swap Router (${contracts.defiRouterParityId.slice(0, 6)}...)`}
+                    label="Parity Swap Router"
                     address={contracts.defiRouterParityId}
                     explorerUrl={contractExplorerUrl(contracts.defiRouterParityId)}
                   />

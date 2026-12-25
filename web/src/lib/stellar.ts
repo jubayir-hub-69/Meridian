@@ -1,12 +1,12 @@
 /**
  * Meridian Phase 4 — Browser-Side Stellar Protocol 30 Transaction & Signing Toolkit
  *
- * ZERO MOCKS:
+ * Live Stellar Testnet Toolkit:
  * - Builds real OpenZeppelin v0.8.0 Smart Account `AuthDigestPreimage` & `AuthPayload`
  * - Supports WebAuthn Passkey Smart Accounts via `smart-account-kit@0.11.1` + `/api/relayer`
  * - Supports Ed25519 Testnet Smart Accounts (0 XLM gasless deployment via `/api/relayer`)
  * - Supports Protocol 30 CAP-87 FIPS-204 ML-DSA-65 Post-Quantum signing via `@noble/post-quantum/ml-dsa.js`
- * - Supports optional Varial Wallet detection & connection via `@stellar/varial-sdk`
+ * - Supports optional Varial Wallet extension detection & public-key read via `@stellar/varial-sdk`
  * - Encodes exact contract calls for `InvoiceRouter`, `MeridianDeFiRouter`, `MeridianAgentPolicy`,
  *   `MeridianMlDsaVerifier`, and official Circle USDC/EURC SACs.
  */
@@ -824,7 +824,7 @@ export async function connectVarialWallet(): Promise<VarialWalletStatus> {
         installed: false,
         connected: false,
         message:
-          "Varial / Freighter extension is not installed. Meridian works 100% natively with Passkeys or Testnet Session Smart Accounts.",
+          "Varial / Freighter extension is not installed. Meridian works natively with Passkeys or Testnet Session Smart Accounts.",
       };
     }
 

@@ -404,7 +404,7 @@ export function InvoicesPage() {
       setNotice({
         tone: "info",
         title: `Real Testnet Client Payment Sent to Invoice #${invoice.id}`,
-        message: `Funded remote G-account (${res.clientPublicKey.slice(0, 8)}...) via Friendbot -> SDEX -> Circle USDC and transferred ${res.amountUsdc} USDC directly to ${invoice.muxedAddress.slice(0, 10)}.... Auto-scanning RPC getEvents for to_muxed_id=${invoice.id}.`,
+        message: `Disclosed Testnet remote client payer (${res.clientPublicKey.slice(0, 8)}...) transferred ${res.amountUsdc} Circle Testnet USDC directly to ${invoice.muxedAddress.slice(0, 10)}.... Auto-scanning RPC getEvents for to_muxed_id=${invoice.id}.`,
         txHash: res.transferTxHash,
         explorerUrl: res.explorerUrl,
       });
@@ -1026,31 +1026,44 @@ export function InvoicesPage() {
 
                             <Button
                               variant={
-                                inv.readyForReconciliation
+                                inv.readyForReconciliation ||
+                                Boolean(inv.latestMuxedEvent)
                                   ? "outline"
                                   : "secondary"
                               }
                               size="sm"
                               className="max-w-full"
                               loading={isPaying}
-                              disabled={isPolling}
+                              disabled={
+                                isPolling ||
+                                inv.readyForReconciliation ||
+                                Boolean(inv.latestMuxedEvent) ||
+                                Boolean(remotePayment)
+                              }
                               icon={<Send className="h-3.5 w-3.5" />}
                               onClick={() =>
                                 void handleSimulateRemoteClientPayment(inv)
                               }
                             >
-                              Simulate Real Testnet Client Payment
+                              {inv.readyForReconciliation ||
+                              Boolean(inv.latestMuxedEvent)
+                                ? "Payment Detected — Ready to Reconcile"
+                                : remotePayment
+                                  ? "Payment Sent — Detecting Event..."
+                                  : "Simulate Real Testnet Client Payment"}
                             </Button>
                           </div>
                           <p className="text-[11px] leading-relaxed text-slate-500">
                             &ldquo;Simulate Real Testnet Client Payment&rdquo;
-                            executes a real on-chain payment from a fresh remote
-                            Testnet G-account (Friendbot &rarr; Horizon SDEX
-                            &rarr; Circle USDC) directly to{" "}
+                            executes a real on-chain Circle Testnet USDC transfer
+                            from Meridian&apos;s disclosed Testnet remote client
+                            payer account (pre-funded with automatic SDEX refill
+                            fallback) directly to{" "}
                             <span className="mono-num">
                               {inv.muxedAddress.slice(0, 10)}...
                             </span>
-                            .
+                            . Disabled automatically once a payment is detected
+                            to prevent accidental double-pay.
                           </p>
                         </div>
                       ) : null}

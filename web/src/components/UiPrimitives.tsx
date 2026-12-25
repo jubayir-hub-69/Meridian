@@ -1,7 +1,7 @@
 /**
  * Meridian Phase 4 — Editorial Fintech UI Primitives
  *
- * Clean, calm, institutional-grade components designed for 100% responsiveness across
+ * Clean, calm, institutional-grade components designed for responsive layouts across
  * Mobile (390px), Tablet (768px), and Desktop (1440px) with zero text overlap or overflow.
  */
 
@@ -286,7 +286,7 @@ export function AddressPill({
 
   return (
     <span
-      className={`inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 ${className}`}
+      className={`inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 ${className}`}
       title={address}
     >
       {label ? (
@@ -294,7 +294,7 @@ export function AddressPill({
           {label}
         </span>
       ) : null}
-      <span className="mono-num min-w-0 truncate font-medium text-slate-900">
+      <span className="mono-num shrink-0 whitespace-nowrap font-medium text-slate-900">
         {truncateMiddle(address, prefixChars, suffixChars)}
       </span>
       <button
