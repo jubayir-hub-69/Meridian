@@ -555,16 +555,14 @@ function X402SequenceDiagram() {
   return (
     <DiagramShell
       title="Zero-Secret Browser-Signed x402 v2 Protocol Flow"
-      subtitle="agentSecretKey stays locked inside the browser; MeridianAgentPolicy emits 0 events inside enforce()."
+      subtitle="The ephemeral Ed25519 agent key stays locked inside the browser; MeridianAgentPolicy emits 0 events inside enforce()."
       badge="Sequence Motion"
       inspector={
         <p className="leading-relaxed text-slate-600">
           <strong className="text-slate-900">Key Security Invariant:</strong>{" "}
-          Verify independently via{" "}
-          <code className="rounded bg-slate-200/70 px-1.5 py-0.5 text-[11px]">
-            git grep agentSecretKey -- web/src/
-          </code>{" "}
-          (0 matches). Only the signed Soroban transaction XDR crosses HTTP.
+          Zero raw Ed25519 secret keys are ever transmitted by browser runtime
+          code (enforced on every push by GitHub Actions CI). Only the signed
+          Soroban transaction XDR crosses HTTP.
         </p>
       }
     >
