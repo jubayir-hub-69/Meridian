@@ -39,6 +39,7 @@ import {
   deployPasskeySmartAccount,
   deploySmartAccountGasless,
   detectVarialWallet,
+  disconnectPasskeyKit,
   invokeFromSmartAccount,
   txExplorerUrl,
   type MeridianContracts,
@@ -207,6 +208,7 @@ export interface MeridianContextValue {
   inspectAccount: (contractId: string, label?: string) => void;
   switchAccount: (contractId: string) => void;
   removeAccount: (contractId: string) => void;
+  clearReadOnlyAccounts: () => void;
   setActiveAccount: (account: ActiveSmartAccount | null) => void;
   resetAccount: (clearTxs?: boolean) => void;
   updateActiveAccount: (
@@ -440,12 +442,32 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
 
   const removeAccount = useCallback((contractId: string) => {
     const cleanId = contractId.trim();
+    summaryCacheRef.current.delete(cleanId);
     setAccountsState((prev) => {
       const remaining = prev.accounts.filter((a) => a.contractId !== cleanId);
       const nextActiveId =
         prev.activeAccountId === cleanId
           ? remaining[0]?.contractId ?? null
           : prev.activeAccountId;
+      const updated: StoredAccountsState = {
+        activeAccountId: nextActiveId,
+        accounts: remaining,
+      };
+      activeAccountIdRef.current = nextActiveId;
+      writeStoredAccountsState(updated);
+      return updated;
+    });
+  }, []);
+
+  const clearReadOnlyAccounts = useCallback(() => {
+    setAccountsState((prev) => {
+      const remaining = prev.accounts.filter((a) => a.mode !== "inspect");
+      const activeStillPresent =
+        prev.activeAccountId &&
+        remaining.some((a) => a.contractId === prev.activeAccountId);
+      const nextActiveId = activeStillPresent
+        ? prev.activeAccountId
+        : remaining[0]?.contractId ?? null;
       const updated: StoredAccountsState = {
         activeAccountId: nextActiveId,
         accounts: remaining,
@@ -911,14 +933,16 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
 
   const resetAccount = useCallback(
     (clearTxs = false) => {
-      // Deselects active account while preserving savedAccounts so funded balances are never stranded
+      // Deselects active account while preserving savedAccounts so funded balances are never stranded,
+      // and clears any cached SmartAccountKit WebAuthn session so "Connect Existing Passkey" re-prompts cleanly.
+      void disconnectPasskeyKit(contracts);
       persistAccount(null);
       setSummary(null);
       setSummaryLedger(null);
       setSummaryError(null);
       if (clearTxs) clearSessionTxs();
     },
-    [clearSessionTxs, persistAccount]
+    [clearSessionTxs, contracts, persistAccount]
   );
 
   const fundActiveAccount = useCallback(
@@ -1056,6 +1080,7 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       inspectAccount,
       switchAccount,
       removeAccount,
+      clearReadOnlyAccounts,
       setActiveAccount: persistAccount,
       resetAccount,
       updateActiveAccount,
@@ -1094,6 +1119,7 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       inspectAccount,
       switchAccount,
       removeAccount,
+      clearReadOnlyAccounts,
       persistAccount,
       resetAccount,
       updateActiveAccount,

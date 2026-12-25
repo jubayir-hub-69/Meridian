@@ -56,15 +56,18 @@ export function PageHeader({
   actions,
 }: PageHeaderProps) {
   return (
-    <header className="mb-6 flex flex-col gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-end sm:justify-between">
-      <div className="min-w-0 flex-1 space-y-1.5">
+    <header className="mb-6 flex flex-col gap-4 rounded-2xl border border-slate-200/90 bg-white px-5 py-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] sm:flex-row sm:items-end sm:justify-between sm:px-6">
+      <div className="min-w-0 flex-1 space-y-2">
         {eyebrow ? (
-          <p className="text-xs font-semibold uppercase tracking-wider text-[#1E3A8A]">
-            {eyebrow}
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200/80 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-[#1E3A8A]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#1E3A8A]" />
+              {eyebrow}
+            </span>
+          </div>
         ) : null}
         <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900 sm:text-[26px]">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-[28px] sm:leading-tight">
             {title}
           </h1>
           {badge}
@@ -112,20 +115,24 @@ export function Card({
 }: CardProps) {
   return (
     <section
-      className={`min-w-0 rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${className}`}
+      className={`min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${className}`}
     >
       {title || headerAction ? (
-        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2.5 border-b border-slate-100 px-5 py-4">
-          <div className="min-w-[200px] flex-1">
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2.5 border-b border-slate-200/80 bg-slate-50/60 px-5 py-3.5">
+          <div className="min-w-[200px] flex-1 border-l-2 border-[#1E3A8A] pl-3">
             {title ? (
-              <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
+              <h2 className="text-[15px] font-semibold tracking-tight text-slate-900">
+                {title}
+              </h2>
             ) : null}
             {subtitle ? (
-              <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p>
+              <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
+                {subtitle}
+              </p>
             ) : null}
           </div>
           {headerAction ? (
-            <div className="flex max-w-full flex-wrap items-center gap-2">
+            <div className="flex max-w-full flex-wrap items-center gap-2 self-center">
               {headerAction}
             </div>
           ) : null}
@@ -620,9 +627,9 @@ export function SectionDivider({ label, className = "" }: SectionDividerProps) {
     return <hr className={`my-6 border-slate-200 ${className}`} />;
   }
   return (
-    <div className={`my-6 flex items-center gap-3 ${className}`}>
+    <div className={`my-7 flex items-center gap-3 ${className}`}>
       <span className="h-px flex-1 bg-slate-200" />
-      <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200/80 bg-indigo-50/70 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#1E3A8A]">
         {label}
       </span>
       <span className="h-px flex-1 bg-slate-200" />

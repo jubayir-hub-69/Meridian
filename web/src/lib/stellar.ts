@@ -739,6 +739,17 @@ export async function deployPasskeySmartAccount(
   };
 }
 
+export async function disconnectPasskeyKit(
+  contracts: MeridianContracts = STELLAR_TESTNET_DEFAULTS
+): Promise<void> {
+  try {
+    const kit = getSmartAccountKit(contracts);
+    await kit.disconnect();
+  } catch {
+    // Non-fatal if no passkey session existed
+  }
+}
+
 export async function connectPasskeySmartAccount(
   contracts: MeridianContracts = STELLAR_TESTNET_DEFAULTS
 ): Promise<{ contractId: string; credentialId: string } | null> {
@@ -746,12 +757,34 @@ export async function connectPasskeySmartAccount(
     throw new Error("WebAuthn Passkeys are unavailable in this browser context.");
   }
   const kit = getSmartAccountKit(contracts);
-  const connected = await kit.connectWallet({ prompt: true });
-  if (!connected) return null;
-  return {
-    contractId: connected.contractId,
-    credentialId: connected.credentialId,
-  };
+  try {
+    // Always pass `fresh: true` alongside `prompt: true` so the browser/OS WebAuthn
+    // biometric or PIN verification dialog is explicitly triggered instead of silently
+    // reusing a stale LocalStorageAdapter session without user verification.
+    const connected = await kit.connectWallet({ prompt: true, fresh: true });
+    if (!connected) return null;
+    return {
+      contractId: connected.contractId,
+      credentialId: connected.credentialId,
+    };
+  } catch (err) {
+    const name = err instanceof Error ? err.name : "";
+    const msg = err instanceof Error ? err.message : String(err);
+    if (name === "NotAllowedError" || /notallowed|cancelled|canceled|timed out/i.test(msg)) {
+      throw new Error(
+        "Passkey verification prompt was cancelled or timed out. Click 'Connect Existing Passkey' and approve the browser/OS biometric or PIN dialog."
+      );
+    }
+    if (name === "AbortError") {
+      throw new Error("Passkey authentication request was aborted. Please retry.");
+    }
+    if (/schema-2 birth claim|indexer|no immutable birth claim/i.test(msg)) {
+      throw new Error(
+        "This Passkey's deployment metadata was not found in this browser's local storage (no external SmartAccountKit indexer is configured). Switch to a saved Passkey in the topbar Account Switcher or create a new Passkey Smart Account in this browser."
+      );
+    }
+    throw err;
+  }
 }
 
 // ============================================================================

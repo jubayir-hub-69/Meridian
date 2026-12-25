@@ -148,6 +148,7 @@ export function Layout() {
     inspectAccount,
     switchAccount,
     removeAccount,
+    clearReadOnlyAccounts,
     resetAccount,
   } = useMeridian();
 
@@ -155,6 +156,7 @@ export function Layout() {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [menuError, setMenuError] = useState<string | null>(null);
   const [inspectInput, setInspectInput] = useState("");
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   // Close mobile drawer and dropdown and reset scroll position on route changes
@@ -559,21 +561,35 @@ export function Layout() {
                   </div>
                 ) : null}
 
-                {/* Your Saved Accounts (Zero Stranded Balances) */}
+                {/* Your Saved Accounts (1-Click Switch & Remove) */}
                 {savedAccounts.length > 0 ? (
                   <div className="mt-3 border-t border-slate-100 pt-3">
-                    <div className="mb-2 flex items-center justify-between">
+                    <div className="mb-2 flex items-center justify-between gap-2">
                       <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                         Your Saved Accounts ({savedAccounts.length})
                       </p>
-                      <span className="text-[10px] text-slate-400">
-                        1-click switch
-                      </span>
+                      {savedAccounts.some((a) => a.mode === "inspect") ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearReadOnlyAccounts();
+                            setConfirmRemoveId(null);
+                          }}
+                          className="text-[10px] font-medium text-slate-500 hover:text-rose-600 hover:underline"
+                        >
+                          Clear Read-Only
+                        </button>
+                      ) : (
+                        <span className="text-[10px] text-slate-400">
+                          Switch or remove
+                        </span>
+                      )}
                     </div>
                     <div className="space-y-1.5">
                       {savedAccounts.map((acct) => {
                         const isActive =
                           activeAccount?.contractId === acct.contractId;
+                        const isConfirming = confirmRemoveId === acct.contractId;
                         const modeLabel =
                           acct.mode === "passkey"
                             ? "Passkey"
@@ -600,6 +616,7 @@ export function Layout() {
                               type="button"
                               onClick={() => {
                                 switchAccount(acct.contractId);
+                                setConfirmRemoveId(null);
                                 setAccountMenuOpen(false);
                               }}
                               className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
@@ -626,18 +643,52 @@ export function Layout() {
                                 </div>
                               </div>
                             </button>
-                            <button
-                              type="button"
-                              onClick={(ev) => {
-                                ev.stopPropagation();
-                                removeAccount(acct.contractId);
-                              }}
-                              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600"
-                              title="Remove from saved list"
-                              aria-label={`Remove ${acct.label}`}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            {isConfirming ? (
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    removeAccount(acct.contractId);
+                                    setConfirmRemoveId(null);
+                                  }}
+                                  className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-100"
+                                >
+                                  Remove
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    setConfirmRemoveId(null);
+                                  }}
+                                  className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-600 hover:bg-slate-50"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(ev) => {
+                                  ev.stopPropagation();
+                                  if (acct.mode === "inspect") {
+                                    removeAccount(acct.contractId);
+                                  } else {
+                                    setConfirmRemoveId(acct.contractId);
+                                  }
+                                }}
+                                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border border-slate-200/80 bg-slate-50 text-slate-500 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                                title={
+                                  acct.mode === "inspect"
+                                    ? "Remove read-only entry"
+                                    : "Remove saved account from browser"
+                                }
+                                aria-label={`Remove ${acct.label}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                           </div>
                         );
                       })}
@@ -724,12 +775,8 @@ export function Layout() {
                 ) : null}
 
                 <p className="mt-3 text-[11px] leading-relaxed text-slate-400">
-                  Accounts are created in-app on Stellar Testnet (no external
-                  EVM/MetaMask wallet needed). Saved accounts persist in browser{" "}
-                  <code>localStorage</code>; any prior or external{" "}
-                  <code>C...</code> Smart Account can be inspected read-only
-                  above (session keys from cleared/pre-v2 browser storage cannot
-                  be recovered). Never use Mainnet keys.
+                  Stellar Testnet only. Saved in browser <code>localStorage</code>;
+                  paste any <code>C...</code> address above for read-only inspection.
                 </p>
               </div>
             ) : null}
@@ -745,8 +792,7 @@ export function Layout() {
         <footer className="border-t border-slate-200 bg-white/60">
           <div className="mx-auto flex w-full max-w-6xl flex-col gap-2 px-4 py-4 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
             <p>
-              Meridian · Live Stellar Testnet (Protocol 30) Prototype · All
-              balances, oracles & transactions are real on-chain data.
+              Meridian · Stellar Testnet (Protocol 30) · Live on-chain data.
             </p>
             <div className="flex flex-wrap items-center gap-3">
               <NavLink to="/proof" className="hover:text-[#1E3A8A]">
