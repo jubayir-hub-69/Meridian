@@ -558,15 +558,21 @@ export function DashboardPage() {
               <p className="text-xs font-medium text-slate-500">
                 Supplied Collateral
               </p>
-              <p className="mono-num mt-1 text-xl font-semibold text-slate-900">
-                {yieldInfo
-                  ? `${yieldInfo.totalCollateralUsdc.amount.toFixed(4)} USDC`
-                  : "—"}
-              </p>
+              {summaryLoading && !summary ? (
+                <div className="mt-1.5 h-6 w-28 animate-pulse rounded bg-slate-200/80" />
+              ) : (
+                <p className="mono-num mt-1 text-xl font-semibold text-slate-900">
+                  {yieldInfo
+                    ? `${yieldInfo.totalCollateralUsdc.amount.toFixed(4)} USDC`
+                    : "—"}
+                </p>
+              )}
               <p className="mt-1 text-[11px] text-slate-500">
-                {yieldInfo?.activePosition?.active
-                  ? `XOXNO Position #${yieldInfo.activePosition.xoxnoAccountId}`
-                  : "No active lending balance"}
+                {summaryLoading && !summary
+                  ? "Syncing live XOXNO position..."
+                  : yieldInfo?.activePosition?.active
+                    ? `XOXNO Position #${yieldInfo.activePosition.xoxnoAccountId}`
+                    : "No active lending balance"}
               </p>
             </div>
 
@@ -574,15 +580,21 @@ export function DashboardPage() {
               <p className="text-xs font-medium text-slate-500">
                 Live XOXNO USDC Supply APY
               </p>
-              <p className="mono-num mt-1 text-xl font-semibold text-emerald-700">
-                {xoxnoMarket
-                  ? `${xoxnoMarket.supplyApyPercent.toFixed(2)}%`
-                  : "—"}
-              </p>
+              {summaryLoading && !summary ? (
+                <div className="mt-1.5 h-6 w-20 animate-pulse rounded bg-slate-200/80" />
+              ) : (
+                <p className="mono-num mt-1 text-xl font-semibold text-emerald-700">
+                  {xoxnoMarket
+                    ? `${xoxnoMarket.supplyApyPercent.toFixed(2)}%`
+                    : "—"}
+                </p>
+              )}
               <p className="mt-1 text-[11px] text-slate-500">
-                {xoxnoMarket
-                  ? `Live XOXNO Testnet (${xoxnoMarket.hubName})`
-                  : "Select or create account to view live market"}
+                {summaryLoading && !summary
+                  ? "Reading live XOXNO market..."
+                  : xoxnoMarket
+                    ? `Live XOXNO Testnet (${xoxnoMarket.hubName})`
+                    : "Select or create account to view live market"}
               </p>
             </div>
           </div>

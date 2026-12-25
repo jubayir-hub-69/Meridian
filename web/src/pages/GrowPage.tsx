@@ -753,8 +753,8 @@ export function GrowPage() {
                   </p>
                 </div>
 
-                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-                  <div className="relative min-w-0 flex-1">
+                <div className="space-y-3">
+                  <div className="relative w-full sm:max-w-xs">
                     <input
                       type="text"
                       inputMode="decimal"
@@ -762,7 +762,7 @@ export function GrowPage() {
                       onChange={(e) => setWithdrawInput(e.target.value)}
                       placeholder="1.00"
                       aria-label="Partial withdrawal amount in USDC"
-                      className="mono-num w-full rounded-lg border border-slate-300 bg-white py-2 pr-14 pl-3 text-sm text-slate-900 focus:border-[#1E3A8A]"
+                      className="mono-num w-full rounded-lg border border-slate-300 bg-white py-2 pr-16 pl-3 text-sm text-slate-900 focus:border-[#1E3A8A]"
                     />
                     <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-xs font-medium text-slate-400">
                       USDC
@@ -781,7 +781,7 @@ export function GrowPage() {
                       Withdraw Partial
                     </Button>
                     <Button
-                      variant="emerald"
+                      variant={collateralRaw > 0n ? "emerald" : "outline"}
                       loading={busyAction === "withdraw_all"}
                       disabled={
                         !canSign || busyAction !== null || collateralRaw <= 0n

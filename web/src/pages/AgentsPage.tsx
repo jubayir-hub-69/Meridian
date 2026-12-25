@@ -806,8 +806,16 @@ export function AgentsPage() {
                       </StatusBadge>
                     )}
                     {hasLocalSessionForSelectedRule ? (
-                      <StatusBadge variant="indigo">
-                        Browser Session Key Ready
+                      <StatusBadge
+                        variant={
+                          policy.revoked || policy.expired ? "neutral" : "indigo"
+                        }
+                      >
+                        {policy.revoked
+                          ? "Browser Session Key (Revoked)"
+                          : policy.expired
+                            ? "Browser Session Key (Expired)"
+                            : "Browser Session Key Ready"}
                       </StatusBadge>
                     ) : (
                       <StatusBadge variant="neutral">
@@ -892,7 +900,11 @@ export function AgentsPage() {
                   activeAccount.agentSession?.publicKey ? (
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-medium text-slate-500">
-                        Active Session Signer (Ed25519)
+                        {policy.revoked
+                          ? "Revoked Session Signer (Ed25519)"
+                          : policy.expired
+                            ? "Expired Session Signer (Ed25519)"
+                            : "Active Session Signer (Ed25519)"}
                       </span>
                       <AddressPill
                         address={activeAccount.agentSession.publicKey}

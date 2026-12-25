@@ -233,8 +233,15 @@ export function PayPage() {
     }
   };
 
-  const validateInputs = (): { target: string; amountStroops: bigint } | null => {
-    const target = recipient.trim();
+  const validateInputs = (
+    options?: { allowDefaultSimRecipient?: boolean }
+  ): { target: string; amountStroops: bigint } | null => {
+    let target = recipient.trim();
+    if (!target && options?.allowDefaultSimRecipient && activeAccount) {
+      // Read-only #7021 refusal simulation aborts on OracleGuard/AMM pre-quote before moving funds,
+      // so users can verify fail-closed refusal immediately without provisioning a supplier first.
+      target = activeAccount.contractId;
+    }
     if (
       !target ||
       (!StrKey.isValidEd25519PublicKey(target) && !StrKey.isValidContract(target))
@@ -267,7 +274,7 @@ export function PayPage() {
 
   const handleTestSkewedPoolRefusal = async () => {
     if (!activeAccount || !canSign) return;
-    const validated = validateInputs();
+    const validated = validateInputs({ allowDefaultSimRecipient: true });
     if (!validated) return;
 
     setTestingRefusal(true);
@@ -519,7 +526,7 @@ export function PayPage() {
                 type="text"
                 value={recipient}
                 onChange={(e) => setRecipient(e.target.value)}
-                placeholder="G... (click Create Real Testnet EURC Supplier or paste address)"
+                placeholder="G... or C... (EURC supplier address)"
                 className="mono-num w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A] sm:text-sm"
               />
             </div>
@@ -700,7 +707,7 @@ export function PayPage() {
                   icon={<ShieldAlert className="h-4 w-4" />}
                   onClick={() => void handleTestSkewedPoolRefusal()}
                 >
-                  Test Fail-Closed Refusal Live (#7021)
+                  Test Fail-Closed Refusal (#7021)
                 </Button>
 
                 {refusalProof ? (
@@ -830,7 +837,7 @@ export function PayPage() {
                   icon={<ArrowRightLeft className="h-4 w-4" />}
                   onClick={() => void handleExecuteParitySwap()}
                 >
-                  Execute Guarded Swap-and-Pay ({amountUsdc} USDC → EURC)
+                  Swap &amp; Pay ({amountUsdc} USDC → EURC)
                 </Button>
 
                 {swapReceipt ? (

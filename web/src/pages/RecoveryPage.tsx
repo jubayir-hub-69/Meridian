@@ -145,6 +145,7 @@ export function RecoveryPage() {
     null
   );
   const [varialBusy, setVarialBusy] = useState<boolean>(false);
+  const [ruleView, setRuleView] = useState<"current" | "all">("current");
 
   const [notice, setNotice] = useState<ActionNotice | null>(null);
 
@@ -538,6 +539,30 @@ export function RecoveryPage() {
   };
 
   const rules = summary?.smartAccount.rules ?? [];
+  const { currentRules, historicalRulesCount } = useMemo(() => {
+    const pqRules = rules.filter((r) => r.category === "pq_recovery" && r.active);
+    const primaryPqRuleId =
+      matchedOnChainPqRule?.id ??
+      (pqRules.length > 0
+        ? pqRules.reduce((max, r) => (r.id > max ? r.id : max), pqRules[0].id)
+        : null);
+
+    const visible = rules.filter((r) => {
+      if (r.category === "pq_recovery") {
+        return r.active && r.id === primaryPqRuleId;
+      }
+      return r.active || r.policyStatusUnknown;
+    });
+
+    return {
+      currentRules: visible,
+      historicalRulesCount: Math.max(0, rules.length - visible.length),
+    };
+  }, [rules, matchedOnChainPqRule?.id]);
+
+  const displayedRules =
+    ruleView === "all" || historicalRulesCount === 0 ? rules : currentRules;
+
   const activeUsdcBalanceRaw = BigInt(summary?.balances.USDC.raw ?? "0");
   const showPasskeyTopUp = Boolean(
     activeAccount?.mode === "passkey" &&
@@ -864,11 +889,46 @@ export function RecoveryPage() {
         headerAction={
           summary ? (
             <div className="flex flex-wrap items-center gap-1.5">
-              <StatusBadge variant="neutral">
-                {summary.smartAccount.activeContextRulesCount ??
-                  summary.smartAccount.rules.filter((r) => r.active).length}{" "}
-                Active / {summary.smartAccount.contextRulesCount} Rule(s)
-              </StatusBadge>
+              {historicalRulesCount > 0 ? (
+                <div
+                  role="tablist"
+                  aria-label="Rule visibility filter"
+                  className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-medium"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={ruleView === "current"}
+                    onClick={() => setRuleView("current")}
+                    className={`rounded-md px-2 py-0.5 transition-colors ${
+                      ruleView === "current"
+                        ? "bg-white text-slate-900 shadow-xs"
+                        : "text-slate-500 hover:text-slate-800"
+                    }`}
+                  >
+                    Current ({currentRules.length})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={ruleView === "all"}
+                    onClick={() => setRuleView("all")}
+                    className={`rounded-md px-2 py-0.5 transition-colors ${
+                      ruleView === "all"
+                        ? "bg-white text-slate-900 shadow-xs"
+                        : "text-slate-500 hover:text-slate-800"
+                    }`}
+                  >
+                    All On-Chain ({rules.length})
+                  </button>
+                </div>
+              ) : (
+                <StatusBadge variant="neutral">
+                  {summary.smartAccount.activeContextRulesCount ??
+                    summary.smartAccount.rules.filter((r) => r.active).length}{" "}
+                  Active / {summary.smartAccount.contextRulesCount} Rule(s)
+                </StatusBadge>
+              )}
               {summary.smartAccount.hasPasskeySigner ? (
                 <StatusBadge variant="emerald">Passkey</StatusBadge>
               ) : null}
@@ -915,7 +975,7 @@ export function RecoveryPage() {
           />
         ) : (
           <div className="space-y-3">
-            {rules.map((rule) => (
+            {displayedRules.map((rule) => (
               <div
                 key={rule.id}
                 className="min-w-0 rounded-xl border border-slate-200 bg-slate-50/50 p-4"
@@ -1050,6 +1110,26 @@ export function RecoveryPage() {
                 </div>
               </div>
             ))}
+            {historicalRulesCount > 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-xs text-slate-600">
+                <span>
+                  {ruleView === "current"
+                    ? `Hiding ${historicalRulesCount} revoked, expired, or prior rotated on-chain rule${historicalRulesCount === 1 ? "" : "s"} for readability.`
+                    : `Showing all ${rules.length} on-chain context rules (${historicalRulesCount} historical / revoked).`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRuleView((prev) => (prev === "current" ? "all" : "current"))
+                  }
+                  className="font-semibold text-[#1E3A8A] hover:underline"
+                >
+                  {ruleView === "current"
+                    ? `Show all ${rules.length} on-chain rules`
+                    : "Show current rules only"}
+                </button>
+              </div>
+            ) : null}
           </div>
         )}
       </Card>

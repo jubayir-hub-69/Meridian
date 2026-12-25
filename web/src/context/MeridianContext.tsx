@@ -349,9 +349,14 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
   const savedAccountsRef = useRef<ActiveSmartAccount[]>(savedAccounts);
   savedAccountsRef.current = savedAccounts;
 
+  // Per-account in-memory SWR cache (never cross-contaminates accounts; always refreshed live)
+  const summaryCacheRef = useRef<
+    Map<string, { data: AccountSummaryData; ledger: number | null }>
+  >(new Map());
+
   const [summary, setSummary] = useState<AccountSummaryData | null>(null);
   const [summaryLedger, setSummaryLedger] = useState<number | null>(null);
-  const [summaryLoading, setSummaryLoading] = useState<boolean>(false);
+  const [summaryLoading, setSummaryLoading] = useState<boolean>(Boolean(activeAccountId));
   const [summaryError, setSummaryError] = useState<string | null>(null);
 
   const [sessionTxs, setSessionTxs] = useState<SessionTxRecord[]>(() => readStoredTxs());
@@ -416,6 +421,15 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       writeStoredAccountsState(updated);
       return updated;
     });
+    const cached = summaryCacheRef.current.get(cleanId);
+    if (cached) {
+      setSummary(cached.data);
+      setSummaryLedger(cached.ledger);
+    } else {
+      setSummary(null);
+      setSummaryLedger(null);
+    }
+    setSummaryLoading(true);
     setSummaryError(null);
   }, []);
 
@@ -536,6 +550,10 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       setSummaryError(null);
       try {
         const res = await fetchAccountSummary(targetId);
+        summaryCacheRef.current.set(targetId, {
+          data: res.data,
+          ledger: res.ledger ?? null,
+        });
         // Avoid overwriting summary if user switched accounts while request was in-flight
         if (
           !contractIdOverride &&
@@ -605,12 +623,20 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
   // Auto-load live on-chain summary whenever activeAccount changes
   useEffect(() => {
     if (activeAccount?.contractId) {
-      setSummary(null);
-      setSummaryLedger(null);
+      const cached = summaryCacheRef.current.get(activeAccount.contractId);
+      if (cached) {
+        setSummary(cached.data);
+        setSummaryLedger(cached.ledger);
+      } else {
+        setSummary(null);
+        setSummaryLedger(null);
+      }
+      setSummaryLoading(true);
       void refreshSummary(activeAccount.contractId);
     } else {
       setSummary(null);
       setSummaryLedger(null);
+      setSummaryLoading(false);
       setSummaryError(null);
     }
   }, [activeAccount?.contractId, refreshSummary]);
