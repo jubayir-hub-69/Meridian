@@ -12,15 +12,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  CheckCircle2,
-  Circle,
-  ExternalLink,
+  Check,
   FastForward,
   Play,
   RotateCcw,
-  ShieldAlert,
   ShieldCheck,
-  XCircle,
+  X,
 } from "lucide-react";
 import { useMeridian } from "../context/MeridianContext";
 import {
@@ -59,10 +56,12 @@ import {
   AlertBanner,
   Button,
   Card,
+  Expander,
   PageHeader,
   Spinner,
   StatusBadge,
   TxHashLink,
+  cx,
 } from "../components/UiPrimitives";
 
 type StepStatus = "pending" | "running" | "passed" | "failed";
@@ -1650,40 +1649,54 @@ export function TourPage() {
       ? summary.balances.USDC.amount
       : null;
 
+  const showAccount =
+    activeTourAccountId &&
+    !(hasActiveEd25519 && deployFreshForRun && steps[1].status !== "passed");
+  const allPassed = passedCount === TOUR_STEPS.length;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        eyebrow="Verify in 5 Minutes"
-        title="Live Stellar Testnet Tour"
-        subtitle="Run all 7 live Protocol 30 proofs end-to-end on Stellar Testnet with Stellar Expert links."
-        actions={
-          <>
+        title="Live tour"
+        subtitle="Run all seven features on Stellar Testnet. Every step prints the transaction so you can check it."
+      />
+
+      {bannerError ? (
+        <AlertBanner tone="error" title="Step stopped" onDismiss={() => setBannerError(null)}>
+          {bannerError} You can retry the failed step once it's resolved.
+        </AlertBanner>
+      ) : null}
+
+      <Card padding="lg">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-[32px] leading-none font-semibold tracking-[-0.03em] tabular-nums text-ink">
+            {passedCount}
+            <span className="text-subtle"> / {TOUR_STEPS.length}</span>
+            <span className="ml-2 text-sm font-medium tracking-normal text-subtle">verified</span>
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
             <Button
-              variant="primary"
-              size="md"
               loading={runningAll}
-              disabled={isBusy || passedCount === TOUR_STEPS.length}
-              icon={<FastForward className="h-4 w-4" />}
+              disabled={isBusy || allPassed}
+              icon={allPassed ? <ShieldCheck className="h-4 w-4" /> : <FastForward className="h-4 w-4" />}
               onClick={handleRunFullGoldenPath}
             >
-              {passedCount === TOUR_STEPS.length
-                ? "All 7 Steps Verified"
-                : "Run Full Golden Path"}
+              {allPassed ? "All 7 Steps Verified" : "Run Full Golden Path"}
             </Button>
-            <Button
-              variant="outline"
-              size="md"
-              loading={activeStepId !== null && !runningAll}
-              disabled={isBusy || nextPendingStep === null}
-              icon={<Play className="h-3.5 w-3.5" />}
-              onClick={handleRunNext}
-            >
-              {nextPendingStep ? `Run Step ${nextPendingStep}` : "Completed"}
-            </Button>
+            {!allPassed ? (
+              <Button
+                variant="outline"
+                loading={activeStepId !== null && !runningAll}
+                disabled={isBusy || nextPendingStep === null}
+                icon={<Play className="h-3.5 w-3.5" />}
+                onClick={handleRunNext}
+              >
+                {`Run Step ${nextPendingStep}`}
+              </Button>
+            ) : null}
             {passedCount > 0 || bannerError ? (
               <Button
                 variant="ghost"
-                size="md"
                 disabled={isBusy}
                 icon={<RotateCcw className="h-3.5 w-3.5" />}
                 onClick={handleResetTour}
@@ -1691,186 +1704,167 @@ export function TourPage() {
                 Reset
               </Button>
             ) : null}
-          </>
-        }
-      />
-
-      {bannerError ? (
-        <AlertBanner
-          tone="error"
-          title="Step Interrupted"
-          onDismiss={() => setBannerError(null)}
-        >
-          {bannerError} You can retry the failed step directly once resolved.
-        </AlertBanner>
-      ) : null}
-
-      {/* Progress & Live Tour Account Card */}
-      <Card>
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm font-semibold text-slate-900">
-                Verification Progress
-              </span>
-              <StatusBadge
-                variant={passedCount === TOUR_STEPS.length ? "emerald" : "indigo"}
-                dot
-              >
-                {passedCount} / {TOUR_STEPS.length} Verified On-Chain
-              </StatusBadge>
-              {hasActiveEd25519 && !deployFreshForRun ? (
-                <StatusBadge variant="emerald">
-                  Using Active Smart Account
-                </StatusBadge>
-              ) : null}
-            </div>
-            <p className="text-xs text-slate-500">
-              {hasActiveEd25519 && !deployFreshForRun
-                ? `Verifying against your active Smart Account${activeUsdcBalance !== null ? ` (${activeUsdcBalance.toFixed(2)} USDC live)` : ""} — Step 1 reuses it directly without displacing your balance.`
-                : hasActiveEd25519 && deployFreshForRun
-                  ? "Step 1 will deploy and fund a brand-new 0-XLM Smart Account for this run (your current account remains saved in Account Switcher)."
-                  : "Click 'Run Full Golden Path' or 'Run Step 1' to deploy a fresh 0-XLM Smart Account and begin."}
-            </p>
           </div>
-
-          {activeTourAccountId && !(hasActiveEd25519 && deployFreshForRun && steps[1].status !== "passed") ? (
-            <AddressPill
-              address={activeTourAccountId}
-              label="Account"
-              explorerUrl={accountExplorerUrl(activeTourAccountId)}
-              className="shrink-0 self-start sm:self-center"
-            />
-          ) : null}
         </div>
 
-        {/* Explicit Opt-In Toggle for Fresh Account Deployment */}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs text-slate-600">
-          <label className="flex cursor-pointer items-center gap-2 select-none">
+        <div
+          className="mt-5 flex gap-1"
+          role="progressbar"
+          aria-label="Tour progress"
+          aria-valuenow={progressPct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          {TOUR_STEPS.map((def) => (
+            <span
+              key={def.id}
+              className={cx(
+                "h-1.5 flex-1 rounded-full transition-colors duration-500",
+                steps[def.id].status === "passed"
+                  ? "bg-ok"
+                  : steps[def.id].status === "running"
+                    ? "animate-pulse bg-accent"
+                    : steps[def.id].status === "failed"
+                      ? "bg-bad"
+                      : "bg-line"
+              )}
+            />
+          ))}
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-[13px] text-subtle">
+          <label className="flex items-center gap-2 select-none">
             <input
               type="checkbox"
               checked={hasActiveEd25519 ? deployFreshForRun : true}
               disabled={!hasActiveEd25519 || isBusy || steps[1].status === "passed"}
               onChange={(e) => setDeployFreshForRun(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-slate-300 text-[#1E3A8A] focus:ring-[#1E3A8A]"
+              className="h-4 w-4 rounded"
             />
-            <span className="font-medium text-slate-700">
-              Deploy brand-new Smart Account for this run
+            <span>
+              Use a brand-new account
+              <span className="block text-xs">
+                {!hasActiveEd25519
+                  ? "No test account connected, so one will be created."
+                  : deployFreshForRun
+                    ? "Added to your saved accounts."
+                    : `Reuses your account${activeUsdcBalance !== null ? ` (${activeUsdcBalance.toFixed(2)} USDC)` : ""}, tops up below 12 USDC.`}
+              </span>
             </span>
           </label>
-          <span className="text-[11px] text-slate-500">
-            {!hasActiveEd25519
-              ? "Automatic when no Ed25519 session account is connected"
-              : deployFreshForRun
-                ? "New account will be appended to Your Saved Accounts"
-                : "Reuses active account (tops up only if below 12 USDC)"}
-          </span>
+          {showAccount ? (
+            <AddressPill
+              address={activeTourAccountId}
+              label="Account"
+              explorerUrl={accountExplorerUrl(activeTourAccountId)}
+            />
+          ) : null}
         </div>
 
-        <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-slate-100">
-          <div
-            className="h-full rounded-full bg-[#1E3A8A] transition-all duration-300"
-            style={{ width: `${progressPct}%` }}
-          />
-        </div>
-
-        {passedCount === TOUR_STEPS.length ? (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950">
-            <div className="flex items-center gap-2 font-medium">
-              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />
-              <span>
-                All 7 Protocol 30 Golden Path proofs passed live on Stellar Testnet!
-              </span>
-            </div>
-            <Link
-              to="/proof"
-              className="inline-flex items-center gap-1 font-semibold text-emerald-800 hover:underline"
-            >
-              <span>Inspect Proof Manifest</span>
-              <ExternalLink className="h-3.5 w-3.5" />
+        <Expander open={allPassed}>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-ok-soft px-4 py-3 text-[13px] text-ink">
+            <span className="flex items-center gap-2 font-medium">
+              <ShieldCheck className="h-4 w-4 text-ok" />
+              All seven proofs passed live on Stellar Testnet.
+            </span>
+            <Link to="/proof" className="link">
+              See the proof manifest
             </Link>
           </div>
-        ) : null}
+        </Expander>
       </Card>
 
-      {/* 7 Interactive Step Cards */}
-      <div className="space-y-4">
-        {TOUR_STEPS.map((def) => {
-          const st = steps[def.id];
-          const isStepRunning = st.status === "running";
-          const canRunIndividual =
-            !isBusy &&
-            (def.id === 1 ||
-              (def.id === 6
-                ? Boolean(runCtxRef.current.agentSecret || activeAccount?.agentSession?.secret)
-                : Boolean(activeTourAccountId)));
+      <Card padding="lg">
+        <ol>
+          {TOUR_STEPS.map((def, index) => {
+            const st = steps[def.id];
+            const running = st.status === "running";
+            const canRunIndividual =
+              !isBusy &&
+              (def.id === 1 ||
+                (def.id === 6
+                  ? Boolean(runCtxRef.current.agentSecret || activeAccount?.agentSession?.secret)
+                  : Boolean(activeTourAccountId)));
+            const last = index === TOUR_STEPS.length - 1;
 
-          return (
-            <Card
-              key={def.id}
-              className={
-                st.status === "passed"
-                  ? "border-emerald-200/90"
-                  : st.status === "running"
-                    ? "border-indigo-300 ring-1 ring-indigo-100"
-                    : st.status === "failed"
-                      ? "border-rose-200"
-                      : ""
-              }
-            >
-              <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                <div className="flex min-w-0 items-start gap-3.5">
-                  {/* Step Status Icon */}
-                  <div className="mt-0.5 shrink-0">
-                    {st.status === "passed" ? (
-                      <CheckCircle2 className="h-5 w-5 text-emerald-600" />
-                    ) : st.status === "running" ? (
-                      <Spinner size="md" className="text-[#1E3A8A]" />
-                    ) : st.status === "failed" ? (
-                      <XCircle className="h-5 w-5 text-rose-600" />
-                    ) : (
-                      <Circle className="h-5 w-5 text-slate-300" />
+            return (
+              <li key={def.id} className="relative flex gap-4">
+                {!last ? (
+                  <span
+                    aria-hidden="true"
+                    className={cx(
+                      "absolute top-9 bottom-1 left-[15px] w-px transition-colors duration-500",
+                      st.status === "passed" ? "bg-ok" : "bg-line"
                     )}
+                  />
+                ) : null}
+                <span
+                  className={cx(
+                    "flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold transition-colors duration-300",
+                    st.status === "passed"
+                      ? "bg-ok-soft text-ok"
+                      : st.status === "failed"
+                        ? "bg-bad-soft text-bad"
+                        : running
+                          ? "bg-accent-soft text-accent"
+                          : def.id === nextPendingStep
+                            ? "bg-primary text-white"
+                            : "bg-sunken text-subtle"
+                  )}
+                >
+                  {st.status === "passed" ? (
+                    <Check className="h-4 w-4 animate-pop" />
+                  ) : st.status === "failed" ? (
+                    <X className="h-4 w-4" />
+                  ) : running ? (
+                    <Spinner size="sm" />
+                  ) : (
+                    def.id
+                  )}
+                </span>
+
+                <div className={cx("min-w-0 flex-1", !last && "pb-7")}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h3 className="pt-1 text-sm font-semibold text-ink">{def.title}</h3>
+                      <p className="mt-0.5 text-[13px] leading-relaxed text-subtle">
+                        {def.id === 1
+                          ? running || st.status === "passed"
+                            ? "A fee-free account holding test USDC."
+                            : hasActiveEd25519 && !deployFreshForRun
+                            ? "Reuse the connected account and check its live USDC balance."
+                            : "Create a fee-free account and fund it with 15 test USDC."
+                          : def.plainSummary}
+                      </p>
+                    </div>
+                    {st.status !== "passed" && !running ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={!canRunIndividual}
+                        onClick={() => void runStep(def.id)}
+                      >
+                        {st.status === "failed" ? "Retry" : "Run"}
+                      </Button>
+                    ) : null}
                   </div>
 
-                  {/* Step Content */}
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="mono-num rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-600">
-                        Step {def.id}
-                      </span>
-                      <h3 className="text-sm font-semibold text-slate-900 sm:text-base">
-                        {def.title}
-                      </h3>
-                    </div>
-                    <p className="text-xs leading-relaxed text-slate-600 sm:text-sm">
-                      {def.id === 1
-                        ? hasActiveEd25519 && !deployFreshForRun
-                          ? "Reuse active Smart Account and verify live Circle USDC balance (tops up only if below 12 USDC)."
-                          : "Deploy a new 0-XLM Smart Account and fund 15 real Circle USDC (prior accounts stay saved)."
-                        : def.plainSummary}
+                  <Expander open={running && Boolean(st.substatus)}>
+                    <p role="status" className="mt-2.5 rounded-lg bg-accent-soft px-3 py-2 text-xs text-ink">
+                      {st.substatus}
                     </p>
+                  </Expander>
 
-                    {isStepRunning && st.substatus ? (
-                      <div className="mt-2.5 flex items-center gap-2 rounded-lg bg-indigo-50/70 px-3 py-2 text-xs font-medium text-[#1E3A8A]">
-                        <Spinner size="xs" />
-                        <span>{st.substatus}</span>
-                      </div>
-                    ) : null}
+                  {st.status === "failed" && st.error ? (
+                    <p role="alert" className="mt-2.5 animate-rise rounded-lg bg-bad-soft px-3 py-2 text-xs break-words text-bad">
+                      {st.error}
+                    </p>
+                  ) : null}
 
-                    {st.status === "failed" && st.error ? (
-                      <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
-                        <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
-                        <span className="break-words">{st.error}</span>
-                      </div>
-                    ) : null}
-
+                  <Expander open={st.status === "passed"}>
                     {st.status === "passed" ? (
-                      <div className="mt-3 space-y-2.5 rounded-lg border border-slate-100 bg-slate-50/80 p-3.5">
-                        <p className="text-xs leading-relaxed text-slate-700">
-                          {st.summary}
-                        </p>
-
+                      <div className="mt-3 space-y-2.5 rounded-xl bg-sunken p-3.5">
+                        <p className="text-xs leading-relaxed text-muted">{st.summary}</p>
                         {st.badges.length > 0 ? (
                           <div className="flex flex-wrap gap-1.5">
                             {st.badges.map((b) => (
@@ -1880,7 +1874,6 @@ export function TourPage() {
                             ))}
                           </div>
                         ) : null}
-
                         {st.addresses && st.addresses.length > 0 ? (
                           <div className="flex flex-wrap gap-2">
                             {st.addresses.map((a) => (
@@ -1889,13 +1882,13 @@ export function TourPage() {
                                 label={a.label}
                                 address={a.address}
                                 explorerUrl={a.explorerUrl}
+                                className="bg-surface"
                               />
                             ))}
                           </div>
                         ) : null}
-
                         {st.txs.length > 0 ? (
-                          <div className="flex flex-wrap gap-2 pt-0.5">
+                          <div className="flex flex-wrap gap-x-4 gap-y-1.5">
                             {st.txs.map((t) => (
                               <TxHashLink
                                 key={t.hash}
@@ -1909,38 +1902,13 @@ export function TourPage() {
                         ) : null}
                       </div>
                     ) : null}
-                  </div>
+                  </Expander>
                 </div>
-
-                <div className="shrink-0 sm:pl-2">
-                  {st.status === "passed" ? (
-                    <StatusBadge variant="emerald">Verified</StatusBadge>
-                  ) : (
-                    <Button
-                      variant={def.id === nextPendingStep ? "primary" : "outline"}
-                      size="sm"
-                      disabled={!canRunIndividual}
-                      loading={isStepRunning}
-                      onClick={() => void runStep(def.id)}
-                    >
-                      {st.status === "failed" ? "Retry" : "Run Step"}
-                    </Button>
-                  )}
-                </div>
-              </div>
-            </Card>
-          );
-        })}
-      </div>
-
-      <div className="flex justify-end text-xs">
-        <Link
-          to="/docs"
-          className="inline-flex items-center font-medium text-[#1E3A8A] hover:underline"
-        >
-          Full Protocol 30 technical details in Docs →
-        </Link>
-      </div>
+              </li>
+            );
+          })}
+        </ol>
+      </Card>
     </div>
   );
 }

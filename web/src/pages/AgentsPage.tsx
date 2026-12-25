@@ -5,12 +5,13 @@ import {
   Ban,
   Bot,
   CheckCircle2,
-  KeyRound,
-  Play,
+  Coins,
+  LineChart,
   Receipt,
   RefreshCw,
   RotateCcw,
-  Terminal,
+  ShieldCheck,
+  TrendingUp,
 } from "lucide-react";
 import {
   fetchAgentPolicy,
@@ -31,26 +32,26 @@ import {
 } from "../lib/stellar";
 import { useMeridian } from "../context/MeridianContext";
 import {
+  ActionToast,
+  ActivityRow,
   AddressPill,
   AlertBanner,
   Button,
   Card,
+  DetailRow,
+  Disclosure,
   EmptyState,
+  Expander,
   PageHeader,
-  SectionDivider,
+  Segmented,
+  Skeleton,
+  SkeletonRows,
   SmartAccountRequiredBanner,
-  Spinner,
   StatusBadge,
   TxHashLink,
+  cx,
+  type ActionNotice,
 } from "../components/UiPrimitives";
-
-interface ActionNotice {
-  tone: "info" | "success" | "warning" | "error";
-  title: string;
-  message: string;
-  txHash?: string;
-  explorerUrl?: string;
-}
 
 function extractRuleIdFromReturnValue(val: unknown): number | null {
   if (typeof val === "number" && Number.isInteger(val) && val >= 0) return val;
@@ -605,7 +606,7 @@ export function AgentsPage() {
         tone: "warning",
         title: "Install an Agent Session first",
         message:
-          "Configure and install an expiring Agent Session Key on the left so the agent can sign x402 Smart Account auth entries.",
+          "Configure and install an expiring Agent Session Key so the agent can sign x402 Smart Account auth entries.",
       });
       return;
     }
@@ -712,831 +713,478 @@ export function AgentsPage() {
     ];
   }, [x402Info, contracts.usdcSac]);
 
+  const refreshing = x402Loading || policyLoading;
+  const receipts =
+    receiptsScope === "all"
+      ? allRulesReceipts
+      : [...(policy?.installed ? policy.receipts ?? [] : [])].reverse().map((r) => ({
+          ...r,
+          ruleId: selectedRuleId ?? 0,
+          assetSymbol: policy?.assetSymbol ?? "USDC",
+        }));
+
+  const policyState = policy?.revoked
+    ? { label: "Revoked", variant: "rose" as const }
+    : policy?.expired
+      ? { label: "Expired", variant: "amber" as const }
+      : { label: "Active", variant: "emerald" as const };
+
+  const expiryText = !policy?.installed
+    ? ""
+    : policy.expired || policy.revoked
+      ? policy.effectiveExpiryLedger
+        ? `Ledger ${policy.effectiveExpiryLedger.toLocaleString()}`
+        : "—"
+      : policy.ledgersUntilExpiry !== null && policy.ledgersUntilExpiry !== undefined
+        ? `${policy.ledgersUntilExpiry.toLocaleString()} ledgers left`
+        : "Never";
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        eyebrow="Agents · x402 Protocol"
-        title="AI Agent Sessions & Paid APIs"
-        subtitle="Bounded agent keys with per-tx caps, rolling daily limits, allowlists, and owner kill-switch."
-        badge={
-          x402Info ? (
-            <StatusBadge variant={x402Info.ready ? "emerald" : "rose"} dot>
-              {x402Info.ready
-                ? `x402 Live (${x402Info.facilitator.mode})`
-                : "x402 Facilitator Unavailable"}
-            </StatusBadge>
-          ) : null
-        }
+        title="Agents"
+        subtitle="Give an AI agent its own key with a spending limit. It pays for APIs by itself, and you can cut it off instantly."
         actions={
           <Button
             variant="outline"
             size="sm"
-            loading={x402Loading || policyLoading}
+            loading={refreshing}
             icon={<RefreshCw className="h-3.5 w-3.5" />}
             onClick={() => {
               void loadX402Info(true);
               void loadAgentPolicy();
             }}
           >
-            Refresh Telemetry
+            Refresh
           </Button>
         }
       />
 
       {!canSign ? (
         <SmartAccountRequiredBanner
-          featureName="x402 Agent Policies & Paid APIs"
+          featureName="agent payments"
           onCreateAndFund={handleCreateAndFund}
           busy={accountActionBusy}
           readOnlyMode={activeAccount?.mode === "inspect"}
         />
       ) : null}
 
-      {notice ? (
-        <AlertBanner
-          tone={notice.tone}
-          title={notice.title}
-          onDismiss={() => setNotice(null)}
-          action={
-            notice.txHash ? (
-              <TxHashLink
-                hash={notice.txHash}
-                explorerUrl={notice.explorerUrl}
-                label="Testnet Tx"
-              />
-            ) : undefined
-          }
-        >
-          {notice.message}
-        </AlertBanner>
-      ) : null}
+      <ActionToast notice={notice} onDismiss={() => setNotice(null)} />
 
       {x402Error ? (
-        <AlertBanner tone="error" title="x402 Server Telemetry Error">
+        <AlertBanner tone="error" title="Couldn't reach the payment server">
           {x402Error}
         </AlertBanner>
       ) : null}
+      {x402Info && !x402Info.ready ? (
+        <AlertBanner tone="warning" title="Payments are unavailable">
+          The x402 facilitator isn't ready, so agent payments will fail for now.
+        </AlertBanner>
+      ) : null}
 
-      {/* Live x402 Facilitator & Merchant Banner */}
-      <Card padding="sm" className="bg-slate-50/70">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <StatusBadge variant={x402Info?.ready ? "emerald" : "amber"} dot>
-              Facilitator:{" "}
-              {x402Info?.facilitator.mode === "openzeppelin_channels"
-                ? "OZ Channels Testnet"
-                : x402Info?.facilitator.mode || "Checking..."}
-            </StatusBadge>
-            <StatusBadge variant="indigo">
-              Fees Sponsored: {x402Info?.facilitator.areFeesSponsored ? "Yes (0 XLM)" : "Pending"}
-            </StatusBadge>
-            <StatusBadge variant="neutral">Zero Events in enforce()</StatusBadge>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {x402Info?.payTo ? (
-              <AddressPill
-                label="x402 Merchant"
-                address={x402Info.payTo}
-                explorerUrl={x402Info.merchant?.explorerUrl}
-              />
-            ) : null}
-            <AddressPill
-              label="Policy"
-              address={contracts.agentPolicyId}
-              explorerUrl={contractExplorerUrl(contracts.agentPolicyId)}
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
+        {/* Current agent */}
+        <Card
+          title="Agent key"
+          headerAction={
+            availableAgentRules.length > 1 ? (
+              <select
+                aria-label="Choose agent rule"
+                value={selectedRuleId ?? availableAgentRules[0]}
+                onChange={(e) => setSelectedRuleId(Number(e.target.value))}
+                className="field !h-8 !w-auto !text-xs"
+              >
+                {availableAgentRules.map((id, idx) => {
+                  const meta = summaryAgentRulesMap.get(id);
+                  const tag = meta?.revoked
+                    ? "Revoked"
+                    : meta?.expired
+                      ? "Expired"
+                      : meta?.active
+                        ? "Active"
+                        : "Installed";
+                  return (
+                    <option key={id} value={id}>
+                      Rule #{id} · {tag}
+                      {idx === 0 ? " (latest)" : ""}
+                      {activeAccount?.agentSession?.ruleId === id ? " · this browser" : ""}
+                    </option>
+                  );
+                })}
+              </select>
+            ) : null
+          }
+        >
+          {policyError ? (
+            <AlertBanner tone="error" title="Couldn't read the policy">
+              {policyError}
+            </AlertBanner>
+          ) : policyLoading && !policy ? (
+            <div role="status" className="space-y-4">
+              <span className="sr-only">Loading agent policy</span>
+              <Skeleton className="h-6 w-24 rounded-full" />
+              <Skeleton className="h-12 w-40 rounded-xl" />
+              <Skeleton className="h-2.5 w-full rounded-full" />
+              <Skeleton className="h-4 w-3/4" />
+              <Skeleton className="h-4 w-2/3" />
+            </div>
+          ) : !activeAccount || selectedRuleId === null || !policy?.installed ? (
+            <EmptyState
+              icon={<Bot className="h-5 w-5" />}
+              title="No agent yet"
+              description="Set limits and create a key. The agent can only spend within them."
+              className="!py-12"
             />
-          </div>
-        </div>
-      </Card>
-
-      {/* Section 1: Configure & Install Policy + Live Telemetry */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        {/* Configure & Install */}
-        <div className="min-w-0 lg:col-span-5">
-          <Card
-            title="1. Install Agent Policy"
-            subtitle="Creates an expiring Ed25519 key scoped to Circle USDC."
-          >
-            <form onSubmit={handleInstallPolicy} className="space-y-4">
-              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-                <div className="min-w-0">
-                  <label
-                    htmlFor="agent-max-tx"
-                    className="mb-1.5 block text-xs font-medium text-slate-700"
-                  >
-                    Per-Tx Cap (USDC)
-                  </label>
-                  <input
-                    id="agent-max-tx"
-                    type="text"
-                    inputMode="decimal"
-                    required
-                    value={maxPerTxUsdc}
-                    onChange={(e) => setMaxPerTxUsdc(e.target.value)}
-                    className="mono-num w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#1E3A8A]"
-                  />
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    $0.015 passes $0.01 fx-brief and refuses $0.02 yield-brief
-                    (#4019).
-                  </p>
-                </div>
-
-                <div className="min-w-0">
-                  <label
-                    htmlFor="agent-daily-limit"
-                    className="mb-1.5 block text-xs font-medium text-slate-700"
-                  >
-                    Daily Limit (USDC)
-                  </label>
-                  <input
-                    id="agent-daily-limit"
-                    type="text"
-                    inputMode="decimal"
-                    required
-                    value={dailyLimitUsdc}
-                    onChange={(e) => setDailyLimitUsdc(e.target.value)}
-                    className="mono-num w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#1E3A8A]"
-                  />
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    Rolling 24h window (17,280 ledgers).
-                  </p>
-                </div>
+          ) : (
+            <div key={policy.ruleId} className="animate-fade">
+              <div className="flex items-center gap-2">
+                <StatusBadge variant={policyState.variant} dot>
+                  {policyState.label}
+                </StatusBadge>
+                <span className="text-xs text-subtle">
+                  Rule #{policy.ruleId}
+                  {hasLocalSessionForSelectedRule ? "" : " · key not in this browser"}
+                </span>
               </div>
 
-              <div className="min-w-0">
-                <label
-                  htmlFor="agent-lifetime"
-                  className="mb-1.5 block text-xs font-medium text-slate-700"
-                >
-                  Session Expiry (Ledgers from now)
-                </label>
-                <input
-                  id="agent-lifetime"
-                  type="number"
-                  min={20}
-                  max={100000}
-                  required
-                  value={lifetimeLedgers}
-                  onChange={(e) => setLifetimeLedgers(e.target.value)}
-                  className="mono-num w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#1E3A8A]"
+              <p className="mt-4 text-[40px] leading-none font-semibold tracking-[-0.03em] tabular-nums text-ink">
+                {policy.remainingDailyBudgetFormatted}
+                <span className="ml-2 text-base font-medium tracking-normal text-subtle">
+                  {policy.assetSymbol ?? "USDC"} left today
+                </span>
+              </p>
+              <div
+                className="mt-4 h-2.5 overflow-hidden rounded-full bg-sunken"
+                role="progressbar"
+                aria-valuenow={Math.round(spentPercent)}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Daily budget used"
+              >
+                <div
+                  className={cx(
+                    "h-full rounded-full transition-[width] duration-700 ease-out-soft",
+                    policy.revoked ? "bg-bad" : spentPercent >= 85 ? "bg-warn" : "bg-accent"
+                  )}
+                  style={{ width: `${spentPercent}%` }}
                 />
-                <p className="mt-1 text-[11px] text-slate-500">
-                  1,000 ledgers ≈ 83 minutes on Stellar Testnet.
-                </p>
               </div>
+              <p className="mt-1.5 text-xs tabular-nums text-subtle">
+                {policy.spentInPeriodFormatted} of {policy.dailyLimitFormatted} spent
+              </p>
 
-              <div className="min-w-0">
-                <label
-                  htmlFor="agent-merchant"
-                  className="mb-1.5 block text-xs font-medium text-slate-700"
-                >
-                  Allowlisted Merchant (payTo)
-                </label>
-                <input
-                  id="agent-merchant"
-                  type="text"
-                  required
-                  value={merchantOverride}
-                  onChange={(e) => setMerchantOverride(e.target.value)}
-                  placeholder="Loaded automatically from GET /api/x402/info"
-                  className="mono-num w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-800 focus:border-[#1E3A8A] focus:bg-white"
-                />
+              <div className="mt-3 divide-y divide-line border-t border-line">
+                <DetailRow label="Per payment, at most">
+                  <span className="tabular-nums">
+                    {policy.maxPerTxFormatted} {policy.assetSymbol ?? "USDC"}
+                  </span>
+                </DetailRow>
+                <DetailRow label={policy.expired || policy.revoked ? "Valid until" : "Expires"}>
+                  <span className="tabular-nums">{expiryText}</span>
+                </DetailRow>
               </div>
 
               <Button
-                type="submit"
-                variant="primary"
+                variant={policy.revoked ? "emerald" : "danger"}
                 fullWidth
-                loading={installing}
+                className="mt-3"
+                loading={togglingRevoke}
                 disabled={!canSign}
-                icon={<KeyRound className="h-4 w-4" />}
+                icon={policy.revoked ? <RotateCcw className="h-4 w-4" /> : <Ban className="h-4 w-4" />}
+                onClick={() => void handleToggleRevoke()}
               >
-                Create Session Key & Install Policy
+                {policy.revoked ? "Restore access" : "Revoke access now"}
               </Button>
-            </form>
-          </Card>
-        </div>
+              <p className="mt-2 text-center text-xs text-subtle">
+                Only you (rule #0) can do this. The agent can't.
+              </p>
+            </div>
+          )}
+        </Card>
 
-        {/* Live Policy Telemetry & Kill-Switch */}
-        <div className="min-w-0 lg:col-span-7">
-          <Card
-            title="2. Policy Telemetry & Kill-Switch"
-            subtitle="Live on-chain caps, rolling spend, and owner revoke control."
-            headerAction={
-              availableAgentRules.length > 0 ? (
-                <StatusBadge variant="neutral">
-                  {availableAgentRules.length === 1
-                    ? `Rule #${availableAgentRules[0]}`
-                    : `${availableAgentRules.length} On-Chain Rules`}
-                </StatusBadge>
-              ) : null
-            }
-          >
-            {/* Compact Rule Switcher Bar (prevents header squeeze/overlap even with 10+ historical rules) */}
-            {availableAgentRules.length > 1 ? (
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs">
-                <label
-                  htmlFor="agent-rule-selector"
-                  className="font-medium text-slate-600"
-                >
-                  Inspecting Agent Rule
+        {/* New agent key */}
+        <Card title="Set limits">
+          <form onSubmit={handleInstallPolicy} className="space-y-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="min-w-0">
+                <label htmlFor="agent-max-tx" className="field-label">
+                  Per payment (USDC)
                 </label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    id="agent-rule-selector"
-                    value={selectedRuleId ?? availableAgentRules[0]}
-                    onChange={(e) => setSelectedRuleId(Number(e.target.value))}
-                    className="mono-num rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-900 focus:border-[#1E3A8A]"
-                  >
-                    {availableAgentRules.map((id, idx) => {
-                      const meta = summaryAgentRulesMap.get(id);
-                      const statusTag = meta?.revoked
-                        ? "Revoked"
-                        : meta?.expired
-                          ? "Expired"
-                          : meta?.active
-                            ? "Active"
-                            : "Installed";
-                      const isLocal = activeAccount?.agentSession?.ruleId === id;
-                      return (
-                        <option key={id} value={id}>
-                          Rule #{id} · {statusTag}
-                          {idx === 0 ? " (Latest)" : ""}
-                          {isLocal ? " · Browser Key" : ""}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
+                <input
+                  id="agent-max-tx"
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  value={maxPerTxUsdc}
+                  onChange={(e) => setMaxPerTxUsdc(e.target.value)}
+                  className="field mono-num"
+                />
               </div>
-            ) : null}
-            {policyError ? (
-              <AlertBanner tone="error" title="Policy read error">
-                {policyError}
-              </AlertBanner>
-            ) : policyLoading && !policy ? (
-              <div className="flex items-center justify-center gap-3 py-10 text-sm text-slate-500">
-                <Spinner size="md" />
-                <span>Reading live MeridianAgentPolicy state from Stellar Testnet...</span>
+              <div className="min-w-0">
+                <label htmlFor="agent-daily-limit" className="field-label">
+                  Per day (USDC)
+                </label>
+                <input
+                  id="agent-daily-limit"
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  value={dailyLimitUsdc}
+                  onChange={(e) => setDailyLimitUsdc(e.target.value)}
+                  className="field mono-num"
+                />
               </div>
-            ) : !activeAccount || selectedRuleId === null || !policy?.installed ? (
-              <EmptyState
-                icon={<Bot className="h-5 w-5" />}
-                title="No Agent Policy Installed Yet"
-                description="Install an expiring Ed25519 Agent Session on the left to attach MeridianAgentPolicy on-chain and unlock live x402 API calls."
+            </div>
+            <p className="text-xs text-subtle">
+              The default $0.015 cap allows the $0.01 request below and blocks the $0.02 one.
+            </p>
+            <div>
+              <label htmlFor="agent-lifetime" className="field-label">
+                Key expires after (ledgers)
+              </label>
+              <input
+                id="agent-lifetime"
+                type="number"
+                min={20}
+                max={100000}
+                required
+                value={lifetimeLedgers}
+                onChange={(e) => setLifetimeLedgers(e.target.value)}
+                className="field mono-num"
               />
-            ) : (
-              <div className="space-y-5">
-                {/* Status Strip */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="mono-num rounded-md bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-800">
-                      Context Rule #{policy.ruleId}
-                    </span>
-                    {policy.revoked ? (
-                      <StatusBadge variant="rose" dot>
-                        Revoked (Kill-Switch Active)
-                      </StatusBadge>
-                    ) : policy.expired ? (
-                      <StatusBadge variant="amber" dot>
-                        Session Expired
-                      </StatusBadge>
-                    ) : (
-                      <StatusBadge variant="emerald" dot>
-                        Active & Enforcing
-                      </StatusBadge>
-                    )}
-                    {hasLocalSessionForSelectedRule ? (
-                      <StatusBadge
-                        variant={
-                          policy.revoked || policy.expired ? "neutral" : "indigo"
-                        }
-                      >
-                        {policy.revoked
-                          ? "Browser Session Key (Revoked)"
-                          : policy.expired
-                            ? "Browser Session Key (Expired)"
-                            : "Browser Session Key Ready"}
-                      </StatusBadge>
-                    ) : (
-                      <StatusBadge variant="neutral">
-                        Read-Only Rule (Key Not in Browser)
-                      </StatusBadge>
-                    )}
-                  </div>
-                  <span className="mono-num text-xs text-slate-500">
-                    {policy.revoked
-                      ? policy.effectiveExpiryLedger
-                        ? `Revoked · validUntil #${policy.effectiveExpiryLedger.toLocaleString()}`
-                        : "Revoked by owner"
-                      : policy.expired
-                        ? policy.effectiveExpiryLedger
-                          ? `Expired at ledger #${policy.effectiveExpiryLedger.toLocaleString()}`
-                          : "Expired"
-                        : policy.ledgersUntilExpiry !== null &&
-                            policy.ledgersUntilExpiry !== undefined
-                          ? `Expires in ${policy.ledgersUntilExpiry.toLocaleString()} ledgers${
-                              policy.effectiveExpiryLedger
-                                ? ` (#${policy.effectiveExpiryLedger.toLocaleString()})`
-                                : ""
-                            }`
-                          : "No ledger expiry"}
-                  </span>
-                </div>
-
-                {/* Visual Daily Spend Progress Bar */}
-                <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <span className="text-xs font-medium text-slate-600">
-                      Rolling Daily Spend Window
-                    </span>
-                    <span className="mono-num text-sm font-semibold text-slate-900">
-                      {policy.spentInPeriodFormatted} / {policy.dailyLimitFormatted}{" "}
-                      {policy.assetSymbol ?? "USDC"}{" "}
-                      <span className="text-xs font-normal text-slate-500">
-                        ({spentPercent.toFixed(1)}%)
-                      </span>
-                    </span>
-                  </div>
-                  <div
-                    className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200"
-                    role="progressbar"
-                    aria-valuenow={Math.round(spentPercent)}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-label="Rolling daily spend utilization"
-                  >
-                    <div
-                      className={`h-full rounded-full transition-all duration-300 ${
-                        policy.revoked
-                          ? "bg-rose-500"
-                          : spentPercent >= 85
-                            ? "bg-amber-500"
-                            : "bg-[#1E3A8A]"
-                      }`}
-                      style={{ width: `${spentPercent}%` }}
-                    />
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                    <span className="mono-num">
-                      Remaining:{" "}
-                      <strong className="text-slate-900">
-                        {policy.remainingDailyBudgetFormatted} USDC
-                      </strong>
-                    </span>
-                    <span className="mono-num">
-                      Per-Tx Cap:{" "}
-                      <strong className="text-slate-900">
-                        {policy.maxPerTxFormatted} USDC
-                      </strong>
-                    </span>
-                  </div>
-                </div>
-
-                {/* Allowlisted Merchants & Local Session Key */}
-                <div className="space-y-2.5 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-medium text-slate-500">
-                      Allowlisted Merchant(s)
-                    </span>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(policy.allowedMerchants ?? []).map((merchant) => (
-                        <AddressPill
-                          key={merchant}
-                          address={merchant}
-                          explorerUrl={accountExplorerUrl(merchant)}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                  {hasLocalSessionForSelectedRule &&
-                  activeAccount.agentSession?.publicKey ? (
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-medium text-slate-500">
-                        {policy.revoked
-                          ? "Revoked Session Signer (Ed25519)"
-                          : policy.expired
-                            ? "Expired Session Signer (Ed25519)"
-                            : "Active Session Signer (Ed25519)"}
-                      </span>
-                      <AddressPill
-                        address={activeAccount.agentSession.publicKey}
-                      />
-                    </div>
-                  ) : null}
-                </div>
-
-                {/* Instant Kill-Switch Row */}
-                <div className="flex flex-col gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
-                  <p className="text-xs leading-relaxed text-slate-500">
-                    Owner-only control (Rule #0). The agent session key cannot revoke or unrevoke itself.
-                  </p>
-                  {policy.revoked ? (
-                    <Button
-                      variant="emerald"
-                      size="sm"
-                      loading={togglingRevoke}
-                      disabled={!canSign}
-                      icon={<RotateCcw className="h-3.5 w-3.5" />}
-                      onClick={() => void handleToggleRevoke()}
-                    >
-                      Owner Unrevoke (Rule #0)
-                    </Button>
-                  ) : (
-                    <Button
-                      variant="danger"
-                      size="sm"
-                      loading={togglingRevoke}
-                      disabled={!canSign}
-                      icon={<Ban className="h-3.5 w-3.5" />}
-                      onClick={() => void handleToggleRevoke()}
-                    >
-                      Owner Kill-Switch (Revoke)
-                    </Button>
-                  )}
-                </div>
-              </div>
-            )}
-          </Card>
-        </div>
+              <p className="mt-1 text-xs text-subtle">1,000 ledgers is about 83 minutes.</p>
+            </div>
+            <details>
+              <summary className="text-[13px] font-medium text-muted hover:text-ink">
+                Allowed merchant
+              </summary>
+              <input
+                id="agent-merchant"
+                type="text"
+                aria-label="Allowed merchant address"
+                value={merchantOverride}
+                onChange={(e) => setMerchantOverride(e.target.value)}
+                placeholder="Filled in from the payment server"
+                className="field mono-num mt-2 !text-xs"
+              />
+            </details>
+            <Button type="submit" fullWidth loading={installing} disabled={!canSign}>
+              {installing ? "Creating key…" : "Create agent key"}
+            </Button>
+          </form>
+        </Card>
       </div>
 
-      {/* Section 2: Live x402 Paid API Runner */}
-      <div className="space-y-4">
-        <div>
-          <h2 className="border-l-2 border-[#1E3A8A] pl-2.5 text-base font-semibold tracking-tight text-slate-900">
-            3. x402 Paid API Runner
-          </h2>
-          <p className="mt-0.5 pl-3 text-xs text-slate-500">
-            Local browser AuthEntry signing (zero secret sent) with live Circle USDC settlement.
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+      {/* Paid APIs */}
+      <Card title="Try a paid request" subtitle="Signed in your browser. The key is never sent to the server." padding="none">
+        <ul className="divide-y divide-line">
           {paidEndpoints.map((ep) => {
             const slug = ep.slug === "yield-brief" ? "yield-brief" : "fx-brief";
-            const epCost = Number(ep.priceUsdc);
             const perTxCap = policy?.installed ? (policy.maxPerTx ?? 0) : null;
             const willExceedCap =
-              perTxCap !== null && epCost > perTxCap && !policy?.revoked;
+              perTxCap !== null && Number(ep.priceUsdc) > perTxCap && !policy?.revoked;
             const isRevoked = Boolean(policy?.installed && policy.revoked);
+            const Icon = slug === "fx-brief" ? Coins : TrendingUp;
 
             return (
-              <Card
-                key={ep.slug}
-                padding="md"
-                className={
-                  isRevoked || willExceedCap
-                    ? "border-amber-200/90"
-                    : "border-slate-200"
-                }
-              >
-                <div className="flex h-full flex-col justify-between gap-4">
-                  <div className="space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <code className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-800">
-                        {ep.method} {ep.path}
-                      </code>
-                      <StatusBadge variant="indigo">
-                        {ep.priceUsd} Circle USDC
-                      </StatusBadge>
-                    </div>
-                    <h3 className="text-base font-semibold text-slate-900">
-                      {slug === "fx-brief"
-                        ? "Live 3-Oracle FX Brief"
-                        : "Live XOXNO Yield Brief"}
-                    </h3>
-                    <p className="text-xs leading-relaxed text-slate-600">
-                      {slug === "fx-brief"
-                        ? "Live USDC, EURC, and XLM median quotes from OracleGuard."
-                        : "Live XOXNO Testnet USDC supply/borrow APY and pool stats."}
-                    </p>
-
+              <li key={ep.slug} className="flex flex-wrap items-center gap-3 px-5 py-4">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-sunken text-muted">
+                  <Icon className="h-4 w-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium text-ink">
+                    {slug === "fx-brief" ? "Exchange rate report" : "Lending rate report"}
+                  </p>
+                  <p className="text-xs text-subtle">
+                    <span className="mono-num">{ep.path}</span>
                     {policy?.installed ? (
-                      <div className="pt-1">
-                        {isRevoked ? (
-                          <StatusBadge variant="rose" dot>
-                            Policy Revoked → Expects #4009 Refusal
-                          </StatusBadge>
-                        ) : willExceedCap ? (
-                          <StatusBadge variant="rose" dot>
-                            Exceeds ${policy.maxPerTx?.toFixed(3)} Cap → Expects
-                            #4019 Refusal
-                          </StatusBadge>
-                        ) : (
-                          <StatusBadge variant="emerald" dot>
-                            Within Cap → Eligible for Live Settlement
-                          </StatusBadge>
-                        )}
-                      </div>
+                      <span className={cx("ml-2", isRevoked || willExceedCap ? "text-bad" : "text-ok")}>
+                        {isRevoked
+                          ? "Will be refused: revoked"
+                          : willExceedCap
+                            ? "Will be refused: over your cap"
+                            : "Within your limits"}
+                      </span>
                     ) : null}
-                  </div>
-
-                  <Button
-                    variant={isRevoked || willExceedCap ? "outline" : "primary"}
-                    fullWidth
-                    loading={runningSlug === slug}
-                    disabled={
-                      !hasLocalSessionForSelectedRule || runningSlug !== null
-                    }
-                    icon={<Play className="h-3.5 w-3.5" />}
-                    onClick={() => void handlePayX402(slug, ep.path)}
-                  >
-                    Pay via Agent (x402 · {ep.priceUsd})
-                  </Button>
+                  </p>
                 </div>
-              </Card>
+                <Button
+                  variant={isRevoked || willExceedCap ? "outline" : "primary"}
+                  size="sm"
+                  loading={runningSlug === slug}
+                  disabled={!hasLocalSessionForSelectedRule || runningSlug !== null}
+                  onClick={() => void handlePayX402(slug, ep.path)}
+                >
+                  Pay {ep.priceUsd}
+                </Button>
+              </li>
             );
           })}
-        </div>
+        </ul>
 
-        {/* Live x402 Negotiation Result & Trace */}
-        {lastX402Result ? (
-          <Card
-            title={`x402 Negotiation Result — ${lastX402Result.endpointPath}`}
-            subtitle="Real HTTP 402 protocol exchange executed via Smart Account agent session key."
-            headerAction={
-              <StatusBadge
-                variant={lastX402Result.response.ok ? "emerald" : "rose"}
-                dot
-              >
-                {lastX402Result.response.ok
-                  ? "HTTP 200 OK · Settled On-Chain"
-                  : `HTTP ${lastX402Result.response.status} · Fail-Closed Refused`}
-              </StatusBadge>
-            }
-          >
-            <div className="space-y-4">
-              {/* Protocol Step Pills */}
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <StatusBadge variant="neutral">
-                  1. HTTP 402 PAYMENT-REQUIRED
-                </StatusBadge>
-                <span className="text-slate-400">→</span>
-                <StatusBadge variant="indigo">
-                  2. Browser-Signed AuthEntry (Zero Secret Sent)
-                </StatusBadge>
-                <span className="text-slate-400">→</span>
+        <Expander open={Boolean(lastX402Result) || runningSlug !== null}>
+          <div className="border-t border-line p-5">
+            {runningSlug !== null ? (
+              <div role="status" className="space-y-3">
+                <p className="text-[13px] text-subtle">Requesting, signing and settling…</p>
+                <Skeleton className="h-4 w-1/2" />
+                <Skeleton className="h-24 w-full rounded-xl" />
+              </div>
+            ) : lastX402Result ? (
+              <div className="animate-rise space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {lastX402Result.response.ok ? (
+                    <CheckCircle2 className="h-5 w-5 text-ok" />
+                  ) : (
+                    <ShieldCheck className="h-5 w-5 text-bad" />
+                  )}
+                  <p className="text-sm font-semibold text-ink">
+                    {lastX402Result.response.ok
+                      ? `Paid ${lastX402Result.response.amountUsdc} USDC`
+                      : `Refused on-chain${lastX402Result.response.errorCode ? ` #${lastX402Result.response.errorCode}` : ""} ${lastX402Result.response.errorName ?? ""}`}
+                  </p>
+                  <span className="text-xs text-subtle">
+                    HTTP {lastX402Result.response.ok ? 200 : lastX402Result.response.status} ·{" "}
+                    {lastX402Result.endpointPath}
+                  </span>
+                </div>
+                <p className="text-xs text-subtle">
+                  402 payment required → signed in browser →{" "}
+                  {lastX402Result.response.ok
+                    ? `settled by ${lastX402Result.response.facilitatorMode || "x402"} → data returned`
+                    : "blocked by the policy"}
+                </p>
                 {lastX402Result.response.ok ? (
                   <>
-                    <StatusBadge variant="emerald">
-                      3. Facilitator Settled (
-                      {lastX402Result.response.facilitatorMode || "x402"})
-                    </StatusBadge>
-                    <span className="text-slate-400">→</span>
-                    <StatusBadge variant="emerald" dot>
-                      4. HTTP 200 Paid Payload
-                    </StatusBadge>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {lastX402Result.response.txHash ? (
+                        <TxHashLink
+                          hash={lastX402Result.response.txHash}
+                          explorerUrl={lastX402Result.response.explorerUrl}
+                        />
+                      ) : null}
+                      {lastX402Result.response.payTo ? (
+                        <AddressPill label="To" address={lastX402Result.response.payTo} />
+                      ) : null}
+                    </div>
+                    {lastX402Result.response.paidData ? (
+                      <details>
+                        <summary className="text-[13px] font-medium text-muted hover:text-ink">
+                          View the data you paid for
+                        </summary>
+                        <pre className="meridian-scroll mt-2 max-h-72 overflow-auto rounded-xl bg-sunken p-4 text-xs leading-relaxed text-ink">
+                          {JSON.stringify(lastX402Result.response.paidData, null, 2)}
+                        </pre>
+                      </details>
+                    ) : null}
                   </>
                 ) : (
-                  <StatusBadge variant="rose" dot>
-                    3. On-Chain Policy Refused (
-                    {lastX402Result.response.errorCode
-                      ? `#${lastX402Result.response.errorCode} `
-                      : ""}
-                    {lastX402Result.response.errorName || "Rejected"})
-                  </StatusBadge>
+                  <>
+                    <p className="text-[13px] leading-relaxed text-muted">
+                      {lastX402Result.response.message ||
+                        "The policy blocked this payment. No USDC moved and no data was released."}
+                    </p>
+                    {lastX402Result.response.diagnostics?.length ? (
+                      <details>
+                        <summary className="text-[13px] font-medium text-muted hover:text-ink">
+                          Soroban diagnostics
+                        </summary>
+                        <pre className="meridian-scroll mt-2 max-h-48 overflow-auto rounded-xl bg-sunken p-3 text-[11px] text-muted">
+                          {lastX402Result.response.diagnostics.join("\n")}
+                        </pre>
+                      </details>
+                    ) : null}
+                  </>
                 )}
               </div>
-
-              {lastX402Result.response.ok ? (
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs text-emerald-950">
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                    <span className="font-semibold">
-                      Settled {lastX402Result.response.amountUsdc} Circle USDC
-                    </span>
-                    {lastX402Result.response.txHash ? (
-                      <TxHashLink
-                        hash={lastX402Result.response.txHash}
-                        explorerUrl={lastX402Result.response.explorerUrl}
-                        label="Stellar Expert Tx"
-                      />
-                    ) : null}
-                    {lastX402Result.response.payTo ? (
-                      <AddressPill
-                        label="Paid To"
-                        address={lastX402Result.response.payTo}
-                      />
-                    ) : null}
-                  </div>
-
-                  {lastX402Result.response.paidData ? (
-                    <div className="space-y-1.5">
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
-                        <Terminal className="h-3.5 w-3.5" />
-                        <span>Real Paid JSON Response Payload</span>
-                      </div>
-                      <pre className="meridian-scroll max-h-80 overflow-x-auto rounded-xl border border-slate-200 bg-slate-900 p-4 text-xs leading-relaxed text-slate-100">
-                        {JSON.stringify(
-                          lastX402Result.response.paidData,
-                          null,
-                          2
-                        )}
-                      </pre>
-                    </div>
-                  ) : null}
-                </div>
-              ) : (
-                <AlertBanner
-                  tone="error"
-                  title={
-                    lastX402Result.response.errorCode
-                      ? `Fail-Closed Refusal: #${lastX402Result.response.errorCode} ${lastX402Result.response.errorName ?? ""}`
-                      : `Fail-Closed Refusal: ${lastX402Result.response.errorName ?? "Policy Rejected"}`
-                  }
-                >
-                  <p>
-                    {lastX402Result.response.message ||
-                      "MeridianAgentPolicy blocked this agent payment on-chain. Zero Circle USDC left your Smart Account and zero paid data was released."}
-                  </p>
-                  {lastX402Result.response.diagnostics?.length ? (
-                    <details className="mt-2">
-                      <summary className="cursor-pointer text-xs font-medium hover:underline">
-                        View on-chain Soroban diagnostics
-                      </summary>
-                      <pre className="meridian-scroll mt-2 overflow-x-auto rounded-lg bg-rose-950/95 p-2.5 text-[11px] text-rose-100">
-                        {lastX402Result.response.diagnostics.join("\n")}
-                      </pre>
-                    </details>
-                  ) : null}
-                </AlertBanner>
-              )}
-            </div>
-          </Card>
-        ) : null}
-      </div>
-
-      <SectionDivider label="On-Chain Audit Trail" />
-
-      {/* Section 3: On-Chain Agent Receipts Table */}
-      <Card
-        title={
-          receiptsScope === "all"
-            ? `On-Chain Agent Receipts — All Rules (${availableAgentRules.length})`
-            : selectedRuleId !== null
-              ? `On-Chain Agent Receipts — Rule #${selectedRuleId}`
-              : "On-Chain Agent Receipts"
-        }
-        subtitle="Persistent receipts written silently inside enforce() (0 policy events)."
-        headerAction={
-          <div className="flex flex-wrap items-center gap-2">
-            {availableAgentRules.length > 1 ? (
-              <div
-                role="tablist"
-                aria-label="Receipt rule scope"
-                className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-medium"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={receiptsScope === "selected"}
-                  onClick={() => setReceiptsScope("selected")}
-                  className={`rounded-md px-2 py-0.5 transition-colors ${
-                    receiptsScope === "selected"
-                      ? "bg-white text-slate-900 shadow-xs"
-                      : "text-slate-500 hover:text-slate-800"
-                  }`}
-                >
-                  Rule #{selectedRuleId ?? availableAgentRules[0]} (
-                  {policy?.receipts?.length ?? 0})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={receiptsScope === "all"}
-                  onClick={() => setReceiptsScope("all")}
-                  className={`rounded-md px-2 py-0.5 transition-colors ${
-                    receiptsScope === "all"
-                      ? "bg-white text-slate-900 shadow-xs"
-                      : "text-slate-500 hover:text-slate-800"
-                  }`}
-                >
-                  All Rules ({availableAgentRules.length})
-                </button>
-              </div>
-            ) : (
-              <StatusBadge variant="neutral">
-                {policy?.receipts?.length ?? 0} Receipt(s)
-              </StatusBadge>
-            )}
+            ) : null}
           </div>
+        </Expander>
+      </Card>
+
+      <Card
+        title="Payments made"
+        padding="none"
+        headerAction={
+          availableAgentRules.length > 1 ? (
+            <Segmented
+              ariaLabel="Receipt rule scope"
+              value={receiptsScope}
+              onChange={setReceiptsScope}
+              options={[
+                { value: "selected", label: `Rule #${selectedRuleId ?? availableAgentRules[0]}` },
+                { value: "all", label: "All rules" },
+              ]}
+            />
+          ) : null
         }
       >
-        {receiptsScope === "all" ? (
-          allReceiptsLoading ? (
-            <div className="flex items-center justify-center gap-2.5 py-8 text-xs text-slate-500">
-              <Spinner size="sm" />
-              <span>
-                Loading on-chain receipts across {availableAgentRules.length}{" "}
-                agent rules...
-              </span>
-            </div>
-          ) : allRulesReceipts.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-8 text-center text-xs text-slate-500">
-              <Receipt className="h-5 w-5 text-slate-400" />
-              <p>No settled agent receipts recorded across these rules yet.</p>
-            </div>
-          ) : (
-            <div className="meridian-table-region meridian-scroll">
-              <table className="meridian-responsive-table w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                    <th className="py-2.5 pr-4">Rule / Seq</th>
-                    <th className="py-2.5 pr-4">Recipient (Merchant)</th>
-                    <th className="py-2.5 pr-4">Amount</th>
-                    <th className="py-2.5 pr-4">Ledger</th>
-                    <th className="py-2.5">Timestamp</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {allRulesReceipts.map((rcp) => (
-                    <tr
-                      key={`all-${rcp.ruleId}-${rcp.seq}-${rcp.ledger}`}
-                      className="hover:bg-slate-50/70"
-                    >
-                      <td data-label="Rule / Seq" className="mono-num py-3 pr-4 font-semibold text-slate-700 whitespace-nowrap">
-                        Rule #{rcp.ruleId} · #{rcp.seq}
-                      </td>
-                      <td data-label="Recipient" className="py-3 pr-4">
-                        <AddressPill
-                          address={rcp.recipient}
-                          explorerUrl={rcp.recipientExplorerUrl}
-                        />
-                      </td>
-                      <td data-label="Amount" className="mono-num py-3 pr-4 font-semibold text-emerald-700 whitespace-nowrap">
-                        {rcp.amountFormatted} {rcp.assetSymbol}
-                      </td>
-                      <td data-label="Ledger" className="mono-num py-3 pr-4 text-slate-600 whitespace-nowrap">
-                        {rcp.ledger.toLocaleString()}
-                      </td>
-                      <td data-label="Timestamp" className="py-3 text-slate-500 whitespace-nowrap">
-                        {formatUnixTimestamp(rcp.timestamp)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )
-        ) : !policy?.installed || !policy.receipts || policy.receipts.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 py-8 text-center text-xs text-slate-500">
-            <Receipt className="h-5 w-5 text-slate-400" />
-            <p>
-              No settled agent payments recorded for Rule #{selectedRuleId ?? "—"} yet. Run{" "}
-              <code className="rounded bg-slate-100 px-1 py-0.5">$0.01 fx-brief</code>{" "}
-              above or switch rules to inspect historical receipts.
-            </p>
-          </div>
+        {(receiptsScope === "all" && allReceiptsLoading) || (policyLoading && !policy) ? (
+          <SkeletonRows rows={3} label="Loading receipts" className="px-5" />
+        ) : receipts.length === 0 ? (
+          <EmptyState
+            icon={<Receipt className="h-5 w-5" />}
+            title="No payments yet"
+            description="Settled agent payments are recorded on-chain and listed here."
+          />
         ) : (
-          <div className="meridian-table-region meridian-scroll">
-            <table className="meridian-responsive-table w-full border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  <th className="py-2.5 pr-4">Seq</th>
-                  <th className="py-2.5 pr-4">Recipient (Merchant)</th>
-                  <th className="py-2.5 pr-4">Amount</th>
-                  <th className="py-2.5 pr-4">Ledger</th>
-                  <th className="py-2.5">Timestamp</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {[...policy.receipts].reverse().map((rcp) => (
-                  <tr key={`${rcp.seq}-${rcp.ledger}`} className="hover:bg-slate-50/70">
-                    <td data-label="Seq" className="mono-num py-3 pr-4 font-semibold text-slate-700">
-                      #{rcp.seq}
-                    </td>
-                    <td data-label="Recipient" className="py-3 pr-4">
-                      <AddressPill
-                        address={rcp.recipient}
-                        explorerUrl={rcp.recipientExplorerUrl}
-                      />
-                    </td>
-                    <td data-label="Amount" className="mono-num py-3 pr-4 font-semibold text-emerald-700 whitespace-nowrap">
-                      {rcp.amountFormatted} {policy.assetSymbol ?? "USDC"}
-                    </td>
-                    <td data-label="Ledger" className="mono-num py-3 pr-4 text-slate-600 whitespace-nowrap">
-                      {rcp.ledger.toLocaleString()}
-                    </td>
-                    <td data-label="Timestamp" className="py-3 text-slate-500 whitespace-nowrap">
-                      {formatUnixTimestamp(rcp.timestamp)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ul key={receiptsScope} className="stagger divide-y divide-line">
+            {receipts.map((rcp) => (
+              <ActivityRow
+                key={`${rcp.ruleId}-${rcp.seq}-${rcp.ledger}`}
+                icon={<LineChart className="h-4 w-4" />}
+                title={
+                  <span className="tabular-nums">
+                    {rcp.amountFormatted} {rcp.assetSymbol}
+                  </span>
+                }
+                meta={`Rule #${rcp.ruleId} · payment ${rcp.seq} · ${formatUnixTimestamp(rcp.timestamp)} · ledger ${rcp.ledger.toLocaleString()}`}
+                trailing={<AddressPill address={rcp.recipient} explorerUrl={rcp.recipientExplorerUrl} />}
+              />
+            ))}
+          </ul>
         )}
       </Card>
 
-      <div className="flex justify-end text-xs">
-        <Link
-          to="/docs"
-          className="inline-flex items-center font-medium text-[#1E3A8A] hover:underline"
-        >
-          x402 &amp; Policy specification in Docs →
+      <Disclosure title="How this is wired">
+        <div className="divide-y divide-line">
+          <DetailRow label="Facilitator">
+            {x402Info?.facilitator.mode === "openzeppelin_channels"
+              ? "OZ Channels Testnet"
+              : x402Info?.facilitator.mode || "Checking…"}
+          </DetailRow>
+          <DetailRow label="Fees sponsored">
+            {x402Info?.facilitator.areFeesSponsored ? "Yes, 0 XLM" : "Pending"}
+          </DetailRow>
+          <DetailRow label="Policy events in enforce()">None</DetailRow>
+          <DetailRow label="Policy contract">
+            <AddressPill
+              address={contracts.agentPolicyId}
+              explorerUrl={contractExplorerUrl(contracts.agentPolicyId)}
+            />
+          </DetailRow>
+          {x402Info?.payTo ? (
+            <DetailRow label="Server merchant">
+              <AddressPill address={x402Info.payTo} explorerUrl={x402Info.merchant?.explorerUrl} />
+            </DetailRow>
+          ) : null}
+          {policy?.installed
+            ? (policy.allowedMerchants ?? []).map((merchant) => (
+                <DetailRow key={merchant} label="Allowed merchant">
+                  <AddressPill address={merchant} explorerUrl={accountExplorerUrl(merchant)} />
+                </DetailRow>
+              ))
+            : null}
+          {hasLocalSessionForSelectedRule && activeAccount?.agentSession?.publicKey ? (
+            <DetailRow label="Agent public key">
+              <AddressPill address={activeAccount.agentSession.publicKey} />
+            </DetailRow>
+          ) : null}
+        </div>
+        <Link to="/docs" className="link mt-3 inline-block text-[13px]">
+          x402 and policy specification
         </Link>
-      </div>
+      </Disclosure>
     </div>
   );
 }

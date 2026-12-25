@@ -1,17 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
+  Bot,
   Check,
   CheckCircle2,
+  ChevronDown,
   Coins,
   Copy,
-  Cpu,
   Fingerprint,
   KeyRound,
   Lock,
   RefreshCw,
-  Send,
   Shield,
   ShieldCheck,
   UserPlus,
@@ -32,26 +32,72 @@ import {
 } from "../lib/stellar";
 import { useMeridian } from "../context/MeridianContext";
 import {
+  ActionToast,
   AddressPill,
-  AlertBanner,
   Button,
   Card,
+  DetailRow,
+  Disclosure,
   EmptyState,
+  Expander,
   PageHeader,
-  SectionDivider,
+  Segmented,
+  SkeletonRows,
   SmartAccountRequiredBanner,
   Spinner,
   StatusBadge,
   TxHashLink,
+  cx,
   truncateMiddle,
+  useCopy,
+  type ActionNotice,
 } from "../components/UiPrimitives";
 
-interface ActionNotice {
-  tone: "info" | "success" | "warning" | "error";
+function Step({
+  number,
+  title,
+  description,
+  done,
+  active,
+  last = false,
+  children,
+}: {
+  number: number;
   title: string;
-  message: string;
-  txHash?: string;
-  explorerUrl?: string;
+  description: ReactNode;
+  done: boolean;
+  active: boolean;
+  last?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <li className="relative flex gap-4">
+      {!last ? (
+        <span
+          aria-hidden="true"
+          className={cx(
+            "absolute top-9 bottom-1 left-[15px] w-px transition-colors duration-500",
+            done ? "bg-ok" : "bg-line"
+          )}
+        />
+      ) : null}
+      <span
+        className={cx(
+          "flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold transition-colors duration-300",
+          done ? "bg-ok-soft text-ok" : active ? "bg-primary text-white" : "bg-sunken text-subtle"
+        )}
+      >
+        {done ? <Check className="h-4 w-4 animate-pop" /> : number}
+      </span>
+      <div className={cx("min-w-0 flex-1", !last && "pb-7")}>
+        <p className={cx("pt-1 text-sm font-semibold", active || done ? "text-ink" : "text-subtle")}>
+          {title}
+        </p>
+        <p className="mt-0.5 text-[13px] leading-relaxed text-subtle">{description}</p>
+        {children}
+      </div>
+    </li>
+  );
 }
 
 function extractRuleIdFromReturnValue(val: unknown): number | null {
@@ -122,7 +168,8 @@ export function RecoveryPage() {
   const [ephemeralMlDsa, setEphemeralMlDsa] = useState<MlDsaKeypairHex | null>(
     null
   );
-  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const { copied, copy } = useCopy();
+  const [openRuleId, setOpenRuleId] = useState<number | null>(null);
 
   // Registration & PQ transfer form state
   const [registeringPq, setRegisteringPq] = useState<boolean>(false);
@@ -192,16 +239,6 @@ export function RecoveryPage() {
     matchedOnChainPqRule ||
       (activeAccount?.mldsaKeypair && activeAccount?.mldsaRuleId !== undefined)
   );
-
-  const handleCopy = async (field: string, value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopiedField(field);
-      setTimeout(() => setCopiedField(null), 1600);
-    } catch {
-      // Ignore clipboard failure
-    }
-  };
 
   const handleCreateAndFund = async () => {
     setNotice(null);
@@ -580,22 +617,21 @@ export function RecoveryPage() {
       activeUsdcBalanceRaw === 0n
   );
 
+  const step1Done = Boolean(mldsaKeypair);
+  const step2Done = step1Done && isLocalKeyRegisteredOnChain;
+  const step3Done = Boolean(lastPqTransfer);
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        eyebrow="Security · CAP-87 Post-Quantum Recovery"
-        title="Signers, Passkeys & ML-DSA-65 Recovery"
-        subtitle="Manage Smart Account signers, hardware Passkeys, and FIPS-204 ML-DSA-65 recovery transfers."
+        title="Security"
+        subtitle="Choose who can move your money, and add a second key that quantum computers can't forge."
         badge={
           summary?.smartAccount.hasPqRecoverySigner ? (
             <StatusBadge variant="emerald" dot>
-              ML-DSA-65 Recovery Armed
+              Quantum-safe key added
             </StatusBadge>
-          ) : (
-            <StatusBadge variant="indigo" dot>
-              CAP-87 Native Verification
-            </StatusBadge>
-          )
+          ) : null
         }
         actions={
           activeAccount ? (
@@ -606,7 +642,7 @@ export function RecoveryPage() {
               icon={<RefreshCw className="h-3.5 w-3.5" />}
               onClick={() => void refreshSummary(activeAccount.contractId)}
             >
-              Refresh Rules
+              Refresh
             </Button>
           ) : null
         }
@@ -614,387 +650,312 @@ export function RecoveryPage() {
 
       {!canSign ? (
         <SmartAccountRequiredBanner
-          featureName="Post-Quantum ML-DSA-65 Recovery"
+          featureName="a quantum-safe key"
           onCreateAndFund={handleCreateAndFund}
           busy={accountActionBusy}
           readOnlyMode={activeAccount?.mode === "inspect"}
         />
       ) : null}
 
-      {notice ? (
-        <AlertBanner
-          tone={notice.tone}
-          title={notice.title}
-          onDismiss={() => setNotice(null)}
-          action={
-            notice.txHash ? (
-              <TxHashLink
-                hash={notice.txHash}
-                explorerUrl={notice.explorerUrl}
-                label="Testnet Tx"
-              />
-            ) : undefined
-          }
-        >
-          {notice.message}
-        </AlertBanner>
-      ) : null}
+      <ActionToast notice={notice} onDismiss={() => setNotice(null)} />
 
-      {/* Section 1: Protocol 30 CAP-87 ML-DSA-65 Post-Quantum Recovery Card */}
-      <Card
-        title="Quantum-Resistant Recovery (ML-DSA-65)"
-        subtitle="Generate a browser ML-DSA-65 keypair, register its 32-byte commitment, and sign a USDC transfer."
-        headerAction={
-          <AddressPill
-            label="Verifier"
-            address={contracts.mldsaVerifierId}
-            explorerUrl={contractExplorerUrl(contracts.mldsaVerifierId)}
-          />
-        }
-      >
-        <div className="space-y-6">
-          {/* Step 1: Generate Real FIPS-204 Keypair */}
-          <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0">
-                <h3 className="text-sm font-semibold text-slate-900">
-                  Step 1 · Generate ML-DSA-65 Keypair
-                </h3>
-                <p className="text-xs text-slate-500">
-                  1,952B public key · 3,309B signature · context{" "}
-                  <code className="text-slate-700">
-                    &ldquo;{new TextDecoder().decode(MLDSA_CONTEXT)}&rdquo;
-                  </code>
-                  .
-                </p>
-              </div>
-              <Button
-                variant={mldsaKeypair ? "outline" : "primary"}
-                size="sm"
-                icon={<Cpu className="h-3.5 w-3.5" />}
-                onClick={handleGenerateMlDsaKeypair}
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
+        <div className="min-w-0 lg:col-span-7">
+          <Card title="Quantum-safe key" subtitle="ML-DSA-65, a NIST post-quantum signature.">
+            <ol className="pt-1">
+              <Step
+                number={1}
+                title="Create the key"
+                description="Generated in your browser. It stays here."
+                done={step1Done}
+                active={!step1Done}
               >
-                {mldsaKeypair ? "Regenerate Keypair" : "Generate ML-DSA-65 Keypair"}
-              </Button>
-            </div>
-
-            {mldsaKeypair ? (
-              <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3.5 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <StatusBadge variant="indigo">NIST FIPS-204 ML-DSA-65</StatusBadge>
-                  <StatusBadge variant="neutral">
-                    Public Key: {mldsaKeypair.publicKeyBytes.toLocaleString()} bytes
-                  </StatusBadge>
-                  <StatusBadge variant="neutral">
-                    Signature: {mldsaKeypair.signatureBytes.toLocaleString()} bytes
-                  </StatusBadge>
-                  <StatusBadge variant="neutral">
-                    On-Chain Commitment: 32 bytes (sha256)
-                  </StatusBadge>
-                </div>
-
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-slate-500">
-                      32-Byte On-Chain Key Commitment — sha256(public_key)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleCopy("keyHash", mldsaKeypair.keyHashHex)
-                      }
-                      className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                    >
-                      {copiedField === "keyHash" ? (
-                        <>
-                          <Check className="h-3 w-3 text-emerald-600" />
-                          <span>Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3 w-3" />
-                          <span>Copy Hex</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                  <p className="mono-num break-all rounded-md bg-slate-50 px-2.5 py-2 text-[11px] text-slate-800">
-                    0x{mldsaKeypair.keyHashHex}
-                  </p>
-                </div>
-
-                <details>
-                  <summary className="cursor-pointer font-medium text-[#1E3A8A] hover:underline">
-                    Inspect 1,952-byte ML-DSA-65 public key (3,904 hex chars)
-                  </summary>
-                  <pre className="meridian-scroll mt-2 max-h-32 overflow-x-auto rounded-lg bg-slate-900 p-2.5 text-[11px] break-all whitespace-pre-wrap text-slate-200">
-                    {mldsaKeypair.publicKeyHex}
-                  </pre>
-                </details>
-              </div>
-            ) : null}
-          </div>
-
-          {/* Step 2: Activate Quantum-Resistant Recovery */}
-          <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-sm font-semibold text-slate-900">
-                  Step 2 · Activate Quantum-Resistant Recovery
-                </h3>
-                {isLocalKeyRegisteredOnChain ? (
-                  <StatusBadge variant="emerald" dot>
-                    Registered on Rule #{effectiveMldsaRuleId}
-                  </StatusBadge>
+                <Button
+                  variant={mldsaKeypair ? "outline" : "primary"}
+                  size="sm"
+                  className="mt-3"
+                  icon={<KeyRound className="h-3.5 w-3.5" />}
+                  onClick={handleGenerateMlDsaKeypair}
+                >
+                  {mldsaKeypair ? "Make a new key" : "Create key"}
+                </Button>
+                {mldsaKeypair ? (
+                  <details className="mt-3 animate-rise">
+                    <summary className="text-[13px] font-medium text-muted hover:text-ink">
+                      Key details
+                    </summary>
+                    <div className="mt-2 space-y-2 rounded-xl bg-sunken p-3 text-xs">
+                      <p className="text-subtle">
+                        Public key {mldsaKeypair.publicKeyBytes.toLocaleString()} B · signature{" "}
+                        {mldsaKeypair.signatureBytes.toLocaleString()} B · context “
+                        {new TextDecoder().decode(MLDSA_CONTEXT)}”
+                      </p>
+                      <div className="flex items-start gap-2">
+                        <p className="mono-num min-w-0 flex-1 break-all text-ink">
+                          0x{mldsaKeypair.keyHashHex}
+                        </p>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          icon={
+                            copied === "keyHash" ? (
+                              <Check className="h-3.5 w-3.5 animate-pop text-ok" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )
+                          }
+                          onClick={() => void copy(mldsaKeypair.keyHashHex, "keyHash")}
+                        >
+                          {copied === "keyHash" ? "Copied" : "Copy"}
+                        </Button>
+                      </div>
+                      <p className="text-subtle">sha256 of the public key, stored on-chain.</p>
+                      <details>
+                        <summary className="font-medium text-muted">Full public key</summary>
+                        <pre className="meridian-scroll mt-2 max-h-32 overflow-auto break-all whitespace-pre-wrap text-[11px] text-muted">
+                          {mldsaKeypair.publicKeyHex}
+                        </pre>
+                      </details>
+                    </div>
+                  </details>
                 ) : null}
-              </div>
-              <p className="text-xs leading-relaxed text-slate-500">
-                Registers the 32-byte{" "}
-                <code>sha256(pk)</code> commitment gaslessly on your Smart Account.{" "}
-                <Link
-                  to="/docs"
-                  className="font-medium text-[#1E3A8A] hover:underline"
-                >
-                  ML-DSA-65 specs →
-                </Link>
-              </p>
-            </div>
-            <Button
-              variant={isLocalKeyRegisteredOnChain ? "outline" : "primary"}
-              size="sm"
-              loading={registeringPq}
-              disabled={!canSign || !mldsaKeypair || isLocalKeyRegisteredOnChain}
-              icon={<KeyRound className="h-3.5 w-3.5" />}
-              onClick={() => void handleRegisterPqRule()}
-            >
-              {isLocalKeyRegisteredOnChain
-                ? `Activated (Rule #${effectiveMldsaRuleId})`
-                : "Activate Recovery Key"}
-            </Button>
-          </div>
+              </Step>
 
-          {/* Step 3: Test Post-Quantum USDC Transfer */}
-          <form
-            onSubmit={handleExecutePqTransfer}
-            className="space-y-4 rounded-xl border border-indigo-200/80 bg-indigo-50/30 p-4"
-          >
-            <div className="space-y-1">
-              <h3 className="text-sm font-semibold text-slate-900">
-                Step 3 · Test Post-Quantum USDC Transfer
-              </h3>
-              <p className="text-xs leading-relaxed text-slate-600">
-                Signs a Circle USDC transfer <strong>exclusively</strong> with ML-DSA-65 (no Ed25519 or Passkey signature).
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-12">
-              <div className="min-w-0 md:col-span-8">
-                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                  <label
-                    htmlFor="pq-recipient"
-                    className="text-xs font-medium text-slate-700"
-                  >
-                    USDC Recipient Address (G... or C...)
-                  </label>
+              <Step
+                number={2}
+                title="Register the key"
+                description={
+                  step2Done
+                    ? `Registered on rule #${effectiveMldsaRuleId}.`
+                    : "Adds the key to your account. No fee."
+                }
+                done={step2Done}
+                active={step1Done && !step2Done}
+              >
+                {!step2Done ? (
                   <Button
-                    variant="outline"
                     size="sm"
-                    loading={creatingRecipient}
-                    icon={<UserPlus className="h-3.5 w-3.5" />}
-                    onClick={() => void handleCreateRecipient()}
+                    className="mt-3"
+                    loading={registeringPq}
+                    disabled={!canSign || !mldsaKeypair}
+                    onClick={() => void handleRegisterPqRule()}
                   >
-                    Create Testnet Recipient
+                    Turn on
                   </Button>
-                </div>
-                <input
-                  id="pq-recipient"
-                  type="text"
-                  value={pqRecipient}
-                  onChange={(e) => setPqRecipient(e.target.value)}
-                  placeholder="G... or C... with Circle Testnet USDC trustline"
-                  className="mono-num w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A] sm:text-sm"
-                />
-              </div>
+                ) : null}
+              </Step>
 
-              <div className="min-w-0 md:col-span-4">
-                <label
-                  htmlFor="pq-amount"
-                  className="mb-1.5 block text-xs font-medium text-slate-700"
-                >
-                  Amount (Circle USDC)
+              <Step
+                number={3}
+                title="Send a test payment with it"
+                description="Signed only by the quantum-safe key."
+                done={step3Done}
+                active={step2Done && !step3Done}
+                last
+              >
+                <Expander open={step2Done}>
+                  <form onSubmit={handleExecutePqTransfer} className="space-y-3 pt-3">
+                    <div>
+                      <label htmlFor="pq-recipient" className="field-label">
+                        To
+                      </label>
+                      <input
+                        id="pq-recipient"
+                        type="text"
+                        value={pqRecipient}
+                        onChange={(e) => setPqRecipient(e.target.value)}
+                        placeholder="G… or C… address that accepts USDC"
+                        className="field mono-num"
+                      />
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="mt-1.5 -ml-3"
+                        loading={creatingRecipient}
+                        icon={<UserPlus className="h-3.5 w-3.5" />}
+                        onClick={() => void handleCreateRecipient()}
+                      >
+                        Create a test recipient
+                      </Button>
+                    </div>
+                    <div className="flex items-end gap-2">
+                      <div className="w-32">
+                        <label htmlFor="pq-amount" className="field-label">
+                          USDC
+                        </label>
+                        <input
+                          id="pq-amount"
+                          type="text"
+                          inputMode="decimal"
+                          value={pqAmountUsdc}
+                          onChange={(e) => setPqAmountUsdc(e.target.value)}
+                          placeholder="0.25"
+                          className="field mono-num"
+                        />
+                      </div>
+                      <Button
+                        type="submit"
+                        loading={sendingPqTx}
+                        disabled={!canSign || !step2Done || effectiveMldsaRuleId === null}
+                      >
+                        Sign and send
+                      </Button>
+                    </div>
+                  </form>
+                </Expander>
+
+                {lastPqTransfer ? (
+                  <div className="mt-3 animate-rise space-y-2 rounded-xl bg-ok-soft p-3.5 text-xs">
+                    <p className="flex items-center gap-2 text-sm font-semibold text-ink">
+                      <CheckCircle2 className="h-4 w-4 text-ok" />
+                      Sent {lastPqTransfer.amountUsdc} USDC with ML-DSA-65 only
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <AddressPill
+                        label="To"
+                        address={lastPqTransfer.recipient}
+                        explorerUrl={accountExplorerUrl(lastPqTransfer.recipient)}
+                        className="bg-surface"
+                      />
+                      <TxHashLink hash={lastPqTransfer.txHash} explorerUrl={lastPqTransfer.explorerUrl} />
+                    </div>
+                    <p className="text-muted">
+                      Rule #{lastPqTransfer.ruleId} · fees paid by {lastPqTransfer.sponsorMode}
+                    </p>
+                  </div>
+                ) : null}
+              </Step>
+            </ol>
+          </Card>
+        </div>
+
+        <div className="min-w-0 space-y-5 lg:col-span-5">
+          <Card title="Passkey" subtitle="Sign with your fingerprint, face or device PIN.">
+            <form onSubmit={handleCreatePasskey} className="space-y-3">
+              <div>
+                <label htmlFor="passkey-username" className="field-label">
+                  Name this account
                 </label>
                 <input
-                  id="pq-amount"
+                  id="passkey-username"
                   type="text"
-                  inputMode="decimal"
-                  value={pqAmountUsdc}
-                  onChange={(e) => setPqAmountUsdc(e.target.value)}
-                  placeholder="0.25"
-                  className="mono-num w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#1E3A8A]"
+                  value={passkeyName}
+                  onChange={(e) => setPasskeyName(e.target.value)}
+                  placeholder="meridian-owner"
+                  className="field"
                 />
               </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="text-xs text-slate-500">
-                {effectiveMldsaRuleId !== null
-                  ? `Will authorize via Context Rule #${effectiveMldsaRuleId} using ML-DSA-65.`
-                  : "Complete Step 1 and Step 2 first to arm ML-DSA-65 signing."}
-              </span>
               <Button
                 type="submit"
-                variant="emerald"
-                className="w-full max-w-full sm:w-auto"
-                loading={sendingPqTx}
-                disabled={
-                  !canSign ||
-                  !mldsaKeypair ||
-                  effectiveMldsaRuleId === null ||
-                  !isLocalKeyRegisteredOnChain
-                }
-                icon={<Send className="h-4 w-4" />}
+                fullWidth
+                loading={passkeyBusy === "create"}
+                disabled={!webAuthnSupported || passkeyBusy !== null}
+                icon={<Fingerprint className="h-4 w-4" />}
               >
-                Sign ML-DSA-65 & Send USDC
+                Create passkey account
               </Button>
-            </div>
-
-            {lastPqTransfer ? (
-              <div className="space-y-2 rounded-xl border border-emerald-300 bg-emerald-50 p-3.5 text-xs text-emerald-950">
-                <div className="flex items-center gap-2 font-semibold text-emerald-900">
-                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                  <span>
-                    Confirmed On-Chain: {lastPqTransfer.amountUsdc} Circle USDC
-                    Transferred via ML-DSA-65 Only
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <TxHashLink
-                    hash={lastPqTransfer.txHash}
-                    explorerUrl={lastPqTransfer.explorerUrl}
-                    label="Post-Quantum Tx"
-                  />
-                  <AddressPill
-                    label="Recipient"
-                    address={lastPqTransfer.recipient}
-                    explorerUrl={accountExplorerUrl(lastPqTransfer.recipient)}
-                  />
-                  <StatusBadge variant="emerald">
-                    Rule #{lastPqTransfer.ruleId} · {lastPqTransfer.sponsorMode}
-                  </StatusBadge>
-                </div>
-              </div>
-            ) : null}
-          </form>
+              <Button
+                variant="outline"
+                fullWidth
+                loading={passkeyBusy === "connect"}
+                disabled={!webAuthnSupported || passkeyBusy !== null}
+                onClick={() => void handleConnectPasskey()}
+              >
+                Use an existing passkey
+              </Button>
+              {showPasskeyTopUp ? (
+                <Button
+                  variant="emerald"
+                  fullWidth
+                  loading={passkeyBusy === "fund"}
+                  disabled={passkeyBusy !== null || accountActionBusy}
+                  icon={<Coins className="h-4 w-4" />}
+                  onClick={() => void handleFundPasskeyAccount()}
+                >
+                  Add 15 USDC
+                </Button>
+              ) : null}
+              {passkeyStatus ? (
+                <p role="status" className="flex animate-rise items-center gap-2 rounded-lg bg-accent-soft px-3 py-2 text-xs text-ink">
+                  <Spinner size="xs" />
+                  {passkeyStatus}
+                </p>
+              ) : null}
+              <p className="text-xs text-subtle">
+                {webAuthnSupported
+                  ? "A new account is added alongside your others and funded with 15 test USDC."
+                  : "This browser doesn't support passkeys."}
+              </p>
+            </form>
+          </Card>
         </div>
-      </Card>
+      </div>
 
-      {/* Section 2: Smart Account Context Rules & Signers */}
       <Card
-        title="Smart Account Signers & Rules"
-        subtitle="Live context rules, authorized signers, and spending policies configured on your Smart Account."
+        title="Who can sign"
+        subtitle="Access rules read live from your smart account."
+        padding="none"
         headerAction={
-          summary ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {inactiveRulesCount > 0 ? (
-                <div
-                  role="tablist"
-                  aria-label="Rule visibility filter"
-                  className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-medium"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={ruleView === "active"}
-                    onClick={() => setRuleView("active")}
-                    className={`rounded-md px-2 py-0.5 transition-colors ${
-                      ruleView === "active"
-                        ? "bg-white text-slate-900 shadow-xs"
-                        : "text-slate-500 hover:text-slate-800"
-                    }`}
-                  >
-                    Active ({activeRules.length})
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={ruleView === "all"}
-                    onClick={() => setRuleView("all")}
-                    className={`rounded-md px-2 py-0.5 transition-colors ${
-                      ruleView === "all"
-                        ? "bg-white text-slate-900 shadow-xs"
-                        : "text-slate-500 hover:text-slate-800"
-                    }`}
-                  >
-                    All On-Chain ({rules.length})
-                  </button>
-                </div>
-              ) : (
-                <StatusBadge variant="neutral">
-                  {activeRules.length} Active / {summary.smartAccount.contextRulesCount} Rule(s)
-                </StatusBadge>
-              )}
-              {summary.smartAccount.hasPasskeySigner ? (
-                <StatusBadge variant="emerald">Passkey</StatusBadge>
-              ) : null}
-              {summary.smartAccount.hasPqRecoverySigner ? (
-                <StatusBadge variant="indigo">ML-DSA-65</StatusBadge>
-              ) : null}
-              {summary.smartAccount.hasAgentSessionRule ? (
-                <StatusBadge
-                  variant={
-                    summary.smartAccount.agentPolicyStatus === "active"
-                      ? "indigo"
-                      : "amber"
-                  }
-                >
-                  {summary.smartAccount.agentPolicyStatus === "revoked"
-                    ? "Agent Policy: Revoked"
-                    : summary.smartAccount.agentPolicyStatus === "expired"
-                      ? "Agent Policy: Expired"
-                      : summary.smartAccount.agentPolicyStatus === "unknown"
-                        ? "Agent Policy: Status Unavailable"
-                        : "Agent Policy: Active"}
-                </StatusBadge>
-              ) : null}
-            </div>
+          inactiveRulesCount > 0 ? (
+            <Segmented
+              ariaLabel="Rule visibility filter"
+              value={ruleView}
+              onChange={setRuleView}
+              options={[
+                { value: "active", label: "Active", count: activeRules.length },
+                { value: "all", label: "All", count: rules.length },
+              ]}
+            />
           ) : null
         }
       >
         {!activeAccount ? (
           <EmptyState
             icon={<Shield className="h-5 w-5" />}
-            title="No Smart Account Active"
-            description="Create a gasless Smart Account above (or deploy a WebAuthn Passkey account below) to inspect live on-chain context rules and signers."
+            title="No account connected"
+            description="Create a test account or a passkey account to see its rules."
           />
         ) : summaryLoading && !summary ? (
-          <div className="flex items-center justify-center gap-3 py-10 text-sm text-slate-500">
-            <Spinner size="md" />
-            <span>Introspecting OpenZeppelin v0.8.0 Smart Account rules...</span>
-          </div>
+          <SkeletonRows rows={3} label="Loading access rules" className="px-5" />
         ) : rules.length === 0 ? (
           <EmptyState
             icon={<Lock className="h-5 w-5" />}
-            title="No context rules returned"
-            description="This address does not expose OpenZeppelin v0.8.0 Smart Account context rules."
+            title="No access rules found"
+            description="This address doesn't expose smart account rules."
           />
         ) : (
-          <div className="space-y-3">
-            {displayedRules.map((rule) => (
-              <div
-                key={rule.id}
-                className="min-w-0 rounded-xl border border-slate-200 bg-slate-50/50 p-4"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="mono-num rounded-md bg-white px-2 py-0.5 text-xs font-semibold text-slate-800 border border-slate-200">
-                      Rule #{rule.id}
+          <ul key={ruleView} className="stagger divide-y divide-line">
+            {displayedRules.map((rule) => {
+              const open = openRuleId === rule.id;
+              const RuleIcon =
+                rule.category === "agent_session"
+                  ? Bot
+                  : rule.category === "pq_recovery"
+                    ? ShieldCheck
+                    : rule.category === "passkey_owner"
+                      ? Fingerprint
+                      : KeyRound;
+              return (
+                <li key={rule.id}>
+                  <button
+                    type="button"
+                    aria-expanded={open}
+                    onClick={() => setOpenRuleId(open ? null : rule.id)}
+                    className="flex w-full items-center gap-3 px-5 py-3.5 text-left transition-colors hover:bg-sunken/60"
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-sunken text-muted">
+                      <RuleIcon className="h-4 w-4" />
                     </span>
-                    <span className="text-sm font-semibold text-slate-900">
-                      {rule.name || "Unnamed Rule"}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium text-ink">
+                        {rule.name || "Unnamed rule"}
+                      </span>
+                      <span className="block truncate text-xs text-subtle">
+                        #{rule.id} · {rule.contextType.kind}
+                        {rule.contextType.targetLabel ? ` (${rule.contextType.targetLabel})` : ""}
+                      </span>
                     </span>
-                    {ruleCategoryBadge(rule.category)}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="hidden sm:block">{ruleCategoryBadge(rule.category)}</span>
                     <StatusBadge
                       variant={
                         rule.policyStatusUnknown
@@ -1008,298 +969,139 @@ export function RecoveryPage() {
                       dot
                     >
                       {rule.policyStatusUnknown
-                        ? "Status Unavailable"
+                        ? "Unknown"
                         : rule.active
                           ? "Active"
                           : rule.expired
                             ? "Expired"
                             : "Revoked"}
                     </StatusBadge>
-                    <span className="mono-num text-xs text-slate-500">
-                      Scope:{" "}
-                      <strong className="text-slate-700">
-                        {rule.contextType.kind}
-                        {rule.contextType.targetLabel
-                          ? ` (${rule.contextType.targetLabel})`
-                          : ""}
-                      </strong>
-                    </span>
-                  </div>
-                </div>
-
-                <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-                  {/* Signers list */}
-                  <div className="min-w-0 space-y-1.5">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      Authorized Signers ({rule.signers.length})
-                    </p>
-                    {rule.signers.map((signer, idx) => (
-                      <div
-                        key={`${rule.id}-signer-${idx}`}
-                        className="flex flex-col gap-1.5 rounded-lg border border-slate-200 bg-white p-2.5 text-xs"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-1.5">
-                          <span className="font-medium text-slate-800">
-                            {signer.label || signer.kind}
-                          </span>
-                          {signer.keyDataLength ? (
-                            <span className="mono-num text-[11px] text-slate-500">
-                              {signer.keyDataLength} bytes
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {signer.verifier ? (
-                            <AddressPill
-                              label="Verifier"
-                              address={signer.verifier}
-                              explorerUrl={signer.verifierExplorerUrl}
-                            />
-                          ) : null}
-                          {signer.address ? (
-                            <AddressPill
-                              label="Delegated"
-                              address={signer.address}
-                              explorerUrl={signer.addressExplorerUrl}
-                            />
-                          ) : null}
-                        </div>
-                        {signer.keyDataHex ? (
-                          <p className="mono-num truncate text-[11px] text-slate-500" title={signer.keyDataHex}>
-                            Key Data: 0x{truncateMiddle(signer.keyDataHex, 10, 8)}
-                          </p>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* Policies & Expiry */}
-                  <div className="min-w-0 space-y-1.5">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      Attached Policies & Expiry
-                    </p>
-                    <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-2.5 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-500">Valid Until Ledger</span>
-                        <span className="mono-num font-medium text-slate-800">
-                          {rule.validUntil
-                            ? rule.validUntil.toLocaleString()
-                            : "No expiry (Permanent)"}
-                        </span>
-                      </div>
-                      {rule.policies.length > 0 ? (
-                        <div className="space-y-1.5 border-t border-slate-100 pt-2">
-                          {rule.policies.map((pol, idx) => (
-                            <div
-                              key={`${rule.id}-pol-${idx}`}
-                              className="flex flex-wrap items-center justify-between gap-2"
-                            >
-                              <span className="font-medium text-slate-700">
-                                {pol.label}
-                              </span>
-                              <AddressPill
-                                address={pol.contract}
-                                explorerUrl={pol.explorerUrl}
-                              />
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <p className="border-t border-slate-100 pt-2 text-slate-500">
-                          No spending policy attached (owner / recovery privilege).
-                        </p>
+                    <ChevronDown
+                      className={cx(
+                        "h-4 w-4 shrink-0 text-subtle transition-transform duration-300",
+                        open && "rotate-180"
                       )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ))}
-            {inactiveRulesCount > 0 ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-xs text-slate-600">
-                <span>
-                  {ruleView === "active"
-                    ? `Showing all ${activeRules.length} active on-chain rules (hiding ${inactiveRulesCount} revoked or expired rule${inactiveRulesCount === 1 ? "" : "s"}).`
-                    : `Showing all ${rules.length} on-chain rules (${activeRules.length} active, ${inactiveRulesCount} revoked or expired).`}
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setRuleView((prev) => (prev === "active" ? "all" : "active"))
-                  }
-                  className="font-semibold text-[#1E3A8A] hover:underline"
-                >
-                  {ruleView === "active"
-                    ? `Show all ${rules.length} on-chain rules`
-                    : `Show active only (${activeRules.length})`}
-                </button>
-              </div>
-            ) : null}
-          </div>
+                    />
+                  </button>
+                  <Expander open={open}>
+                    {open ? (
+                      <div className="space-y-3 px-5 pb-4">
+                        {rule.signers.map((signer, idx) => (
+                          <div key={`${rule.id}-signer-${idx}`} className="rounded-xl bg-sunken px-3.5 py-2.5 text-xs">
+                            <p className="font-medium text-ink">
+                              {signer.label || signer.kind}
+                              {signer.keyDataLength ? (
+                                <span className="ml-2 font-normal text-subtle">{signer.keyDataLength} bytes</span>
+                              ) : null}
+                            </p>
+                            <div className="mt-1.5 flex flex-wrap gap-1.5">
+                              {signer.verifier ? (
+                                <AddressPill
+                                  label="Verifier"
+                                  address={signer.verifier}
+                                  explorerUrl={signer.verifierExplorerUrl}
+                                  className="bg-surface"
+                                />
+                              ) : null}
+                              {signer.address ? (
+                                <AddressPill
+                                  label="Delegated"
+                                  address={signer.address}
+                                  explorerUrl={signer.addressExplorerUrl}
+                                  className="bg-surface"
+                                />
+                              ) : null}
+                            </div>
+                            {signer.keyDataHex ? (
+                              <p className="mono-num mt-1.5 truncate text-subtle" title={signer.keyDataHex}>
+                                0x{truncateMiddle(signer.keyDataHex, 10, 8)}
+                              </p>
+                            ) : null}
+                          </div>
+                        ))}
+                        <div className="divide-y divide-line">
+                          <DetailRow label="Valid until ledger">
+                            <span className="tabular-nums">
+                              {rule.validUntil ? rule.validUntil.toLocaleString() : "No expiry"}
+                            </span>
+                          </DetailRow>
+                          {rule.policies.length > 0 ? (
+                            rule.policies.map((pol, idx) => (
+                              <DetailRow key={`${rule.id}-pol-${idx}`} label={pol.label}>
+                                <AddressPill address={pol.contract} explorerUrl={pol.explorerUrl} />
+                              </DetailRow>
+                            ))
+                          ) : (
+                            <DetailRow label="Spending limit">None</DetailRow>
+                          )}
+                        </div>
+                      </div>
+                    ) : null}
+                  </Expander>
+                </li>
+              );
+            })}
+          </ul>
         )}
       </Card>
 
-      <SectionDivider label="Passkeys & External Wallets" />
-
-      {/* Section 3: Passkey & External Wallet Cards */}
-      <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-        {/* WebAuthn Passkey Smart Account */}
-        <Card
-          title="WebAuthn Passkey Smart Account (Optional)"
-          subtitle="Hardware secp256r1 passkey deployed gaslessly via /api/relayer."
-          headerAction={
-            <StatusBadge
-              variant={webAuthnSupported ? "emerald" : "amber"}
-              dot
-            >
-              {webAuthnSupported ? "WebAuthn Ready" : "Browser Unsupported"}
-            </StatusBadge>
-          }
-        >
-          <form onSubmit={handleCreatePasskey} className="space-y-4">
-            <p className="text-xs text-slate-600">
-              Non-displacing (existing accounts stay in Account Switcher) · auto-funded with 15 Testnet USDC.
-            </p>
-
-            <div className="min-w-0">
-              <label
-                htmlFor="passkey-username"
-                className="mb-1.5 block text-xs font-medium text-slate-700"
-              >
-                Passkey Account Label
-              </label>
-              <input
-                id="passkey-username"
-                type="text"
-                value={passkeyName}
-                onChange={(e) => setPasskeyName(e.target.value)}
-                placeholder="meridian-owner"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#1E3A8A]"
+      <Disclosure
+        title="Browser wallet (read-only)"
+        meta={varialWallet.connected ? "Connected" : varialWallet.installed ? "Detected" : "Not installed"}
+      >
+        <div className="space-y-3">
+          <p className="text-[13px] leading-relaxed text-muted">
+            {varialWallet.message} Varial is only detected and read; it never signs transactions here.
+          </p>
+          {varialWallet.connected && varialWallet.publicKey ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <AddressPill
+                label="Varial key"
+                address={varialWallet.publicKey}
+                explorerUrl={accountExplorerUrl(varialWallet.publicKey)}
               />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <Button
-                type="submit"
-                variant="primary"
-                size="sm"
-                loading={passkeyBusy === "create"}
-                disabled={!webAuthnSupported || passkeyBusy !== null}
-                icon={<Fingerprint className="h-3.5 w-3.5" />}
-              >
-                Create Passkey Smart Account
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                loading={passkeyBusy === "connect"}
-                disabled={!webAuthnSupported || passkeyBusy !== null}
-                icon={<ShieldCheck className="h-3.5 w-3.5" />}
-                onClick={() => void handleConnectPasskey()}
-              >
-                Connect Existing Passkey
-              </Button>
-              {showPasskeyTopUp ? (
-                <Button
-                  type="button"
-                  variant="emerald"
-                  size="sm"
-                  loading={passkeyBusy === "fund"}
-                  disabled={passkeyBusy !== null || accountActionBusy}
-                  icon={<Coins className="h-3.5 w-3.5" />}
-                  onClick={() => void handleFundPasskeyAccount()}
-                >
-                  +15 USDC
-                </Button>
+              {varialWallet.network ? (
+                <StatusBadge variant="emerald">{varialWallet.network}</StatusBadge>
               ) : null}
             </div>
-
-            {passkeyStatus ? (
-              <div
-                role="status"
-                aria-live="polite"
-                className="flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs font-medium text-[#1E3A8A]"
-              >
-                <Spinner size="xs" />
-                <span>{passkeyStatus}</span>
-              </div>
-            ) : null}
-
-            <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-slate-500">
-              <span>OZ WebAuthn Verifier:</span>
-              <AddressPill
-                address={contracts.ozWebauthnVerifier}
-                explorerUrl={contractExplorerUrl(contracts.ozWebauthnVerifier)}
-              />
-            </div>
-          </form>
-        </Card>
-
-        {/* Varial / Freighter External Wallet */}
-        <Card
-          title="Varial Wallet (Detection / Read-Only)"
-          subtitle="Optional extension detection & public-key read only — does not sign transactions."
-          headerAction={
-            <StatusBadge
-              variant={
-                varialWallet.connected
-                  ? "emerald"
-                  : varialWallet.installed
-                    ? "indigo"
-                    : "neutral"
-              }
-              dot
+          ) : null}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              variant="outline"
+              size="sm"
+              loading={varialBusy}
+              icon={<Wallet className="h-3.5 w-3.5" />}
+              onClick={() => void handleConnectVarial()}
             >
               {varialWallet.connected
-                ? "Connected"
+                ? "Refresh public key"
                 : varialWallet.installed
-                  ? "Extension Detected"
-                  : "Not Installed"}
-            </StatusBadge>
-          }
-        >
-          <div className="space-y-4">
-            <p className="text-xs leading-relaxed text-slate-600">
-              {varialWallet.message}
-            </p>
-
-            {varialWallet.connected && varialWallet.publicKey ? (
-              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs">
-                <AddressPill
-                  label="Varial Key"
-                  address={varialWallet.publicKey}
-                  explorerUrl={accountExplorerUrl(varialWallet.publicKey)}
-                />
-                {varialWallet.network ? (
-                  <StatusBadge variant="emerald">
-                    {varialWallet.network}
-                  </StatusBadge>
-                ) : null}
-              </div>
+                  ? "Read public key"
+                  : "Check again"}
+            </Button>
+            {varialCheckedAt && !varialWallet.installed ? (
+              <span className="text-xs text-subtle">Checked {varialCheckedAt}, not found.</span>
             ) : null}
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <Button
-                variant={varialWallet.installed ? "outline" : "ghost"}
-                size="sm"
-                loading={varialBusy}
-                icon={<Wallet className="h-3.5 w-3.5" />}
-                onClick={() => void handleConnectVarial()}
-              >
-                {varialWallet.connected
-                  ? "Refresh Varial Public Key"
-                  : varialWallet.installed
-                    ? "Read Varial Public Key"
-                    : "Re-check Extension"}
-              </Button>
-              {varialCheckedAt && !varialWallet.installed ? (
-                <span className="text-[11px] text-slate-500">
-                  Checked {varialCheckedAt} — not detected.
-                </span>
-              ) : null}
-            </div>
           </div>
-        </Card>
+        </div>
+      </Disclosure>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-subtle">
+        <span className="flex flex-wrap gap-2">
+          <AddressPill
+            label="ML-DSA verifier"
+            address={contracts.mldsaVerifierId}
+            explorerUrl={contractExplorerUrl(contracts.mldsaVerifierId)}
+          />
+          <AddressPill
+            label="Passkey verifier"
+            address={contracts.ozWebauthnVerifier}
+            explorerUrl={contractExplorerUrl(contracts.ozWebauthnVerifier)}
+          />
+        </span>
+        <Link to="/docs" className="link">
+          ML-DSA-65 specification
+        </Link>
       </div>
     </div>
   );

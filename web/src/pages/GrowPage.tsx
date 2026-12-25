@@ -1,17 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  Activity,
-  ArrowDownToLine,
-  ArrowUpRight,
   ExternalLink,
-  Landmark,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
-  SlidersHorizontal,
-  TrendingUp,
-  Wallet,
 } from "lucide-react";
 import {
   fetchAccountSummary,
@@ -34,28 +27,25 @@ import {
   VERIFIED_BASELINE_ACCOUNTS,
 } from "../context/MeridianContext";
 import {
+  ActionToast,
   AddressPill,
   AlertBanner,
+  AnimatedNumber,
   Button,
   Card,
+  DetailRow,
+  Disclosure,
   PageHeader,
-  SectionDivider,
+  Segmented,
+  Skeleton,
   SmartAccountRequiredBanner,
   Spinner,
-  StatCard,
   StatusBadge,
-  TxHashLink,
+  cx,
+  type ActionNotice,
 } from "../components/UiPrimitives";
 
 const BUFFER_PRESETS = ["2.00", "5.00", "10.00"] as const;
-
-interface ActionNotice {
-  tone: "info" | "success" | "warning" | "error";
-  title: string;
-  message: string;
-  txHash?: string;
-  explorerUrl?: string;
-}
 
 function formatAgeSeconds(ageSecs: number): string {
   if (!Number.isFinite(ageSecs) || ageSecs < 0) return "—";
@@ -70,93 +60,45 @@ function formatMaxAgeWindow(maxAgeSecs: number): string {
   return `${Math.round(maxAgeSecs / 3600)}h heartbeat max`;
 }
 
-function OracleAssetCard({ asset }: { asset: OracleAssetInspection }) {
+function OracleAssetRows({ asset }: { asset: OracleAssetInspection }) {
   return (
-    <div className="flex min-w-0 flex-col rounded-xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-semibold text-slate-900">
-              {asset.symbol} / USD
-            </span>
-            <StatusBadge variant={asset.healthy ? "emerald" : "rose"} dot>
-              {asset.healthy ? "Guard Passed" : `Fail-Closed (${asset.failureReason})`}
-            </StatusBadge>
-          </div>
-          <p className="mt-1 text-xs text-slate-500">
-            Quorum {asset.validSources}/{asset.totalSources} (min {asset.minSources}) ·
-            Spread{" "}
-            <span className="mono-num font-medium text-slate-700">
-              {asset.spreadBps} bps
-            </span>{" "}
-            / {asset.maxDeviationBps} max · {formatMaxAgeWindow(asset.maxAgeSecs)}
-          </p>
-        </div>
-      </div>
-
-      <div className="mt-3 border-b border-slate-100 pb-3">
-        <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-          On-Chain 3-Oracle Median
+    <div className="min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-semibold text-ink">
+          {asset.symbol}{" "}
+          <span className="tabular-nums">${asset.medianPriceUsd.toFixed(6)}</span>
         </p>
-        <p className="mono-num mt-0.5 text-2xl font-semibold tracking-tight text-slate-900">
-          ${asset.medianPriceUsd.toFixed(6)}
-        </p>
+        <StatusBadge variant={asset.healthy ? "emerald" : "rose"} dot>
+          {asset.healthy ? "Passed" : `Refusing (${asset.failureReason})`}
+        </StatusBadge>
       </div>
-
-      <div className="mt-3 space-y-2">
-        {asset.readings.map((reading) => {
-          const isHeartbeatFeed = reading.passed && reading.ageSecs >= 3600;
-          const badgeLabel = !reading.passed
-            ? reading.status
-            : isHeartbeatFeed
-              ? "In Heartbeat"
-              : "Fresh";
-          return (
-            <div
-              key={`${asset.symbol}-${reading.contract}-${reading.provider}`}
-              className="min-w-0 space-y-1.5 rounded-lg border border-slate-100 bg-slate-50/80 px-3 py-2.5 text-xs"
+      <p className="mt-0.5 text-xs text-subtle">
+        {asset.validSources}/{asset.totalSources} sources (min {asset.minSources}) · spread{" "}
+        {asset.spreadBps} of {asset.maxDeviationBps} bps · {formatMaxAgeWindow(asset.maxAgeSecs)}
+      </p>
+      <ul className="mt-2 divide-y divide-line rounded-xl bg-sunken px-3">
+        {asset.readings.map((reading) => (
+          <li
+            key={`${asset.symbol}-${reading.contract}-${reading.provider}`}
+            className="flex items-center gap-3 py-2 text-xs"
+          >
+            <a
+              href={reading.contractExplorerUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex min-w-0 flex-1 items-center gap-1 text-muted hover:text-accent"
+              title={`Inspect ${reading.provider} contract on Stellar Expert`}
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="font-medium text-slate-800">
-                    {reading.provider}
-                  </span>
-                  <a
-                    href={reading.contractExplorerUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="shrink-0 text-slate-400 hover:text-[#1E3A8A]"
-                    title={`Inspect ${reading.provider} contract on Stellar Expert`}
-                  >
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                </div>
-                <StatusBadge
-                  variant={
-                    !reading.passed
-                      ? "rose"
-                      : isHeartbeatFeed
-                        ? "indigo"
-                        : "emerald"
-                  }
-                  className="shrink-0 px-2 py-0 text-[11px]"
-                >
-                  {badgeLabel}
-                </StatusBadge>
-              </div>
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="mono-num font-semibold text-slate-900">
-                  ${reading.normalizedPriceUsd.toFixed(6)}
-                </span>
-                <span className="mono-num text-[11px] text-slate-500">
-                  {formatAgeSeconds(reading.ageSecs)}
-                  {isHeartbeatFeed ? " · 24h push" : ""}
-                </span>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+              <span className="truncate">{reading.provider}</span>
+              <ExternalLink className="h-3 w-3 shrink-0" />
+            </a>
+            <span className="mono-num text-ink">${reading.normalizedPriceUsd.toFixed(4)}</span>
+            <span className={cx("w-24 text-right tabular-nums", reading.passed ? "text-subtle" : "text-bad")}>
+              {reading.passed ? formatAgeSeconds(reading.ageSecs) : reading.status}
+            </span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -188,6 +130,7 @@ export function GrowPage() {
     "buffer" | "supply" | "withdraw_partial" | "withdraw_all" | null
   >(null);
   const [notice, setNotice] = useState<ActionNotice | null>(null);
+  const [tab, setTab] = useState<"supply" | "withdraw" | "buffer">("supply");
   const noticeAccountRef = useRef<string | null>(activeAccount?.contractId ?? null);
 
   useEffect(() => {
@@ -419,7 +362,7 @@ export function GrowPage() {
         }
         if (amountStroops > collateralRaw) {
           throw new Error(
-            `Requested withdrawal exceeds supplied collateral (${fromStroops(collateralRaw)} USDC). Use Full Clean Exit to withdraw the full supplied balance.`
+            `Requested withdrawal exceeds supplied collateral (${fromStroops(collateralRaw)} USDC). Use Withdraw everything to take out the full supplied balance.`
           );
         }
       } catch (err) {
@@ -478,21 +421,20 @@ export function GrowPage() {
     }
   };
 
+  const syncing = Boolean(activeAccount && summaryLoading && !summary);
+  const supplied = Number(primaryPosition?.currentCollateral?.formatted ?? "0");
+  const liquid = Number(summary?.balances.USDC.formatted ?? "0");
+  const total = supplied + liquid;
+  const earningShare = total > 0 ? (supplied / total) * 100 : 0;
+  const excess = Number(fromStroops(excessRaw));
+  const buffer = Number(fromStroops(bufferRaw));
+  const hasPosition = Boolean(primaryPosition && primaryPosition.xoxnoAccountId !== "0");
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        eyebrow="Grow · XOXNO Lending"
-        title="Treasury Yield"
-        subtitle="Set a liquid USDC reserve and supply idle surplus to XOXNO Lending under 3-oracle protection."
-        badge={
-          oracles ? (
-            <StatusBadge variant={oracles.allHealthy ? "emerald" : "rose"} dot>
-              {oracles.allHealthy
-                ? "3-Oracle Guard Healthy"
-                : "Oracle Guard Fail-Closed"}
-            </StatusBadge>
-          ) : null
-        }
+        title="Grow"
+        subtitle="Earn interest on USDC you aren't using, and take it back any time."
         actions={
           <Button
             variant="outline"
@@ -501,470 +443,292 @@ export function GrowPage() {
             icon={<RefreshCw className="h-3.5 w-3.5" />}
             onClick={() => void handleRefreshAll()}
           >
-            Refresh Live Data
+            Refresh
           </Button>
         }
       />
 
       {!canSign ? (
         <SmartAccountRequiredBanner
-          featureName="XOXNO Yield & Buffer Controls"
+          featureName="yield"
           onCreateAndFund={handleCreateAndFund}
           busy={accountActionBusy}
           readOnlyMode={activeAccount?.mode === "inspect"}
         />
       ) : null}
 
-      {notice ? (
-        <AlertBanner
-          tone={notice.tone}
-          title={notice.title}
-          onDismiss={() => setNotice(null)}
-          action={
-            notice.txHash ? (
-              <TxHashLink
-                hash={notice.txHash}
-                explorerUrl={notice.explorerUrl}
-                label="Testnet Tx"
-              />
-            ) : undefined
-          }
-        >
-          {notice.message}
-        </AlertBanner>
-      ) : null}
+      <ActionToast notice={notice} onDismiss={() => setNotice(null)} />
 
       {oraclesError ? (
-        <AlertBanner tone="error" title="Live 3-Oracle inspection error">
+        <AlertBanner tone="error" title="Couldn't check the price oracles">
           {oraclesError}
         </AlertBanner>
       ) : null}
 
-      {/* Top Live Position KPIs */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard
-          label="Smart Account Liquid USDC"
-          value={
-            summary ? `${Number(summary.balances.USDC.formatted).toFixed(4)} USDC` : "—"
-          }
-          subvalue={
-            activeAccount
-              ? `Idle excess: ${Number(fromStroops(excessRaw)).toFixed(4)} USDC`
-              : "Create account to view balance"
-          }
-          icon={<Wallet className="h-4 w-4" />}
-          loading={summaryLoading && !summary}
-        />
-        <StatCard
-          label="On-Chain Liquid Buffer"
-          value={
-            primaryPosition?.buffer
-              ? `${Number(primaryPosition.buffer.formatted).toFixed(2)} USDC`
-              : activeAccount
-                ? "0.00 USDC"
-                : "—"
-          }
-          subvalue={
-            primaryPosition?.buffer && BigInt(primaryPosition.buffer.raw) > 0n
-              ? "Verified on-chain in MeridianDeFiRouter"
-              : activeAccount
-                ? "Not set on-chain (0.00 USDC)"
-                : "Kept liquid in Smart Account"
-          }
-          icon={<SlidersHorizontal className="h-4 w-4" />}
-          tone="indigo"
-          loading={summaryLoading && !summary}
-        />
-        <StatCard
-          label="XOXNO Supplied Collateral"
-          value={
-            primaryPosition?.currentCollateral
-              ? `${Number(primaryPosition.currentCollateral.formatted).toFixed(4)} USDC`
-              : activeAccount
-                ? "0.0000 USDC"
-                : "—"
-          }
-          subvalue={
-            primaryPosition && primaryPosition.xoxnoAccountId !== "0"
-              ? `Position NFT #${primaryPosition.xoxnoAccountId}`
-              : "No active XOXNO NFT yet"
-          }
-          icon={<Landmark className="h-4 w-4" />}
-          tone="emerald"
-          loading={summaryLoading && !summary}
-        />
-        <StatCard
-          label="Live XOXNO USDC Supply APY"
-          value={
-            xoxnoMarket
-              ? `${xoxnoMarket.supplyApyPercent.toFixed(4)}%`
-              : "—"
-          }
-          subvalue={
-            xoxnoMarket
-              ? `Core Hub ${xoxnoMarket.hubId} · testnet-api.xoxno.com`
-              : "Reading live XOXNO Testnet API"
-          }
-          icon={<TrendingUp className="h-4 w-4" />}
-          tone="emerald"
-        />
-      </div>
-
-      {/* XOXNO Position Controls & Market Proof */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        {/* Interactive Actions */}
-        <div className="min-w-0 space-y-5 lg:col-span-7">
-          <Card
-            title="XOXNO Lending Position Controls"
-            subtitle="Configure your liquid reserve, supply idle surplus, or withdraw directly back to your Smart Account."
-            headerAction={
-              primaryPosition && primaryPosition.xoxnoAccountId !== "0" ? (
-                <StatusBadge variant="emerald" dot>
-                  Position NFT #{primaryPosition.xoxnoAccountId}
-                </StatusBadge>
-              ) : (
-                <StatusBadge variant="neutral">Position Inactive</StatusBadge>
-              )
-            }
-          >
-            <div className="space-y-6">
-              {/* Step 1: Set Liquid Buffer */}
-              <form
-                onSubmit={handleSetBuffer}
-                className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-4"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      1. Liquid Operating Buffer
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      Minimum USDC kept liquid; only surplus above this floor can be supplied.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-                  <div className="relative min-w-0 flex-1">
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      value={bufferInput}
-                      onChange={(e) => setBufferInput(e.target.value)}
-                      placeholder="5.00"
-                      aria-label="Liquid operating buffer in USDC"
-                      className="mono-num w-full rounded-lg border border-slate-300 bg-white py-2 pr-14 pl-3 text-sm text-slate-900 focus:border-[#1E3A8A]"
-                    />
-                    <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-xs font-medium text-slate-400">
-                      USDC
-                    </span>
-                  </div>
-                  <Button
-                    type="submit"
-                    variant="outline"
-                    loading={busyAction === "buffer"}
-                    disabled={!canSign || busyAction !== null}
-                    icon={<SlidersHorizontal className="h-3.5 w-3.5" />}
-                  >
-                    Update Buffer
-                  </Button>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-slate-500">Presets:</span>
-                  {BUFFER_PRESETS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setBufferInput(preset)}
-                      className={`mono-num rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                        bufferInput === preset
-                          ? "border-[#1E3A8A] bg-indigo-50 text-[#1E3A8A]"
-                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
-                      }`}
-                    >
-                      {preset} USDC
-                    </button>
-                  ))}
-                </div>
-              </form>
-
-              {/* Step 2: Supply Excess with Pre-Flight 3-Oracle Guard Verdict */}
-              <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      2. Supply Idle Excess to XOXNO
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      Routes surplus above buffer to XOXNO Hub 1 Core (fails closed if 3-oracle guard fails).
-                    </p>
-                  </div>
-                  <span className="mono-num rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-[#1E3A8A]">
-                    Excess: {Number(fromStroops(excessRaw)).toFixed(4)} USDC
-                  </span>
-                </div>
-
-                {/* Pre-Flight 3-Oracle Guard Verdict */}
-                <div
-                  className={`flex items-start gap-2.5 rounded-lg border p-3 text-xs ${
-                    usdcOracleHealthy
-                      ? "border-emerald-200 bg-emerald-50/70 text-emerald-950"
-                      : oraclesLoading
-                        ? "border-slate-200 bg-slate-50 text-slate-600"
-                        : "border-rose-200 bg-rose-50/80 text-rose-950"
-                  }`}
-                >
-                  {usdcOracleHealthy ? (
-                    <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                  ) : oraclesLoading ? (
-                    <Spinner size="xs" className="mt-0.5 shrink-0" />
-                  ) : (
-                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-                  )}
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="font-semibold">
-                      Pre-Flight 3-Oracle Guard Verdict:{" "}
-                      {oraclesLoading
-                        ? "Checking live Testnet oracles..."
-                        : usdcOracleHealthy
-                          ? `APPROVED — USDC $${usdcOracle?.medianPriceUsd.toFixed(6)} (${usdcOracle?.validSources}/${usdcOracle?.totalSources} valid within heartbeat, ${usdcOracle?.spreadBps} bps spread)`
-                          : `FAIL-CLOSED — ${usdcOracle?.failureReason ?? "Oracle unavailable"}`}
-                    </p>
-                    <p className="opacity-85">
-                      {excessRaw > 0n
-                        ? `Will route ${fromStroops(excessRaw)} Circle USDC into your isolated XOXNO Lending Position while keeping ${fromStroops(bufferRaw)} USDC liquid.`
-                        : "Increase your USDC balance or lower your liquid buffer below your current balance to create supplyable excess."}
-                    </p>
-                  </div>
-                </div>
-
-                <Button
-                  variant="primary"
-                  loading={busyAction === "supply"}
-                  disabled={
-                    !canSign ||
-                    busyAction !== null ||
-                    !usdcOracleHealthy ||
-                    excessRaw <= 0n
-                  }
-                  icon={<ArrowUpRight className="h-4 w-4" />}
-                  onClick={() => void handleSupplyExcess()}
-                >
-                  Supply {excessRaw > 0n ? `${Number(fromStroops(excessRaw)).toFixed(2)} USDC` : "Idle Excess"} to XOXNO
-                </Button>
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
+        <Card padding="lg">
+          <div className="flex items-start justify-between gap-3">
+            <p className="text-sm font-medium text-subtle">Earning</p>
+            {xoxnoMarket ? (
+              <StatusBadge variant="emerald">
+                {xoxnoMarket.supplyApyPercent.toFixed(2)}% APY
+              </StatusBadge>
+            ) : (
+              <Skeleton className="h-5 w-20 rounded-full" />
+            )}
+          </div>
+          {syncing ? (
+            <div role="status" className="mt-2 space-y-5">
+              <span className="sr-only">Loading position</span>
+              <Skeleton className="h-12 w-44 rounded-xl" />
+              <Skeleton className="h-2.5 w-full rounded-full" />
+              <Skeleton className="h-4 w-2/3" />
+            </div>
+          ) : (
+            <>
+              <p className="mt-1 text-[44px] leading-none font-semibold tracking-[-0.04em] text-ink">
+                {summary ? <AnimatedNumber value={supplied} /> : "—"}
+                <span className="ml-2 text-lg font-medium tracking-normal text-subtle">USDC</span>
+              </p>
+              <div className="mt-7 flex h-2.5 gap-0.5 overflow-hidden rounded-full bg-sunken">
+                <span
+                  className="rounded-full bg-ok transition-[width] duration-700 ease-out-soft"
+                  style={{ width: `${earningShare}%` }}
+                />
               </div>
-
-              {/* Step 3: Withdraw to Smart Account */}
-              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+              <dl className="mt-3 grid grid-cols-3 gap-3 text-xs">
                 <div>
-                  <h3 className="text-sm font-semibold text-slate-900">
-                    3. Withdraw to Smart Account
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Withdraw partial or full supplied USDC directly back to your Smart Account.
+                  <dt className="flex items-center gap-1.5 text-subtle">
+                    <span className="h-2 w-2 rounded-full bg-ok" />
+                    Earning
+                  </dt>
+                  <dd className="mt-0.5 text-sm font-medium tabular-nums text-ink">{supplied.toFixed(2)}</dd>
+                </div>
+                <div>
+                  <dt className="flex items-center gap-1.5 text-subtle">
+                    <span className="h-2 w-2 rounded-full bg-line-strong" />
+                    In account
+                  </dt>
+                  <dd className="mt-0.5 text-sm font-medium tabular-nums text-ink">{liquid.toFixed(2)}</dd>
+                </div>
+                <div>
+                  <dt className="text-subtle">Keep ready</dt>
+                  <dd className="mt-0.5 text-sm font-medium tabular-nums text-ink">{buffer.toFixed(2)}</dd>
+                </div>
+              </dl>
+            </>
+          )}
+        </Card>
+
+        <Card padding="lg">
+          <Segmented
+            ariaLabel="Yield actions"
+            full
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: "supply", label: "Supply" },
+              { value: "withdraw", label: "Withdraw" },
+              { value: "buffer", label: "Keep ready" },
+            ]}
+          />
+
+          <div key={tab} className="mt-5 animate-fade">
+            {tab === "supply" ? (
+              <div className="space-y-4">
+                <div>
+                  <p className="text-xs text-subtle">Available to supply</p>
+                  <p className="text-2xl font-semibold tabular-nums text-ink">{excess.toFixed(2)} USDC</p>
+                  <p className="mt-1 text-[13px] leading-relaxed text-subtle">
+                    {excessRaw > 0n
+                      ? `Keeps ${buffer.toFixed(2)} USDC in your account.`
+                      : "Add USDC or lower the amount you keep ready."}
                   </p>
                 </div>
-
-                <div className="space-y-3">
-                  <div className="relative w-full sm:max-w-xs">
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      value={withdrawInput}
-                      onChange={(e) => setWithdrawInput(e.target.value)}
-                      placeholder="1.00"
-                      aria-label="Partial withdrawal amount in USDC"
-                      className="mono-num w-full rounded-lg border border-slate-300 bg-white py-2 pr-16 pl-3 text-sm text-slate-900 focus:border-[#1E3A8A]"
-                    />
-                    <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-xs font-medium text-slate-400">
-                      USDC
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      variant="outline"
-                      loading={busyAction === "withdraw_partial"}
-                      disabled={
-                        !canSign || busyAction !== null || collateralRaw <= 0n
-                      }
-                      icon={<ArrowDownToLine className="h-3.5 w-3.5" />}
-                      onClick={() => void handleWithdraw(false)}
-                    >
-                      Withdraw Partial
-                    </Button>
-                    <Button
-                      variant={collateralRaw > 0n ? "emerald" : "outline"}
-                      loading={busyAction === "withdraw_all"}
-                      disabled={
-                        !canSign || busyAction !== null || collateralRaw <= 0n
-                      }
-                      icon={<ArrowDownToLine className="h-3.5 w-3.5" />}
-                      onClick={() => void handleWithdraw(true)}
-                    >
-                      Full Clean Exit
-                    </Button>
+                <Button
+                  size="lg"
+                  fullWidth
+                  loading={busyAction === "supply"}
+                  disabled={!canSign || busyAction !== null || !usdcOracleHealthy || excessRaw <= 0n}
+                  onClick={() => void handleSupplyExcess()}
+                >
+                  {excessRaw > 0n ? `Supply ${excess.toFixed(2)} USDC` : "Nothing to supply"}
+                </Button>
+                <p
+                  className={cx(
+                    "flex items-center justify-center gap-1.5 text-xs",
+                    usdcOracleHealthy || oraclesLoading ? "text-subtle" : "text-bad"
+                  )}
+                >
+                  {oraclesLoading ? (
+                    <>
+                      <Spinner size="xs" /> Checking the USDC price
+                    </>
+                  ) : usdcOracleHealthy ? (
+                    <>
+                      <ShieldCheck className="h-3.5 w-3.5 text-ok" /> USDC price verified by{" "}
+                      {usdcOracle?.validSources} oracles
+                    </>
+                  ) : (
+                    <>
+                      <ShieldAlert className="h-3.5 w-3.5" /> Paused: {usdcOracle?.failureReason ?? "oracle unavailable"}
+                    </>
+                  )}
+                </p>
+              </div>
+            ) : tab === "withdraw" ? (
+              <div className="space-y-4">
+                <div>
+                  <label htmlFor="grow-withdraw" className="field-label">
+                    Amount (USDC)
+                  </label>
+                  <input
+                    id="grow-withdraw"
+                    type="text"
+                    inputMode="decimal"
+                    value={withdrawInput}
+                    onChange={(e) => setWithdrawInput(e.target.value)}
+                    placeholder="1.00"
+                    className="field mono-num"
+                  />
+                </div>
+                <Button
+                  size="lg"
+                  fullWidth
+                  loading={busyAction === "withdraw_partial"}
+                  disabled={!canSign || busyAction !== null || collateralRaw <= 0n}
+                  onClick={() => void handleWithdraw(false)}
+                >
+                  Withdraw
+                </Button>
+                <Button
+                  variant="ghost"
+                  fullWidth
+                  loading={busyAction === "withdraw_all"}
+                  disabled={!canSign || busyAction !== null || collateralRaw <= 0n}
+                  onClick={() => void handleWithdraw(true)}
+                >
+                  Withdraw everything
+                </Button>
+                {collateralRaw <= 0n ? (
+                  <p className="text-center text-xs text-subtle">You have nothing supplied yet.</p>
+                ) : null}
+              </div>
+            ) : (
+              <form onSubmit={handleSetBuffer} className="space-y-4">
+                <div>
+                  <label htmlFor="grow-buffer" className="field-label">
+                    Always keep in your account (USDC)
+                  </label>
+                  <input
+                    id="grow-buffer"
+                    type="text"
+                    inputMode="decimal"
+                    value={bufferInput}
+                    onChange={(e) => setBufferInput(e.target.value)}
+                    placeholder="5.00"
+                    className="field mono-num"
+                  />
+                  <div className="mt-2.5 flex gap-1.5">
+                    {BUFFER_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setBufferInput(preset)}
+                        className={cx(
+                          "rounded-full px-3 py-1 text-xs font-medium tabular-nums transition-colors",
+                          bufferInput === preset
+                            ? "bg-accent-soft text-accent"
+                            : "bg-sunken text-muted hover:text-ink"
+                        )}
+                      >
+                        {preset}
+                      </button>
+                    ))}
                   </div>
                 </div>
-              </div>
-            </div>
-          </Card>
-        </div>
-
-        {/* Right Side: Live XOXNO Position & Zero-Admin Contract Proof */}
-        <div className="min-w-0 space-y-5 lg:col-span-5">
-          <Card
-            title="Live XOXNO Position Telemetry"
-            subtitle="On-chain XOXNO position and live Testnet market APY."
-          >
-            <dl className="divide-y divide-slate-100 text-xs">
-              <div className="flex items-center justify-between gap-3 py-2.5">
-                <dt className="text-slate-500">XOXNO Position NFT ID</dt>
-                <dd className="mono-num font-semibold text-slate-900">
-                  {primaryPosition && primaryPosition.xoxnoAccountId !== "0"
-                    ? `#${primaryPosition.xoxnoAccountId}`
-                    : "None (Closed / Unopened)"}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-3 py-2.5">
-                <dt className="text-slate-500">Market Pool</dt>
-                <dd className="font-medium text-slate-900">
-                  {xoxnoMarket
-                    ? `${xoxnoMarket.hubName} (Hub ${xoxnoMarket.hubId} · Spoke 1)`
-                    : "Core Hub 1 · Spoke 1"}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-3 py-2.5">
-                <dt className="text-slate-500">Live Supply / Borrow APY</dt>
-                <dd className="mono-num font-medium text-emerald-700">
-                  {xoxnoMarket
-                    ? `${xoxnoMarket.supplyApyPercent.toFixed(4)}% / ${xoxnoMarket.borrowApyPercent.toFixed(4)}%`
-                    : "—"}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-3 py-2.5">
-                <dt className="text-slate-500">Lifetime Supplied</dt>
-                <dd className="mono-num font-medium text-slate-900">
-                  {primaryPosition?.totalSupplied
-                    ? `${primaryPosition.totalSupplied.formatted} USDC`
-                    : "0.0000000 USDC"}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-3 py-2.5">
-                <dt className="text-slate-500">Lifetime Withdrawn</dt>
-                <dd className="mono-num font-medium text-slate-900">
-                  {primaryPosition?.totalWithdrawn
-                    ? `${primaryPosition.totalWithdrawn.formatted} USDC`
-                    : "0.0000000 USDC"}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-3 py-2.5">
-                <dt className="text-slate-500">XOXNO Indexed Ledger</dt>
-                <dd className="mono-num text-slate-700">
-                  {xoxnoMarket?.indexedLedger
-                    ? xoxnoMarket.indexedLedger.toLocaleString()
-                    : "—"}
-                </dd>
-              </div>
-            </dl>
-          </Card>
-
-          <Card
-            title="Non-Custodial On-Chain Wiring"
-            subtitle="Immutable routing addresses locked at deployment (distinct from Parity Swap Router on /pay)."
-            headerAction={
-              <StatusBadge variant="indigo">
-                XOXNO Hub 1 Core
-              </StatusBadge>
-            }
-          >
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-slate-500">
-                  Yield Router
-                </span>
-                <AddressPill
-                  address={contracts.defiRouterId}
-                  explorerUrl={contractExplorerUrl(contracts.defiRouterId)}
-                />
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-slate-500">OracleGuard</span>
-                <AddressPill
-                  address={contracts.oracleGuardId}
-                  explorerUrl={contractExplorerUrl(contracts.oracleGuardId)}
-                />
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-slate-500">XOXNO Controller</span>
-                <AddressPill
-                  address={contracts.xoxnoController}
-                  explorerUrl={contractExplorerUrl(contracts.xoxnoController)}
-                />
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-slate-500">XOXNO Position NFT</span>
-                <AddressPill
-                  address={contracts.xoxnoPositionNft}
-                  explorerUrl={contractExplorerUrl(contracts.xoxnoPositionNft)}
-                />
-              </div>
-            </div>
-          </Card>
-        </div>
+                <Button
+                  type="submit"
+                  size="lg"
+                  fullWidth
+                  loading={busyAction === "buffer"}
+                  disabled={!canSign || busyAction !== null}
+                >
+                  Save
+                </Button>
+                <p className="text-center text-xs text-subtle">Only money above this can be supplied.</p>
+              </form>
+            )}
+          </div>
+        </Card>
       </div>
 
-      <SectionDivider label="Live 3-Oracle Consensus Guard" />
-
-      {/* Live 3-Oracle Consensus Health Card */}
-      <Card
-        title="Live 3-Oracle Consensus Health"
-        subtitle="Fail-closed 3-source median & spread check (Reflector CEX/FX share a provider; Chainlink is a Testnet proxy)."
-        headerAction={
-          <div className="flex flex-wrap items-center gap-2">
-            {oraclesLedger ? (
-              <StatusBadge variant="neutral">
-                Ledger {oraclesLedger.toLocaleString()}
-              </StatusBadge>
-            ) : null}
-            {oracles ? (
-              <StatusBadge
-                variant={oracles.allHealthy ? "emerald" : "rose"}
-                dot
-              >
-                {oracles.allHealthy ? "All 3 Assets Healthy" : "Fail-Closed Triggered"}
-              </StatusBadge>
-            ) : null}
-          </div>
+      <Disclosure
+        title="Price safety checks"
+        meta={
+          oracles ? (
+            <StatusBadge variant={oracles.allHealthy ? "emerald" : "rose"} dot>
+              {oracles.allHealthy ? "All healthy" : "Refusing"}
+            </StatusBadge>
+          ) : oraclesLoading ? (
+            <Skeleton className="h-5 w-20 rounded-full" />
+          ) : null
         }
       >
-        {oraclesLoading && !oracles ? (
-          <div className="flex items-center justify-center gap-3 py-10 text-sm text-slate-500">
-            <Spinner size="md" />
-            <span>Reading live Testnet oracle feeds on-chain...</span>
-          </div>
-        ) : oracles ? (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            <OracleAssetCard asset={oracles.assets.USDC} />
-            <OracleAssetCard asset={oracles.assets.XLM} />
-            <OracleAssetCard asset={oracles.assets.EURC} />
+        <p className="mb-4 text-[13px] text-subtle">
+          Supplying only works while three independent price feeds agree. Reflector CEX and FX share a
+          provider; Chainlink is a Testnet proxy.
+          {oraclesLedger ? ` Read at ledger ${oraclesLedger.toLocaleString()}.` : ""}
+        </p>
+        {oracles ? (
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-3 md:gap-4">
+            <OracleAssetRows asset={oracles.assets.USDC} />
+            <OracleAssetRows asset={oracles.assets.XLM} />
+            <OracleAssetRows asset={oracles.assets.EURC} />
           </div>
         ) : (
-          <div className="flex items-center gap-2 py-6 text-sm text-slate-500">
-            <Activity className="h-4 w-4" />
-            <span>Oracle telemetry unavailable. Click Refresh Live Data to retry.</span>
-          </div>
+          <p className="text-[13px] text-subtle">Oracle data unavailable. Press Refresh to retry.</p>
         )}
-      </Card>
+      </Disclosure>
 
-      <div className="flex justify-end text-xs">
-        <Link
-          to="/docs"
-          className="inline-flex items-center font-medium text-[#1E3A8A] hover:underline"
-        >
-          3-Oracle &amp; XOXNO specs in Docs →
+      <Disclosure title="Position details and contracts" meta={hasPosition ? `Position #${primaryPosition?.xoxnoAccountId}` : null}>
+        <div className="divide-y divide-line">
+          <DetailRow label="Market">
+            {xoxnoMarket ? `${xoxnoMarket.hubName} (Hub ${xoxnoMarket.hubId} · Spoke 1)` : "Core Hub 1 · Spoke 1"}
+          </DetailRow>
+          <DetailRow label="Supply / borrow APY">
+            <span className="tabular-nums">
+              {xoxnoMarket
+                ? `${xoxnoMarket.supplyApyPercent.toFixed(4)}% / ${xoxnoMarket.borrowApyPercent.toFixed(4)}%`
+                : "—"}
+            </span>
+          </DetailRow>
+          <DetailRow label="Lifetime supplied">
+            <span className="tabular-nums">{primaryPosition?.totalSupplied?.formatted ?? "0.0000000"} USDC</span>
+          </DetailRow>
+          <DetailRow label="Lifetime withdrawn">
+            <span className="tabular-nums">{primaryPosition?.totalWithdrawn?.formatted ?? "0.0000000"} USDC</span>
+          </DetailRow>
+          <DetailRow label="Indexed ledger">
+            <span className="tabular-nums">{xoxnoMarket?.indexedLedger?.toLocaleString() ?? "—"}</span>
+          </DetailRow>
+          <DetailRow label="Yield router">
+            <AddressPill address={contracts.defiRouterId} explorerUrl={contractExplorerUrl(contracts.defiRouterId)} />
+          </DetailRow>
+          <DetailRow label="OracleGuard">
+            <AddressPill address={contracts.oracleGuardId} explorerUrl={contractExplorerUrl(contracts.oracleGuardId)} />
+          </DetailRow>
+          <DetailRow label="XOXNO controller">
+            <AddressPill address={contracts.xoxnoController} explorerUrl={contractExplorerUrl(contracts.xoxnoController)} />
+          </DetailRow>
+          <DetailRow label="Position NFT">
+            <AddressPill address={contracts.xoxnoPositionNft} explorerUrl={contractExplorerUrl(contracts.xoxnoPositionNft)} />
+          </DetailRow>
+        </div>
+        <Link to="/docs" className="link mt-3 inline-block text-[13px]">
+          How yield and oracles work
         </Link>
-      </div>
+      </Disclosure>
     </div>
   );
 }

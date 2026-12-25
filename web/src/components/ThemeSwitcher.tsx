@@ -6,8 +6,7 @@
  *   when returning to `"system"` (`<meta name="color-scheme" content="light dark">`).
  * - Listens to `matchMedia("(prefers-color-scheme: dark)")` `change` events AND cross-tab
  *   `window` `storage` events without ever retroactively stripping a pinned override.
- * - Renders a sleek, spring-eased sliding active indicator pill with individually animated
- *   Sun, Moon, and System Monitor icons (plus live OS mode indicator for System).
+ * - Renders a three-way control with a sliding active indicator.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -129,14 +128,12 @@ const OPTIONS: Array<{
 ];
 
 export interface ThemeSwitcherProps {
-  compact?: boolean;
   className?: string;
 }
 
-export function ThemeSwitcher({
-  compact = false,
-  className = "",
-}: ThemeSwitcherProps) {
+const ICONS = { light: Sun, dark: Moon, system: Monitor } as const;
+
+export function ThemeSwitcher({ className = "" }: ThemeSwitcherProps) {
   const { mode, systemTheme, setTheme } = useTheme();
   const activeIndex = OPTIONS.findIndex((o) => o.value === mode);
 
@@ -144,27 +141,23 @@ export function ThemeSwitcher({
     <div
       role="radiogroup"
       aria-label="Color theme"
-      className={`relative inline-grid grid-cols-3 items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5 ${
-        compact ? "h-8 w-[76px] sm:w-[88px]" : "h-8.5 w-full"
-      } ${className}`}
+      className={`relative inline-grid h-8 w-[88px] grid-cols-3 rounded-[10px] bg-sunken p-0.5 ${className}`}
     >
-      {/* Spring-eased sliding active indicator pill */}
       <span
         aria-hidden="true"
-        className="theme-pill-slider pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 rounded-md border border-slate-200/80 bg-white shadow-xs transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] dark:border-slate-700 dark:bg-slate-800"
+        className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 rounded-lg bg-raised shadow-[0_1px_3px_rgba(16,18,27,0.14)] transition-transform duration-300 ease-out-soft dark:bg-line-strong"
         style={{
           width: "calc((100% - 4px) / 3)",
           transform: `translateX(${Math.max(0, activeIndex) * 100}%)`,
         }}
       />
-
       {OPTIONS.map((opt) => {
         const active = mode === opt.value;
+        const Icon = ICONS[opt.value];
         const tooltip =
           opt.value === "system"
             ? `System (Currently ${systemTheme})`
             : `${opt.label} mode`;
-
         return (
           <button
             key={opt.value}
@@ -174,47 +167,11 @@ export function ThemeSwitcher({
             aria-label={tooltip}
             title={tooltip}
             onClick={() => setTheme(opt.value)}
-            className={`relative z-10 inline-flex h-full items-center justify-center gap-1 rounded-md px-1 text-[11px] font-medium transition-colors duration-200 focus-visible:z-20 ${
-              active
-                ? "text-[#1E3A8A] dark:text-blue-300"
-                : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+            className={`relative z-10 inline-flex items-center justify-center rounded-lg transition-colors ${
+              active ? "text-ink" : "text-subtle hover:text-ink"
             }`}
           >
-            {opt.value === "light" ? (
-              <Sun
-                key={`sun-${active ? "on" : "off"}`}
-                className={`${compact ? "h-3.5 w-3.5" : "h-3 w-3"} shrink-0 transition-transform duration-300 ${
-                  active
-                    ? "theme-icon-sun-active text-amber-500 dark:text-amber-400"
-                    : "hover:rotate-12"
-                }`}
-              />
-            ) : opt.value === "dark" ? (
-              <Moon
-                key={`moon-${active ? "on" : "off"}`}
-                className={`${compact ? "h-3.5 w-3.5" : "h-3 w-3"} shrink-0 transition-transform duration-300 ${
-                  active
-                    ? "theme-icon-moon-active text-[#1E3A8A] dark:text-blue-300"
-                    : "hover:-rotate-12"
-                }`}
-              />
-            ) : (
-              <span className="relative inline-flex shrink-0 items-center justify-center">
-                <Monitor
-                  key={`sys-${active ? "on" : "off"}`}
-                  className={`${compact ? "h-3.5 w-3.5" : "h-3 w-3"} shrink-0 transition-transform duration-300 ${
-                    active ? "theme-icon-system-active" : ""
-                  }`}
-                />
-                <span
-                  aria-hidden="true"
-                  className={`absolute -right-0.5 -bottom-0.5 h-1.5 w-1.5 rounded-full ring-1 ring-white dark:ring-slate-900 ${
-                    systemTheme === "dark" ? "bg-indigo-400" : "bg-amber-400"
-                  }`}
-                />
-              </span>
-            )}
-            {!compact ? <span className="whitespace-nowrap">{opt.label}</span> : null}
+            <Icon className="h-3.5 w-3.5" />
           </button>
         );
       })}

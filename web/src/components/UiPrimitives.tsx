@@ -1,23 +1,32 @@
 /**
- * Meridian Phase 4 — Editorial Fintech UI Primitives
+ * Meridian UI primitives.
  *
- * Clean, calm, institutional-grade components designed for responsive layouts across
- * Mobile (390px), Tablet (768px), and Desktop (1440px) with zero text overlap or overflow.
+ * Every component styles itself with the semantic tokens from `index.css`
+ * (surface, ink, line, accent, ...), so light and dark need no per-component work.
  */
 
-import { useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import {
   AlertCircle,
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   ExternalLink,
+  Eye,
   Info,
   Loader2,
-  ShieldCheck,
-  Sparkles,
   X,
 } from "lucide-react";
 import { txExplorerUrl } from "../lib/stellar";
@@ -36,63 +45,66 @@ export function truncateMiddle(
   return `${value.slice(0, prefixChars)}...${value.slice(-suffixChars)}`;
 }
 
+export function cx(...classes: Array<string | false | null | undefined>): string {
+  return classes.filter(Boolean).join(" ");
+}
+
+export function useCopy() {
+  const [copied, setCopied] = useState<string | null>(null);
+  const copy = useCallback(async (value: string, key: string = value) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(key);
+      window.setTimeout(() => setCopied(null), 1500);
+    } catch {
+      // Clipboard can be unavailable in restricted contexts
+    }
+  }, []);
+  return { copied, copy };
+}
+
 // ============================================================================
-// 1. PageHeader
+// Page header
 // ============================================================================
 
 export interface PageHeaderProps {
   title: string;
-  subtitle: string;
-  eyebrow?: string;
+  subtitle?: string;
   badge?: ReactNode;
   actions?: ReactNode;
 }
 
-export function PageHeader({
-  title,
-  subtitle,
-  eyebrow,
-  badge,
-  actions,
-}: PageHeaderProps) {
+export function PageHeader({ title, subtitle, badge, actions }: PageHeaderProps) {
   return (
-    <header className="mb-6 flex flex-col gap-4 rounded-2xl border border-slate-200/90 bg-white px-5 py-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] sm:flex-row sm:items-end sm:justify-between sm:px-6">
-      <div className="min-w-0 flex-1 space-y-2">
-        {eyebrow ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200/80 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-[#1E3A8A]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#1E3A8A]" />
-              {eyebrow}
-            </span>
-          </div>
-        ) : null}
+    <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-[28px] sm:leading-tight">
+          <h1 className="text-2xl font-semibold tracking-[-0.02em] text-ink sm:text-[28px]">
             {title}
           </h1>
           {badge}
         </div>
-        <p className="max-w-3xl text-sm leading-relaxed text-slate-600">
-          {subtitle}
-        </p>
+        {subtitle ? (
+          <p className="mt-1 max-w-2xl text-sm leading-relaxed text-subtle">
+            {subtitle}
+          </p>
+        ) : null}
       </div>
       {actions ? (
-        <div className="flex flex-wrap items-center gap-2.5 sm:shrink-0">
-          {actions}
-        </div>
+        <div className="flex flex-wrap items-center gap-2 sm:shrink-0">{actions}</div>
       ) : null}
     </header>
   );
 }
 
 // ============================================================================
-// 2. Card
+// Card
 // ============================================================================
 
 export interface CardProps {
   children: ReactNode;
-  title?: string;
-  subtitle?: string;
+  title?: ReactNode;
+  subtitle?: ReactNode;
   headerAction?: ReactNode;
   padding?: "none" | "sm" | "md" | "lg";
   className?: string;
@@ -102,7 +114,7 @@ const CARD_PADDING = {
   none: "",
   sm: "p-4",
   md: "p-5",
-  lg: "p-6",
+  lg: "p-5 sm:p-7",
 } as const;
 
 export function Card({
@@ -113,107 +125,48 @@ export function Card({
   padding = "md",
   className = "",
 }: CardProps) {
+  const hasHeader = Boolean(title || headerAction);
   return (
     <section
-      className={`min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${className}`}
+      className={cx(
+        "min-w-0 overflow-hidden rounded-2xl border border-line bg-surface shadow-card",
+        className
+      )}
     >
-      {title || headerAction ? (
-        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2.5 border-b border-slate-200/80 bg-slate-50/60 px-5 py-3.5">
-          <div className="min-w-[200px] flex-1 border-l-2 border-[#1E3A8A] pl-3">
+      {hasHeader ? (
+        <div
+          className={cx(
+            "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 pt-4",
+            padding === "none" && "border-b border-line pb-4"
+          )}
+        >
+          <div className="min-w-0">
             {title ? (
-              <h2 className="text-[15px] font-semibold tracking-tight text-slate-900">
+              <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-ink">
                 {title}
               </h2>
             ) : null}
             {subtitle ? (
-              <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
-                {subtitle}
-              </p>
+              <p className="mt-0.5 text-[13px] leading-relaxed text-subtle">{subtitle}</p>
             ) : null}
           </div>
           {headerAction ? (
-            <div className="flex max-w-full flex-wrap items-center gap-2 self-center">
-              {headerAction}
-            </div>
+            <div className="flex max-w-full flex-wrap items-center gap-2">{headerAction}</div>
           ) : null}
         </div>
       ) : null}
-      <div className={`min-w-0 ${CARD_PADDING[padding]}`}>{children}</div>
+      <div className={cx("min-w-0", CARD_PADDING[padding], hasHeader && padding !== "none" && "pt-4")}>
+        {children}
+      </div>
     </section>
   );
 }
 
 // ============================================================================
-// 3. StatCard
+// Status badge
 // ============================================================================
 
-export interface StatCardProps {
-  label: string;
-  value: ReactNode;
-  subvalue?: ReactNode;
-  icon?: ReactNode;
-  tone?: "default" | "indigo" | "emerald" | "amber" | "rose";
-  loading?: boolean;
-  className?: string;
-}
-
-const STAT_ICON_TONES = {
-  default: "bg-slate-100 text-slate-600",
-  indigo: "bg-indigo-50 text-[#1E3A8A]",
-  emerald: "bg-emerald-50 text-emerald-700",
-  amber: "bg-amber-50 text-amber-700",
-  rose: "bg-rose-50 text-rose-700",
-} as const;
-
-export function StatCard({
-  label,
-  value,
-  subvalue,
-  icon,
-  tone = "default",
-  loading = false,
-  className = "",
-}: StatCardProps) {
-  return (
-    <div
-      className={`min-w-0 rounded-xl border border-slate-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${className}`}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <span className="text-xs font-medium text-slate-500">{label}</span>
-        {icon ? (
-          <span
-            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${STAT_ICON_TONES[tone]}`}
-          >
-            {icon}
-          </span>
-        ) : null}
-      </div>
-      <div className="mt-2.5 min-w-0">
-        {loading ? (
-          <div className="h-7 w-28 animate-pulse rounded bg-slate-100" />
-        ) : (
-          <div className="mono-num truncate text-2xl font-semibold tracking-tight text-slate-900">
-            {value}
-          </div>
-        )}
-        {subvalue ? (
-          <div className="mt-1.5 text-xs text-slate-500">{subvalue}</div>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-// ============================================================================
-// 4. StatusBadge
-// ============================================================================
-
-export type StatusBadgeVariant =
-  | "neutral"
-  | "indigo"
-  | "emerald"
-  | "amber"
-  | "rose";
+export type StatusBadgeVariant = "neutral" | "indigo" | "emerald" | "amber" | "rose";
 
 export interface StatusBadgeProps {
   variant?: StatusBadgeVariant;
@@ -223,19 +176,11 @@ export interface StatusBadgeProps {
 }
 
 const BADGE_STYLES: Record<StatusBadgeVariant, string> = {
-  neutral: "bg-slate-100 text-slate-700 border-slate-200",
-  indigo: "bg-indigo-50 text-[#1E3A8A] border-indigo-200/80",
-  emerald: "bg-emerald-50 text-emerald-800 border-emerald-200/80",
-  amber: "bg-amber-50 text-amber-800 border-amber-200/80",
-  rose: "bg-rose-50 text-rose-800 border-rose-200/80",
-};
-
-const BADGE_DOT_STYLES: Record<StatusBadgeVariant, string> = {
-  neutral: "bg-slate-500",
-  indigo: "bg-[#1E3A8A]",
-  emerald: "bg-emerald-600",
-  amber: "bg-amber-600",
-  rose: "bg-rose-600",
+  neutral: "bg-sunken text-muted",
+  indigo: "bg-accent-soft text-accent",
+  emerald: "bg-ok-soft text-ok",
+  amber: "bg-warn-soft text-warn",
+  rose: "bg-bad-soft text-bad",
 };
 
 export function StatusBadge({
@@ -246,21 +191,24 @@ export function StatusBadge({
 }: StatusBadgeProps) {
   return (
     <span
-      className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap ${BADGE_STYLES[variant]} ${className}`}
+      className={cx(
+        "inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap",
+        BADGE_STYLES[variant],
+        className
+      )}
     >
-      {dot ? (
-        <span
-          className={`h-1.5 w-1.5 shrink-0 rounded-full ${BADGE_DOT_STYLES[variant]}`}
-        />
-      ) : null}
+      {dot ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" /> : null}
       <span className="truncate">{children}</span>
     </span>
   );
 }
 
 // ============================================================================
-// 5. AddressPill (Copyable, Safely Truncated, Never Overflows)
+// Address + transaction references
 // ============================================================================
+
+const ICON_ACTION =
+  "inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-subtle transition-colors hover:bg-line hover:text-ink";
 
 export interface AddressPillProps {
   address: string;
@@ -279,63 +227,50 @@ export function AddressPill({
   suffixChars = 5,
   className = "",
 }: AddressPillProps) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(address);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      // Fallback ignored in restricted clipboard contexts
-    }
-  };
+  const { copied, copy } = useCopy();
 
   return (
     <span
-      className={`inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 ${className}`}
+      className={cx(
+        "inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-lg bg-sunken py-1 pr-1.5 pl-2.5 text-xs",
+        className
+      )}
       title={address}
     >
-      {label ? (
-        <span className="shrink-0 font-sans font-medium text-slate-500">
-          {label}
-        </span>
-      ) : null}
-      <span className="mono-num shrink-0 whitespace-nowrap font-medium text-slate-900">
+      {label ? <span className="shrink-0 text-subtle">{label}</span> : null}
+      <span className="mono-num shrink-0 whitespace-nowrap text-ink">
         {truncateMiddle(address, prefixChars, suffixChars)}
       </span>
-      <button
-        type="button"
-        onClick={handleCopy}
-        className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-900"
-        aria-label={`Copy ${label || "address"}`}
-        title="Copy full address"
-      >
-        {copied ? (
-          <Check className="h-3.5 w-3.5 text-emerald-600" />
-        ) : (
-          <Copy className="h-3.5 w-3.5" />
-        )}
-      </button>
-      {explorerUrl ? (
-        <a
-          href={explorerUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-[#1E3A8A]"
-          aria-label={`Inspect ${label || "address"} on Stellar Expert`}
-          title="View on Stellar Expert (Testnet)"
+      <span className="inline-flex shrink-0 items-center">
+        <button
+          type="button"
+          onClick={() => void copy(address)}
+          className={ICON_ACTION}
+          aria-label={`Copy ${label || "address"}`}
+          title="Copy full address"
         >
-          <ExternalLink className="h-3.5 w-3.5" />
-        </a>
-      ) : null}
+          {copied ? (
+            <Check className="h-3.5 w-3.5 animate-pop text-ok" />
+          ) : (
+            <Copy className="h-3.5 w-3.5" />
+          )}
+        </button>
+        {explorerUrl ? (
+          <a
+            href={explorerUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={ICON_ACTION}
+            aria-label={`Inspect ${label || "address"} on Stellar Expert`}
+            title="View on Stellar Expert (Testnet)"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        ) : null}
+      </span>
     </span>
   );
 }
-
-// ============================================================================
-// 6. TxHashLink (Opens Stellar Expert Testnet + Copy)
-// ============================================================================
 
 export interface TxHashLinkProps {
   hash: string;
@@ -352,59 +287,41 @@ export function TxHashLink({
   compact = false,
   className = "",
 }: TxHashLinkProps) {
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopy();
   const href = explorerUrl || txExplorerUrl(hash);
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(hash);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      // Ignore clipboard failures
-    }
-  };
 
   return (
     <span
-      className={`inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-lg border border-indigo-200/80 bg-indigo-50/60 px-2.5 py-1 text-xs text-[#1E3A8A] ${className}`}
+      className={cx("inline-flex max-w-full min-w-0 items-center gap-1 text-xs", className)}
       title={hash}
     >
-      {label ? (
-        <span className="shrink-0 font-sans font-medium text-slate-600">
-          {label}:
-        </span>
-      ) : null}
+      {label ? <span className="shrink-0 text-subtle">{label}</span> : null}
       <a
         href={href}
         target="_blank"
         rel="noopener noreferrer"
-        className="mono-num inline-flex min-w-0 items-center gap-1 truncate font-medium text-[#1E3A8A] hover:underline"
+        className="link mono-num inline-flex min-w-0 items-center gap-1"
       >
         <span className="truncate">
-          {truncateMiddle(hash, compact ? 6 : 8, compact ? 4 : 6)}
+          {truncateMiddle(hash, compact ? 4 : 6, 4)}
         </span>
         <ExternalLink className="h-3 w-3 shrink-0" />
       </a>
       <button
         type="button"
-        onClick={handleCopy}
-        className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-indigo-700/70 transition-colors hover:bg-indigo-100 hover:text-[#1E3A8A]"
+        onClick={() => void copy(hash)}
+        className={ICON_ACTION}
         aria-label="Copy transaction hash"
         title="Copy transaction hash"
       >
-        {copied ? (
-          <Check className="h-3 w-3 text-emerald-600" />
-        ) : (
-          <Copy className="h-3 w-3" />
-        )}
+        {copied ? <Check className="h-3 w-3 animate-pop text-ok" /> : <Copy className="h-3 w-3" />}
       </button>
     </span>
   );
 }
 
 // ============================================================================
-// 7. Spinner
+// Spinner + buttons
 // ============================================================================
 
 export interface SpinnerProps {
@@ -422,15 +339,11 @@ const SPINNER_SIZES = {
 export function Spinner({ size = "sm", className = "" }: SpinnerProps) {
   return (
     <Loader2
-      className={`animate-spin ${SPINNER_SIZES[size]} ${className}`}
+      className={cx("animate-spin", SPINNER_SIZES[size], className)}
       aria-hidden="true"
     />
   );
 }
-
-// ============================================================================
-// 8. Button
-// ============================================================================
 
 export type ButtonVariant =
   | "primary"
@@ -440,34 +353,42 @@ export type ButtonVariant =
   | "danger"
   | "emerald";
 
+export type ButtonSize = "sm" | "md" | "lg";
+
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
-  size?: "sm" | "md" | "lg";
+  size?: ButtonSize;
   loading?: boolean;
   icon?: ReactNode;
   fullWidth?: boolean;
 }
 
+const BUTTON_BASE =
+  "inline-flex shrink-0 items-center justify-center font-medium select-none transition-[background-color,border-color,color,transform,opacity] duration-150 active:scale-[0.975] disabled:cursor-not-allowed disabled:opacity-45 disabled:active:scale-100";
+
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
-  primary:
-    "bg-[#1E3A8A] text-white border border-transparent hover:bg-[#1E40AF] shadow-xs disabled:hover:bg-[#1E3A8A]",
-  secondary:
-    "bg-slate-900 text-white border border-transparent hover:bg-slate-800 shadow-xs disabled:hover:bg-slate-900",
+  primary: "bg-primary text-white enabled:hover:bg-primary-hover [a&]:hover:bg-primary-hover",
+  secondary: "bg-ink text-canvas enabled:hover:opacity-90",
   outline:
-    "bg-white text-slate-700 border border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:hover:bg-white",
-  ghost:
-    "bg-transparent text-slate-600 border border-transparent hover:bg-slate-100 hover:text-slate-900 disabled:hover:bg-transparent",
-  danger:
-    "bg-[#DC2626] text-white border border-transparent hover:bg-red-700 shadow-xs disabled:hover:bg-[#DC2626]",
-  emerald:
-    "bg-[#059669] text-white border border-transparent hover:bg-emerald-700 shadow-xs disabled:hover:bg-[#059669]",
+    "border border-line-strong bg-surface text-ink enabled:hover:bg-sunken [a&]:hover:bg-sunken",
+  ghost: "text-muted enabled:hover:bg-sunken enabled:hover:text-ink [a&]:hover:bg-sunken",
+  danger: "bg-bad-soft text-bad enabled:hover:brightness-95",
+  emerald: "bg-[#0C7350] text-white enabled:hover:bg-[#0A6344]",
 };
 
-const BUTTON_SIZES = {
-  sm: "h-8 px-3 text-xs gap-1.5 rounded-lg",
-  md: "h-9.5 px-4 text-sm gap-2 rounded-lg",
-  lg: "h-11 px-5 text-sm gap-2 rounded-xl",
-} as const;
+const BUTTON_SIZES: Record<ButtonSize, string> = {
+  sm: "h-8 gap-1.5 rounded-lg px-3 text-[13px]",
+  md: "h-10 gap-2 rounded-[10px] px-4 text-sm",
+  lg: "h-12 gap-2 rounded-xl px-5 text-[15px]",
+};
+
+export function buttonClass(
+  variant: ButtonVariant = "primary",
+  size: ButtonSize = "md",
+  extra = ""
+): string {
+  return cx(BUTTON_BASE, BUTTON_VARIANTS[variant], BUTTON_SIZES[size], extra);
+}
 
 export function Button({
   variant = "primary",
@@ -485,17 +406,47 @@ export function Button({
     <button
       type={type}
       disabled={disabled || loading}
-      className={`inline-flex shrink-0 items-center justify-center font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 disabled:saturate-50 disabled:shadow-none ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${fullWidth ? "w-full" : ""} ${className}`}
+      aria-busy={loading || undefined}
+      className={buttonClass(variant, size, cx(fullWidth && "w-full", className))}
       {...rest}
     >
-      {loading ? <Spinner size="xs" /> : icon ? <span className="shrink-0">{icon}</span> : null}
-      <span className="truncate">{children}</span>
+      {loading ? (
+        <Spinner size="xs" />
+      ) : icon ? (
+        <span className="shrink-0">{icon}</span>
+      ) : null}
+      {children ? <span className="truncate">{children}</span> : null}
     </button>
   );
 }
 
+export interface LinkButtonProps {
+  to: string;
+  children: ReactNode;
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+  icon?: ReactNode;
+  className?: string;
+}
+
+export function LinkButton({
+  to,
+  children,
+  variant = "outline",
+  size = "md",
+  icon,
+  className = "",
+}: LinkButtonProps) {
+  return (
+    <Link to={to} className={buttonClass(variant, size, className)}>
+      {icon ? <span className="shrink-0">{icon}</span> : null}
+      <span className="truncate">{children}</span>
+    </Link>
+  );
+}
+
 // ============================================================================
-// 9. AlertBanner
+// Alerts + toasts
 // ============================================================================
 
 export type AlertTone = "info" | "success" | "warning" | "error";
@@ -510,19 +461,20 @@ export interface AlertBannerProps {
 }
 
 const ALERT_STYLES: Record<AlertTone, string> = {
-  info: "border-indigo-200 bg-indigo-50/70 text-slate-800",
-  success: "border-emerald-200 bg-emerald-50/80 text-emerald-950",
-  warning: "border-amber-200 bg-amber-50/80 text-amber-950",
-  error: "border-rose-200 bg-rose-50/80 text-rose-950",
+  info: "bg-accent-soft",
+  success: "bg-ok-soft",
+  warning: "bg-warn-soft",
+  error: "bg-bad-soft",
 };
 
-const ALERT_ICON_COLOR: Record<AlertTone, string> = {
-  info: "text-[#1E3A8A]",
-  success: "text-emerald-600",
-  warning: "text-amber-600",
-  error: "text-rose-600",
-};
+const ALERT_ICONS = {
+  info: { Icon: Info, color: "text-accent" },
+  success: { Icon: CheckCircle2, color: "text-ok" },
+  warning: { Icon: AlertTriangle, color: "text-warn" },
+  error: { Icon: AlertCircle, color: "text-bad" },
+} as const;
 
+/** Inline message for conditions that stay true until fixed. */
 export function AlertBanner({
   tone = "info",
   title,
@@ -531,34 +483,25 @@ export function AlertBanner({
   onDismiss,
   className = "",
 }: AlertBannerProps) {
-  const Icon =
-    tone === "success"
-      ? CheckCircle2
-      : tone === "warning"
-        ? AlertTriangle
-        : tone === "error"
-          ? AlertCircle
-          : Info;
+  const { Icon, color } = ALERT_ICONS[tone];
 
   return (
     <div
       role={tone === "error" ? "alert" : "status"}
-      className={`min-w-0 rounded-xl border p-4 text-sm ${ALERT_STYLES[tone]} ${className}`}
+      className={cx("min-w-0 animate-rise rounded-xl p-4 text-sm", ALERT_STYLES[tone], className)}
     >
       <div className="flex items-start gap-3">
-        <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${ALERT_ICON_COLOR[tone]}`} />
+        <Icon className={cx("mt-0.5 h-4 w-4 shrink-0", color)} />
         <div className="min-w-0 flex-1 space-y-1 break-words">
-          {title ? <p className="font-semibold leading-snug">{title}</p> : null}
-          <div className="text-xs leading-relaxed opacity-90 sm:text-sm">
-            {children}
-          </div>
-          {action ? <div className="pt-2">{action}</div> : null}
+          {title ? <p className="font-semibold leading-snug text-ink">{title}</p> : null}
+          <div className="text-[13px] leading-relaxed text-muted">{children}</div>
+          {action ? <div className="pt-1.5">{action}</div> : null}
         </div>
         {onDismiss ? (
           <button
             type="button"
             onClick={onDismiss}
-            className="shrink-0 rounded-md p-1 opacity-60 transition-opacity hover:opacity-100"
+            className={ICON_ACTION}
             aria-label="Dismiss notification"
           >
             <X className="h-4 w-4" />
@@ -569,8 +512,74 @@ export function AlertBanner({
   );
 }
 
+function toastRoot(): HTMLElement {
+  let root = document.getElementById("toast-root");
+  if (!root) {
+    root = document.createElement("div");
+    root.id = "toast-root";
+    root.className =
+      "pointer-events-none fixed inset-x-3 bottom-20 z-[60] flex flex-col items-end gap-2 lg:inset-x-auto lg:right-5 lg:bottom-5";
+    document.body.appendChild(root);
+  }
+  return root;
+}
+
+const TOAST_LIFETIME_MS = 10_000;
+
+/**
+ * Result of an action the user just took. Floats above the page so nothing shifts.
+ * Successes and notes close themselves (paused while hovered or focused);
+ * warnings and errors stay until dismissed.
+ */
+export function Toast({ tone = "info", title, children, action, onDismiss }: AlertBannerProps) {
+  const { Icon, color } = ALERT_ICONS[tone];
+  const [paused, setPaused] = useState(false);
+  const dismissRef = useRef(onDismiss);
+  dismissRef.current = onDismiss;
+  const autoCloses = tone === "success" || tone === "info";
+
+  useEffect(() => {
+    if (!autoCloses || paused) return;
+    const timer = window.setTimeout(() => dismissRef.current?.(), TOAST_LIFETIME_MS);
+    return () => window.clearTimeout(timer);
+  }, [autoCloses, paused, title]);
+
+  return createPortal(
+    <div
+      role={tone === "error" ? "alert" : "status"}
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocus={() => setPaused(true)}
+      onBlur={() => setPaused(false)}
+      className="pointer-events-auto w-full max-w-sm animate-toast rounded-2xl border border-line bg-raised p-4 shadow-pop"
+    >
+      <div className="flex items-start gap-3">
+        <Icon className={cx("mt-0.5 h-[18px] w-[18px] shrink-0", color)} />
+        <div className="min-w-0 flex-1 break-words">
+          {title ? <p className="text-sm font-semibold leading-snug text-ink">{title}</p> : null}
+          <div className="meridian-scroll mt-1 max-h-48 overflow-y-auto text-[13px] leading-relaxed text-muted">
+            {children}
+          </div>
+          {action ? <div className="pt-2">{action}</div> : null}
+        </div>
+        {onDismiss ? (
+          <button
+            type="button"
+            onClick={onDismiss}
+            className={ICON_ACTION}
+            aria-label="Dismiss notification"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        ) : null}
+      </div>
+    </div>,
+    toastRoot()
+  );
+}
+
 // ============================================================================
-// 10. EmptyState
+// Empty state + account prompt
 // ============================================================================
 
 export interface EmptyStateProps {
@@ -592,19 +601,20 @@ export function EmptyState({
 }: EmptyStateProps) {
   return (
     <div
-      className={`flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center ${className}`}
+      className={cx(
+        "flex animate-fade flex-col items-center justify-center px-6 py-10 text-center",
+        className
+      )}
     >
       {icon ? (
-        <div className="mb-3 inline-flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-600">
+        <div className="mb-3 inline-flex h-11 w-11 items-center justify-center rounded-full bg-sunken text-subtle">
           {icon}
         </div>
       ) : null}
-      <h3 className="text-base font-semibold text-slate-900">{title}</h3>
-      <p className="mt-1.5 max-w-md text-sm leading-relaxed text-slate-600">
-        {description}
-      </p>
+      <h3 className="text-sm font-semibold text-ink">{title}</h3>
+      <p className="mt-1 max-w-sm text-[13px] leading-relaxed text-subtle">{description}</p>
       {action || secondaryAction ? (
-        <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
           {action}
           {secondaryAction}
         </div>
@@ -612,34 +622,6 @@ export function EmptyState({
     </div>
   );
 }
-
-// ============================================================================
-// 11. SectionDivider
-// ============================================================================
-
-export interface SectionDividerProps {
-  label?: string;
-  className?: string;
-}
-
-export function SectionDivider({ label, className = "" }: SectionDividerProps) {
-  if (!label) {
-    return <hr className={`my-6 border-slate-200 ${className}`} />;
-  }
-  return (
-    <div className={`my-7 flex items-center gap-3 ${className}`}>
-      <span className="h-px flex-1 bg-slate-200" />
-      <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200/80 bg-indigo-50/70 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#1E3A8A]">
-        {label}
-      </span>
-      <span className="h-px flex-1 bg-slate-200" />
-    </div>
-  );
-}
-
-// ============================================================================
-// 12. Shared Account Onboarding Prompt (For Flow Pages When No Account Is Active)
-// ============================================================================
 
 export interface SmartAccountRequiredBannerProps {
   featureName: string;
@@ -655,41 +637,312 @@ export function SmartAccountRequiredBanner({
   readOnlyMode = false,
 }: SmartAccountRequiredBannerProps) {
   return (
-    <Card className="border-indigo-200 bg-indigo-50/40">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0 space-y-1">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#1E3A8A]">
-            <ShieldCheck className="h-4 w-4 shrink-0" />
-            <span>
-              {readOnlyMode
-                ? "Read-Only Inspection Mode"
-                : "Gasless Testnet Smart Account Required"}
-            </span>
+    <div className="flex flex-col gap-3 rounded-xl bg-accent-soft py-2.5 pr-2.5 pl-4 sm:flex-row sm:items-center sm:justify-between">
+      <p className="flex min-w-0 items-center gap-2.5 text-[13px] text-ink">
+        <Eye className="h-4 w-4 shrink-0 text-accent" />
+        <span>
+          {readOnlyMode
+            ? "You're viewing a demo account. Create your own to make changes."
+            : `Create a free test account to use ${featureName}.`}
+        </span>
+      </p>
+      <Button size="sm" loading={busy} onClick={onCreateAndFund}>
+        Create & Fund 15 USDC
+      </Button>
+    </div>
+  );
+}
+
+// ============================================================================
+// Loading placeholders
+// ============================================================================
+
+export function Skeleton({ className = "" }: { className?: string }) {
+  return <span aria-hidden="true" className={cx("skeleton block", className)} />;
+}
+
+/** Placeholder for a list of two-line rows with a trailing value. */
+export function SkeletonRows({
+  rows = 3,
+  label = "Loading",
+  className = "",
+}: {
+  rows?: number;
+  label?: string;
+  className?: string;
+}) {
+  return (
+    <div role="status" className={cx("divide-y divide-line", className)}>
+      <span className="sr-only">{label}</span>
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="flex items-center gap-3 py-3.5">
+          <Skeleton className="h-9 w-9 shrink-0 rounded-full" />
+          <div className="min-w-0 flex-1 space-y-2">
+            <Skeleton className={cx("h-3.5", i % 2 ? "w-2/5" : "w-3/5")} />
+            <Skeleton className="h-3 w-1/4" />
           </div>
-          <p className="text-sm font-medium text-slate-900">
-            {readOnlyMode
-              ? `Create your own fresh 0-XLM Smart Account to sign live ${featureName} transactions on Stellar Testnet.`
-              : `Deploy a real OpenZeppelin v0.8.0 Smart Account gaslessly (0 XLM) and fund it with real Circle Testnet USDC to use ${featureName}.`}
-          </p>
+          <Skeleton className="h-4 w-20" />
         </div>
-        <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
-          <Button
-            variant="primary"
-            size="sm"
-            loading={busy}
-            icon={<Sparkles className="h-3.5 w-3.5" />}
-            onClick={onCreateAndFund}
+      ))}
+    </div>
+  );
+}
+
+// ============================================================================
+// Segmented control with a sliding indicator
+// ============================================================================
+
+export interface SegmentedOption<T extends string | number> {
+  value: T;
+  label: ReactNode;
+  count?: number | null;
+}
+
+export function Segmented<T extends string | number>({
+  options,
+  value,
+  onChange,
+  ariaLabel,
+  full = false,
+  className = "",
+}: {
+  options: ReadonlyArray<SegmentedOption<T>>;
+  value: T;
+  onChange: (value: T) => void;
+  ariaLabel: string;
+  full?: boolean;
+  className?: string;
+}) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const [indicator, setIndicator] = useState<{ left: number; width: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    const measure = () => {
+      const active = track.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (!active) {
+        setIndicator(null);
+        return;
+      }
+      setIndicator((prev) =>
+        prev && prev.left === active.offsetLeft && prev.width === active.offsetWidth
+          ? prev
+          : { left: active.offsetLeft, width: active.offsetWidth }
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(track);
+    track.querySelectorAll("button").forEach((b) => observer.observe(b));
+    return () => observer.disconnect();
+  }, [value, options]);
+
+  return (
+    <div
+      ref={trackRef}
+      role="tablist"
+      aria-label={ariaLabel}
+      className={cx(
+        "meridian-scroll relative max-w-full overflow-x-auto rounded-[10px] bg-sunken p-1",
+        full ? "flex" : "inline-flex",
+        className
+      )}
+    >
+      {indicator ? (
+        <span
+          aria-hidden="true"
+          className="absolute top-1 bottom-1 rounded-[7px] bg-raised shadow-[0_1px_3px_rgba(16,18,27,0.12)] transition-[left,width] duration-300 ease-out-soft dark:bg-line-strong"
+          style={{ left: indicator.left, width: indicator.width }}
+        />
+      ) : null}
+      {options.map((opt) => {
+        const active = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => onChange(opt.value)}
+            className={cx(
+              "relative z-10 inline-flex h-8 items-center justify-center gap-1.5 rounded-[7px] px-3 text-[13px] font-medium whitespace-nowrap transition-colors",
+              full && "flex-1",
+              active ? "text-ink" : "text-subtle hover:text-ink"
+            )}
           >
-            Create & Fund 15 USDC
-          </Button>
-          <Link
-            to="/tour"
-            className="inline-flex h-8 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
-          >
-            5-Min Live Tour
-          </Link>
+            {opt.label}
+            {opt.count !== undefined && opt.count !== null ? (
+              <span className="text-xs tabular-nums text-subtle">{opt.count}</span>
+            ) : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// ============================================================================
+// Expanding sections
+// ============================================================================
+
+export function Expander({ open, children }: { open: boolean; children: ReactNode }) {
+  return (
+    <div className="expander" data-open={open}>
+      <div>{children}</div>
+    </div>
+  );
+}
+
+export function Disclosure({
+  title,
+  meta,
+  children,
+  defaultOpen = false,
+  className = "",
+}: {
+  title: ReactNode;
+  meta?: ReactNode;
+  children: ReactNode;
+  defaultOpen?: boolean;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <section
+      className={cx("min-w-0 rounded-2xl border border-line bg-surface shadow-card", className)}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center justify-between gap-3 rounded-2xl px-5 py-4 text-left"
+      >
+        <span className="min-w-0 text-[15px] font-semibold text-ink">{title}</span>
+        <span className="flex shrink-0 items-center gap-2.5 text-xs text-subtle">
+          {meta}
+          <ChevronDown
+            className={cx("h-4 w-4 transition-transform duration-300", open && "rotate-180")}
+          />
+        </span>
+      </button>
+      <Expander open={open}>
+        <div className="border-t border-line px-5 py-4">{children}</div>
+      </Expander>
+    </section>
+  );
+}
+
+/** Label / value line for technical details. */
+export function DetailRow({ label, children }: { label: ReactNode; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2.5 text-[13px]">
+      <span className="text-subtle">{label}</span>
+      <span className="min-w-0 text-right font-medium text-ink">{children}</span>
+    </div>
+  );
+}
+
+// ============================================================================
+// Numbers that move when they change
+// ============================================================================
+
+/** Tweens between the old and new value so a balance change is visible. */
+export function AnimatedNumber({ value, decimals = 2 }: { value: number; decimals?: number }) {
+  const [shown, setShown] = useState(value);
+  const shownRef = useRef(value);
+
+  useEffect(() => {
+    const from = shownRef.current;
+    if (from === value) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const duration = reduced ? 0 : 700;
+    const startedAt = performance.now();
+    let frame = 0;
+    const tick = (now: number) => {
+      const t = duration === 0 ? 1 : Math.min(1, (now - startedAt) / duration);
+      const next = t === 1 ? value : from + (value - from) * (1 - Math.pow(1 - t, 3));
+      shownRef.current = next;
+      setShown(next);
+      if (t < 1) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [value]);
+
+  return (
+    <span className="tabular-nums">
+      {shown.toLocaleString("en-US", {
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals,
+      })}
+    </span>
+  );
+}
+
+// ============================================================================
+// Activity row (transactions, receipts, proofs)
+// ============================================================================
+
+export function ActivityRow({
+  icon,
+  title,
+  meta,
+  trailing,
+}: {
+  icon: ReactNode;
+  title: ReactNode;
+  meta?: ReactNode;
+  trailing?: ReactNode;
+}) {
+  return (
+    <li className="flex items-start gap-3 px-5 py-3.5 transition-colors hover:bg-sunken/60">
+      <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-sunken text-muted">
+        {icon}
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+        <div className="min-w-0">
+          <p className="text-sm font-medium break-words text-ink">{title}</p>
+          {meta ? <p className="mt-0.5 text-xs text-subtle">{meta}</p> : null}
         </div>
+        {trailing ? <div className="min-w-0 sm:shrink-0">{trailing}</div> : null}
       </div>
-    </Card>
+    </li>
+  );
+}
+
+// ============================================================================
+// Result of a page action
+// ============================================================================
+
+export interface ActionNotice {
+  tone: AlertTone;
+  title: string;
+  message: string;
+  txHash?: string;
+  explorerUrl?: string;
+}
+
+export function ActionToast({
+  notice,
+  onDismiss,
+}: {
+  notice: ActionNotice | null;
+  onDismiss: () => void;
+}) {
+  if (!notice) return null;
+  return (
+    <Toast
+      tone={notice.tone}
+      title={notice.title}
+      onDismiss={onDismiss}
+      action={
+        notice.txHash ? (
+          <TxHashLink hash={notice.txHash} explorerUrl={notice.explorerUrl} label="Transaction" />
+        ) : undefined
+      }
+    >
+      {notice.message}
+    </Toast>
   );
 }
