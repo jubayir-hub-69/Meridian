@@ -399,6 +399,25 @@ export async function simulateRemoteClientInvoicePayment({ targetAddress, amount
  *
  * NOTE: HTTP routes MUST NOT expose `keypair` or secret seeds to clients!
  */
+async function retryHorizonOp(fn, { attempts = 3, baseDelayMs = 700, treat404AsFinal = false } = {}) {
+  let lastErr;
+  for (let i = 1; i <= attempts; i += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const status = err?.response?.status ?? err?.status;
+      if (treat404AsFinal && status === 404) {
+        throw err;
+      }
+      if (i < attempts) {
+        await new Promise((resolve) => setTimeout(resolve, baseDelayMs * i));
+      }
+    }
+  }
+  throw lastErr;
+}
+
 export async function ensureAccountWithUsdcTrustline(
   secretOrNew = null,
   { includeEurc = true, includeKeypair = false } = {}
@@ -425,7 +444,11 @@ export async function ensureAccountWithUsdcTrustline(
   let alreadyExisted = false;
 
   try {
-    account = await horizonServer.loadAccount(publicKey);
+    account = await retryHorizonOp(() => horizonServer.loadAccount(publicKey), {
+      attempts: 3,
+      baseDelayMs: 650,
+      treat404AsFinal: true,
+    });
     alreadyExisted = true;
   } catch (err) {
     const status = err?.response?.status ?? err?.status;
@@ -438,8 +461,14 @@ export async function ensureAccountWithUsdcTrustline(
   }
 
   if (!account) {
-    friendbotTx = await fundAccountViaFriendbot(publicKey);
-    account = await horizonServer.loadAccount(publicKey);
+    friendbotTx = await retryHorizonOp(() => fundAccountViaFriendbot(publicKey), {
+      attempts: 3,
+      baseDelayMs: 900,
+    });
+    account = await retryHorizonOp(() => horizonServer.loadAccount(publicKey), {
+      attempts: 4,
+      baseDelayMs: 800,
+    });
   }
 
   const hasTrustline = (code, issuer) =>

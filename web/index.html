@@ -3,6 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("color-scheme");
+          var mode = stored === "light" || stored === "dark" ? stored : "light dark";
+          var meta = document.querySelector('meta[name="color-scheme"]');
+          if (meta) meta.setAttribute("content", mode);
+          var isDark =
+            mode === "dark" ||
+            (mode === "light dark" &&
+              window.matchMedia &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.dataset.themeMode =
+            mode === "light dark" ? "system" : mode;
+          document.documentElement.dataset.resolvedTheme = isDark ? "dark" : "light";
+          document.documentElement.classList.toggle("dark", isDark);
+        } catch (e) {}
+      })();
+    </script>
     <meta
       name="description"
       content="Meridian — The Stellar Money Account. Gasless OpenZeppelin Smart Accounts, Protocol 30 CAP-84 muxed invoices, 3-oracle fail-closed DeFi, x402 agent policies, and ML-DSA-65 post-quantum recovery on Stellar Testnet."

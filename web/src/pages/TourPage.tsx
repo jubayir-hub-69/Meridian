@@ -444,7 +444,8 @@ export function TourPage() {
           ledger: reconcileRes.ledger,
           sponsorMode: reconcileRes.sponsorMode,
         });
-        void refreshSummary(smartAccountId);
+        await refreshSummary(smartAccountId);
+        window.setTimeout(() => void refreshSummary(smartAccountId), 2000);
 
         patchStep(2, {
           status: "passed",
@@ -547,7 +548,8 @@ export function TourPage() {
           ledger: wdRes.ledger,
           sponsorMode: wdRes.sponsorMode,
         });
-        void refreshSummary(smartAccountId);
+        await refreshSummary(smartAccountId);
+        window.setTimeout(() => void refreshSummary(smartAccountId), 2000);
 
         patchStep(3, {
           status: "passed",
@@ -634,7 +636,8 @@ export function TourPage() {
           ledger: swapRes.ledger,
           sponsorMode: swapRes.sponsorMode,
         });
-        void refreshSummary(smartAccountId);
+        await refreshSummary(smartAccountId);
+        window.setTimeout(() => void refreshSummary(smartAccountId), 2000);
 
         patchStep(4, {
           status: "passed",
@@ -778,7 +781,8 @@ export function TourPage() {
             `Expected #4019 PerTxCapExceeded refusal for $0.02 request, got ok=${overCapPay.ok} code=${overCapPay.errorCode}`
           );
         }
-        void refreshSummary(smartAccountId);
+        await refreshSummary(smartAccountId);
+        window.setTimeout(() => void refreshSummary(smartAccountId), 2000);
 
         patchStep(5, {
           status: "passed",
@@ -848,7 +852,8 @@ export function TourPage() {
             `Expected #4009 PolicyRevoked refusal after revoke(), got ok=${postRevoke.ok} code=${postRevoke.errorCode}`
           );
         }
-        void refreshSummary(smartAccountId);
+        await refreshSummary(smartAccountId);
+        window.setTimeout(() => void refreshSummary(smartAccountId), 2000);
 
         patchStep(6, {
           status: "passed",
@@ -955,7 +960,8 @@ export function TourPage() {
           ledger: pqTransferRes.ledger,
           sponsorMode: pqTransferRes.sponsorMode,
         });
-        void refreshSummary(smartAccountId);
+        await refreshSummary(smartAccountId);
+        window.setTimeout(() => void refreshSummary(smartAccountId), 2000);
 
         patchStep(7, {
           status: "passed",
@@ -975,13 +981,18 @@ export function TourPage() {
 
       return false;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const raw = err instanceof Error ? err.message : String(err);
+      const cleanMsg = raw.includes("#7021")
+        ? "On-chain OracleGuard refused this swap (#7021 SwapPriceGuardRefused): the AMM quoted output fell below the live 3-oracle floor. Rebalance/top-up the parity pool liquidity or retry."
+        : raw.length > 220
+          ? `${raw.slice(0, 220)}…`
+          : raw;
       patchStep(stepId, {
         status: "failed",
         substatus: "",
-        error: msg,
+        error: cleanMsg,
       });
-      setBannerError(`Step ${stepId} failed: ${msg}`);
+      setBannerError(`Step ${stepId} failed: ${cleanMsg}`);
       return false;
     } finally {
       setActiveStepId(null);

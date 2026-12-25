@@ -182,6 +182,8 @@ export interface SmartAccountInfo {
   hasPasskeySigner: boolean;
   hasPqRecoverySigner: boolean;
   hasAgentSessionRule: boolean;
+  hasActiveAgentSessionRule?: boolean;
+  agentPolicyStatus?: "none" | "active" | "revoked" | "expired";
   passkeySigners?: Array<DecodedSigner & { ruleId: number; ruleName: string }>;
   pqRecoverySigners?: Array<DecodedSigner & { ruleId: number; ruleName: string }>;
   agentSessionRules?: SmartAccountRule[];
@@ -433,8 +435,12 @@ export interface SoroswapPoolInfo {
       amountOutRaw: string;
       amountOutFormatted: string;
       amountOutEurc: number;
+      oracleFairOutFormatted?: string;
       oracleMinOut250BpsRaw: string;
+      oracleMinOut250BpsFormatted?: string;
       oracleMinOut500BpsRaw: string;
+      oracleMinOut500BpsFormatted?: string;
+      effectiveDeviationBps?: number;
       passesAt250Bps: boolean;
       passesAt500Bps: boolean;
     };

@@ -60,7 +60,13 @@ function formatAgeSeconds(ageSecs: number): string {
   if (!Number.isFinite(ageSecs) || ageSecs < 0) return "—";
   if (ageSecs < 60) return `${ageSecs}s ago`;
   if (ageSecs < 3600) return `${Math.floor(ageSecs / 60)}m ${ageSecs % 60}s ago`;
-  return `${Math.floor(ageSecs / 3600)}h ago`;
+  return `${(ageSecs / 3600).toFixed(1)}h ago`;
+}
+
+function formatMaxAgeWindow(maxAgeSecs: number): string {
+  if (!Number.isFinite(maxAgeSecs) || maxAgeSecs <= 0) return "—";
+  if (maxAgeSecs < 3600) return `${Math.round(maxAgeSecs / 60)}m max`;
+  return `${Math.round(maxAgeSecs / 3600)}h heartbeat max`;
 }
 
 function OracleAssetCard({ asset }: { asset: OracleAssetInspection }) {
@@ -73,7 +79,7 @@ function OracleAssetCard({ asset }: { asset: OracleAssetInspection }) {
               {asset.symbol} / USD
             </span>
             <StatusBadge variant={asset.healthy ? "emerald" : "rose"} dot>
-              {asset.healthy ? "Healthy" : `Fail-Closed (${asset.failureReason})`}
+              {asset.healthy ? "Guard Passed" : `Fail-Closed (${asset.failureReason})`}
             </StatusBadge>
           </div>
           <p className="mt-1 text-xs text-slate-500">
@@ -82,7 +88,7 @@ function OracleAssetCard({ asset }: { asset: OracleAssetInspection }) {
             <span className="mono-num font-medium text-slate-700">
               {asset.spreadBps} bps
             </span>{" "}
-            / {asset.maxDeviationBps} max
+            / {asset.maxDeviationBps} max · {formatMaxAgeWindow(asset.maxAgeSecs)}
           </p>
         </div>
       </div>
@@ -97,43 +103,58 @@ function OracleAssetCard({ asset }: { asset: OracleAssetInspection }) {
       </div>
 
       <div className="mt-3 space-y-2">
-        {asset.readings.map((reading) => (
-          <div
-            key={`${asset.symbol}-${reading.contract}-${reading.provider}`}
-            className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50/80 px-2.5 py-2 text-xs"
-          >
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate font-medium text-slate-800">
-                  {reading.provider}
-                </span>
-                <a
-                  href={reading.contractExplorerUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="shrink-0 text-slate-400 hover:text-[#1E3A8A]"
-                  title={`Inspect ${reading.provider} contract on Stellar Expert`}
-                >
-                  <ExternalLink className="h-3 w-3" />
-                </a>
+        {asset.readings.map((reading) => {
+          const isHeartbeatFeed = reading.passed && reading.ageSecs >= 3600;
+          const badgeLabel = !reading.passed
+            ? reading.status
+            : isHeartbeatFeed
+              ? "In Heartbeat"
+              : "Fresh";
+          return (
+            <div
+              key={`${asset.symbol}-${reading.contract}-${reading.provider}`}
+              className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50/80 px-2.5 py-2 text-xs"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate font-medium text-slate-800">
+                    {reading.provider}
+                  </span>
+                  <a
+                    href={reading.contractExplorerUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="shrink-0 text-slate-400 hover:text-[#1E3A8A]"
+                    title={`Inspect ${reading.provider} contract on Stellar Expert`}
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+                <p className="mono-num text-[11px] text-slate-500">
+                  {formatAgeSeconds(reading.ageSecs)}
+                  {isHeartbeatFeed ? " · 24h push heartbeat" : ""}
+                </p>
               </div>
-              <p className="mono-num text-[11px] text-slate-500">
-                {formatAgeSeconds(reading.ageSecs)}
-              </p>
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="mono-num font-medium text-slate-900">
+                  ${reading.normalizedPriceUsd.toFixed(6)}
+                </span>
+                <StatusBadge
+                  variant={
+                    !reading.passed
+                      ? "rose"
+                      : isHeartbeatFeed
+                        ? "indigo"
+                        : "emerald"
+                  }
+                  className="px-2 py-0 text-[11px]"
+                >
+                  {badgeLabel}
+                </StatusBadge>
+              </div>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <span className="mono-num font-medium text-slate-900">
-                ${reading.normalizedPriceUsd.toFixed(6)}
-              </span>
-              <StatusBadge
-                variant={reading.passed ? "emerald" : "rose"}
-                className="px-2 py-0 text-[11px]"
-              >
-                {reading.status}
-              </StatusBadge>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

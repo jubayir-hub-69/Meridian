@@ -89,8 +89,14 @@ function InvoiceQrCode({
   }, [uri]);
 
   return (
-    <div className="flex flex-col items-center rounded-xl border border-slate-200 bg-white p-3">
-      <div className="flex h-40 w-40 items-center justify-center rounded-lg bg-white">
+    <div
+      data-force-light="true"
+      className="flex flex-col items-center rounded-xl border border-slate-200 bg-white p-3"
+    >
+      <div
+        data-force-light="true"
+        className="flex h-40 w-40 items-center justify-center rounded-lg bg-white"
+      >
         {dataUrl ? (
           <img
             src={dataUrl}
@@ -309,7 +315,15 @@ export function InvoicesPage() {
         explorerUrl: res.explorerUrl,
       });
 
-      await loadInvoices(activeAccount.contractId);
+      const loaded = await loadInvoices(activeAccount.contractId);
+      // If RPC replica hasn't caught up with the brand-new invoice yet, poll cleanly up to 3x
+      if (createdId && !loaded?.invoices.some((i) => i.id === createdId)) {
+        for (let attempt = 1; attempt <= 3; attempt += 1) {
+          await new Promise((r) => setTimeout(r, 1500));
+          const retry = await loadInvoices(activeAccount.contractId, true);
+          if (retry?.invoices.some((i) => i.id === createdId)) break;
+        }
+      }
     } catch (err) {
       setNotice({
         tone: "error",
@@ -416,7 +430,16 @@ export function InvoicesPage() {
         explorerUrl: res.explorerUrl,
       });
 
-      await loadInvoices(activeAccount.contractId);
+      const loaded = await loadInvoices(activeAccount.contractId);
+      // If RPC replica hasn't caught up with the reconciled Paid state yet, poll cleanly up to 3x
+      const updatedInv = loaded?.invoices.find((i) => i.id === invoice.id);
+      if (!updatedInv?.reconciledOnChain) {
+        for (let attempt = 1; attempt <= 3; attempt += 1) {
+          await new Promise((r) => setTimeout(r, 1500));
+          const retry = await loadInvoices(activeAccount.contractId, true);
+          if (retry?.invoices.find((i) => i.id === invoice.id)?.reconciledOnChain) break;
+        }
+      }
     } catch (err) {
       setNotice({
         tone: "error",

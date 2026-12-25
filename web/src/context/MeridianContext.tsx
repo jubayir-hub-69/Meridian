@@ -293,23 +293,34 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const refreshHealth = useCallback(async (): Promise<HealthData | null> => {
-    setHealthLoading(true);
-    setHealthError(null);
-    try {
-      const res = await fetchHealth();
-      setHealth(res.data);
-      setHealthLedger(res.ledger ?? res.data.latestLedger ?? null);
-      setContracts((prev) => contractsFromHealth(res.data, prev));
-      return res.data;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Unable to reach Meridian backend";
-      setHealthError(msg);
-      return null;
-    } finally {
-      setHealthLoading(false);
-    }
-  }, []);
+  const refreshHealth = useCallback(
+    async (silent = false): Promise<HealthData | null> => {
+      if (!silent) {
+        setHealthLoading(true);
+        setHealthError(null);
+      }
+      try {
+        const res = await fetchHealth();
+        setHealth(res.data);
+        setHealthLedger(res.ledger ?? res.data.latestLedger ?? null);
+        setContracts((prev) => contractsFromHealth(res.data, prev));
+        setHealthError(null);
+        return res.data;
+      } catch (err) {
+        if (!silent) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : "Unable to reach Meridian backend";
+          setHealthError(msg);
+        }
+        return null;
+      } finally {
+        if (!silent) setHealthLoading(false);
+      }
+    },
+    []
+  );
 
   const refreshSummary = useCallback(
     async (contractIdOverride?: string): Promise<AccountSummaryData | null> => {
@@ -338,10 +349,10 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
     [activeAccount?.contractId]
   );
 
-  // Initial live load of /api/health, /api/proof, and non-blocking Varial detection
+  // Initial live load + 15-second live Testnet ledger polling (pauses cleanly when tab is hidden)
   useEffect(() => {
     let active = true;
-    void refreshHealth();
+    void refreshHealth(false);
     fetchProofManifest()
       .then((res) => {
         if (!active) return;
@@ -358,8 +369,24 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       .catch(() => {
         // Ignore detection errors
       });
+
+    const intervalId = window.setInterval(() => {
+      if (active && typeof document !== "undefined" && !document.hidden) {
+        void refreshHealth(true);
+      }
+    }, 15_000);
+
+    const onVisibility = () => {
+      if (active && !document.hidden) {
+        void refreshHealth(true);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
     return () => {
       active = false;
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [refreshHealth]);
 
@@ -538,12 +565,17 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
           ledger: res.ledger,
         });
         await refreshSummary(activeAccount.contractId);
+        // Follow-up silent sync to absorb 1-ledger Testnet RPC replica lag
+        window.setTimeout(() => {
+          void refreshSummary(activeAccount.contractId);
+          void refreshHealth(true);
+        }, 2200);
         return res;
       } finally {
         setAccountActionBusy(false);
       }
     },
-    [activeAccount?.contractId, recordSessionTx, refreshSummary]
+    [activeAccount?.contractId, recordSessionTx, refreshHealth, refreshSummary]
   );
 
   const executeSmartAccountCall = useCallback(
@@ -592,12 +624,16 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
         });
         if (!params.skipSummaryRefresh) {
           void refreshSummary(activeAccount.contractId);
+          window.setTimeout(() => {
+            void refreshSummary(activeAccount.contractId);
+            void refreshHealth(true);
+          }, 2200);
         }
       }
 
       return result;
     },
-    [activeAccount, contracts, recordSessionTx, refreshSummary]
+    [activeAccount, contracts, recordSessionTx, refreshHealth, refreshSummary]
   );
 
   const connectVarial = useCallback(async () => {

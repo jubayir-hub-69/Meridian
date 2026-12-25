@@ -471,6 +471,10 @@ export function AgentsPage() {
           loadAgentPolicy(activeAccount.contractId, ruleIdToUse),
           refreshSummary(activeAccount.contractId),
         ]);
+        window.setTimeout(() => {
+          void refreshSummary(activeAccount.contractId);
+          void loadAgentPolicy(activeAccount.contractId, ruleIdToUse);
+        }, 2200);
       } else {
         await loadAgentPolicy(activeAccount.contractId, ruleIdToUse);
       }

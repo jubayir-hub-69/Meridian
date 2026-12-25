@@ -179,7 +179,7 @@ Meridian follows a strict zero-overclaim policy. Every feature is explicitly cla
 | Zero-Admin XOXNO Lending Circle-USDC Yield Buffer (`MeridianDeFiRouter`) | **Working on Testnet** | Deployed `CDZUMBFK...`, live supply & full clean withdraw on XOXNO Hub 1 Core |
 | Oracle-Guarded `USDC → EURC` Swap-and-Pay (`MeridianDeFiRouter` → Soroswap v1) | **Working on Testnet** | Skewed public pool refused (`#7021`); parity-seeded canonical Soroswap v1 pool executes live EURC payout |
 | Optional Varial Wallet Browser Detection (`@stellar/varial-sdk`) | **Working on Testnet** | Graceful browser extension detection & public-key read when installed |
-| In-App Technical Docs (`/docs`), Live Proof Manifest (`/proof`), 5-Min Tour (`/tour`) | **Working on Testnet** | Responsive across Mobile (`390px`), Tablet (`768px`), Desktop (`1440px`) |
+| **Responsive Fintech UI & Theme System** | **Working on Testnet** | 9 routes (`/`, `/tour`, `/invoices`, `/grow`, `/pay`, `/agents`, `/recovery`, `/proof`, `/docs`), animated **Light / Dark / System** switcher with FOUC prevention & forced-light QR codes, 0px overflow across Mobile (`390px`), Tablet (`768px`), and Desktop (`1440px`) |
 | **Confidential Tokens / Privacy-Preserving Balances** | **Roadmap (Not Shipped)** | Explicitly excluded from Testnet MVP; planned once Protocol-level confidential token primitives stabilize on Stellar |
 | **Circle CCTP Cross-Chain USDC Bridging** | **Roadmap (Not Shipped)** | Planned for multi-chain freelancer settlement inflows; not built in MVP |
 | **SEP-24 / Fiat Anchor Off-Ramps (Bank / Mobile Money)** | **Roadmap (Not Shipped)** | Planned for local fiat cash-out; not built in MVP |
@@ -213,6 +213,7 @@ npm run web:install
 > - All 5 deployed Meridian contract IDs, Circle USDC/EURC SACs, live Testnet oracles, XOXNO, and Soroswap addresses default directly inside `server/config.mjs` (and `.env.example`), so you do **not** need to redeploy contracts.
 > - **`OZ_API_KEY` is strictly optional:** When `OZ_API_KEY` is omitted, x402 automatically uses the keyless public Testnet facilitator (`https://testnet.agentsmith.xyz/facilitator`), and the gasless relayer uses the server fee-sponsor (`TESTNET_DEPLOYER_SECRET`).
 > - To enable server-side gasless sponsorship without an OpenZeppelin Channels key, generate any fresh Testnet keypair, fund it via `https://friendbot.stellar.org?addr=<PUBLIC_KEY>`, and set `TESTNET_DEPLOYER_SECRET=S...` in your local `.env` (`.env` is gitignored).
+> - To rebalance or deepen the canonical Testnet parity `USDC/EURC` pool (`CDAVONSW...`) from any Stellar Testnet wallet holding official Circle Testnet EURC/USDC, optionally set `LIQUIDITY_PROVIDER_SECRET=S...` in `.env` and run `node scripts/topup-parity-pool.mjs`.
 
 ### 2. Verify Contracts & Launch the Full-Stack App
 

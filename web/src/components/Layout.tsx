@@ -31,6 +31,7 @@ import {
   StatusBadge,
   truncateMiddle,
 } from "./UiPrimitives";
+import { ThemeSwitcher } from "./ThemeSwitcher";
 import { accountExplorerUrl } from "../lib/stellar";
 
 interface NavItem {
@@ -79,7 +80,7 @@ const NAV_GROUPS: NavGroup[] = [
 
 function MeridianLogo({ compact = false }: { compact?: boolean }) {
   return (
-    <div className="flex min-w-0 items-center gap-2.5">
+    <div className={`flex min-w-0 items-center ${compact ? "gap-2" : "gap-2.5"}`}>
       <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1E3A8A] text-white shadow-xs">
         <svg
           viewBox="0 0 24 24"
@@ -253,7 +254,7 @@ export function Layout() {
       </nav>
 
       {/* Sidebar Network Footer */}
-      <div className="shrink-0 border-t border-slate-200 p-4">
+      <div className="shrink-0 border-t border-slate-200 p-3">
         <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 font-medium text-slate-700">
@@ -278,6 +279,9 @@ export function Layout() {
               {healthLedger ? `#${healthLedger.toLocaleString()}` : "Syncing..."}
             </span>
           </div>
+        </div>
+        <div className="mt-2.5">
+          <ThemeSwitcher />
         </div>
         <div className="mt-2.5 flex items-center justify-between px-1 text-[11px] text-slate-500">
           <a
@@ -305,7 +309,7 @@ export function Layout() {
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
       {/* Desktop Fixed Sidebar (244px) */}
-      <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:flex lg:w-[244px] lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white">
+      <aside className="hidden border-slate-200 bg-white dark:border-slate-800 dark:bg-[#0F172A] lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:flex lg:w-[244px] lg:flex-col lg:border-r">
         {renderSidebarNav()}
       </aside>
 
@@ -325,9 +329,9 @@ export function Layout() {
       {/* Main Column */}
       <div className="flex min-h-screen flex-col lg:pl-[244px]">
         {/* Top Bar */}
-        <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 backdrop-blur sm:px-6 lg:px-8">
+        <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3.5 backdrop-blur sm:gap-3 sm:px-6 lg:px-8">
           {/* Left: Hamburger (mobile/tablet) or Live Ledger Pill (desktop) */}
-          <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
@@ -363,8 +367,9 @@ export function Layout() {
             </div>
           </div>
 
-          {/* Right: Active Account Status & Switcher */}
+          {/* Right: Theme Switcher + Active Account Status & Switcher */}
           <div className="relative flex shrink-0 items-center gap-2" ref={menuRef}>
+            <ThemeSwitcher compact className="hidden sm:inline-grid" />
             {activeAccount ? (
               <button
                 type="button"

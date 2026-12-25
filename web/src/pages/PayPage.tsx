@@ -42,8 +42,37 @@ interface ActionNotice {
   tone: "info" | "success" | "warning" | "error";
   title: string;
   message: string;
+  rawDetails?: string;
   txHash?: string;
   explorerUrl?: string;
+}
+
+function formatSwapErrorForUser(err: unknown, slippageBps: number): {
+  title: string;
+  message: string;
+  rawDetails?: string;
+} {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes("#7021")) {
+    return {
+      title: "Refused On-Chain: #7021 SwapPriceGuardRefused",
+      message: `MeridianDeFiRouter refused this swap fail-closed because the AMM's actual quoted EURC output (after 0.3% fee & pool impact) fell below the live 3-oracle ${slippageBps} bps protection floor. Zero USDC left your Smart Account.`,
+      rawDetails: raw,
+    };
+  }
+  const codeMatch = raw.match(/#(\d+)/);
+  if (codeMatch) {
+    return {
+      title: `On-Chain Contract Refusal (#${codeMatch[1]})`,
+      message: `The Stellar Testnet contract rejected this swap fail-closed (Error #${codeMatch[1]}). Expand technical diagnostics below for the raw Soroban trace.`,
+      rawDetails: raw,
+    };
+  }
+  return {
+    title: "Guarded Swap-and-Pay rejected",
+    message: raw.length > 220 ? `${raw.slice(0, 220)}…` : raw,
+    rawDetails: raw.length > 220 ? raw : undefined,
+  };
 }
 
 interface RefusalProof {
@@ -366,13 +395,12 @@ export function PayPage() {
 
       void loadOracles();
     } catch (err) {
+      const formatted = formatSwapErrorForUser(err, slippageBps);
       setNotice({
         tone: "error",
-        title: "Guarded Swap-and-Pay rejected",
-        message:
-          err instanceof Error
-            ? err.message
-            : "MeridianDeFiRouter.swap_and_pay failed.",
+        title: formatted.title,
+        message: formatted.message,
+        rawDetails: formatted.rawDetails,
       });
     } finally {
       setExecutingSwap(false);
@@ -433,7 +461,17 @@ export function PayPage() {
             ) : undefined
           }
         >
-          {notice.message}
+          <p>{notice.message}</p>
+          {notice.rawDetails ? (
+            <details className="mt-2">
+              <summary className="cursor-pointer text-xs font-medium underline-offset-2 hover:underline">
+                Inspect raw Soroban diagnostic
+              </summary>
+              <pre className="meridian-scroll mt-1.5 overflow-x-auto rounded-lg bg-slate-900 p-2.5 text-[11px] text-slate-100">
+                {notice.rawDetails}
+              </pre>
+            </details>
+          ) : null}
         </AlertBanner>
       ) : null}
 
@@ -692,19 +730,25 @@ export function PayPage() {
               </div>
             </Card>
 
-            {/* Card B: Oracle-Parity Pool -> Oracle Guard Approved */}
+            {/* Card B: Oracle-Parity Pool -> Verdict Strictly Derived From Quoted Output */}
             <Card
-              className="border-emerald-200/90"
+              className={
+                parityPool.oracleGuardWillApprove
+                  ? "border-emerald-200/90"
+                  : "border-amber-200/90"
+              }
               title="Oracle-Parity Soroswap Pool"
-              subtitle="Canonical Soroswap pool aligned to live USDC/EURC oracle parity — delivers real Circle EURC."
+              subtitle="Canonical Soroswap pool compared by actual quoted output against the on-chain 3-oracle floor."
               headerAction={
                 <StatusBadge
                   variant={parityPool.oracleGuardWillApprove ? "emerald" : "amber"}
                   dot
                 >
-                  {parityPool.oracleGuardWillApprove
-                    ? "Oracle Guard Approved"
-                    : "Check Slippage"}
+                  {parityPool.quotes.for001Usdc.passesAt250Bps
+                    ? "Guard Approved (≤250 bps)"
+                    : parityPool.quotes.for001Usdc.passesAt500Bps
+                      ? "Guard Approved (≤500 bps)"
+                      : "Out of Guard Band (#7021)"}
                 </StatusBadge>
               }
             >
@@ -736,10 +780,29 @@ export function PayPage() {
                     </dd>
                   </div>
                   <div className="flex items-center justify-between gap-2 py-2.5">
-                    <dt className="text-slate-500">Oracle Deviation</dt>
-                    <dd className="mono-num font-semibold text-emerald-700">
-                      {parityPool.spotDeviationBps > 0 ? "+" : ""}
-                      {parityPool.spotDeviationBps.toLocaleString()} bps
+                    <dt className="text-slate-500">Quoted Output (0.01 USDC)</dt>
+                    <dd
+                      className={`mono-num font-semibold ${
+                        parityPool.oracleGuardWillApprove
+                          ? "text-emerald-700"
+                          : "text-amber-700"
+                      }`}
+                    >
+                      {parityPool.quotes.for001Usdc.amountOutFormatted} EURC
+                      {parityPool.quotes.for001Usdc.effectiveDeviationBps !== undefined
+                        ? ` (${parityPool.quotes.for001Usdc.effectiveDeviationBps > 0 ? "+" : ""}${parityPool.quotes.for001Usdc.effectiveDeviationBps} bps)`
+                        : ""}
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 py-2.5">
+                    <dt className="text-slate-500">On-Chain Guard Floor ({slippageBps} bps)</dt>
+                    <dd className="mono-num text-right text-slate-700">
+                      {slippageBps <= 250
+                        ? parityPool.quotes.for001Usdc.oracleMinOut250BpsFormatted ||
+                          fromStroops(parityPool.quotes.for001Usdc.oracleMinOut250BpsRaw, 7)
+                        : parityPool.quotes.for001Usdc.oracleMinOut500BpsFormatted ||
+                          fromStroops(parityPool.quotes.for001Usdc.oracleMinOut500BpsRaw, 7)}{" "}
+                      EURC min
                     </dd>
                   </div>
                   <div className="flex items-center justify-between gap-2 py-2.5">
@@ -749,15 +812,15 @@ export function PayPage() {
                       {Number(parityPool.reserves.eurcFormatted).toFixed(4)} EURC
                     </dd>
                   </div>
-                  <div className="flex items-center justify-between gap-2 py-2.5">
-                    <dt className="text-slate-500">Quoted Output (0.01 USDC)</dt>
-                    <dd className="mono-num font-semibold text-slate-900">
-                      {parityPool.quotes.for001Usdc.amountOutFormatted} EURC
-                    </dd>
-                  </div>
                 </dl>
 
-                <p className="rounded-lg border border-emerald-200/80 bg-emerald-50/70 p-3 text-xs leading-relaxed text-emerald-950">
+                <p
+                  className={`rounded-lg border p-3 text-xs leading-relaxed ${
+                    parityPool.oracleGuardWillApprove
+                      ? "border-emerald-200/80 bg-emerald-50/70 text-emerald-950"
+                      : "border-amber-200/80 bg-amber-50/70 text-amber-950"
+                  }`}
+                >
                   {parityPool.oracleGuardReason}
                 </p>
 

@@ -813,6 +813,20 @@ async function introspectSmartAccountRules(contractId, latestLedger) {
   const agentSessionRules = decodedRules.filter(
     (r) => r.category === "agent_session"
   );
+  const activeAgentSessionRules = agentSessionRules.filter(
+    (r) => r.active && !(r.agentPolicy?.revoked ?? false)
+  );
+  const revokedAgentSessionRules = agentSessionRules.filter(
+    (r) => Boolean(r.agentPolicy?.revoked)
+  );
+  const agentPolicyStatus =
+    agentSessionRules.length === 0
+      ? "none"
+      : activeAgentSessionRules.length > 0
+        ? "active"
+        : revokedAgentSessionRules.length > 0
+          ? "revoked"
+          : "expired";
 
   return {
     isSmartAccount: true,
@@ -821,6 +835,8 @@ async function introspectSmartAccountRules(contractId, latestLedger) {
     hasPasskeySigner: passkeySigners.length > 0,
     hasPqRecoverySigner: pqRecoverySigners.length > 0,
     hasAgentSessionRule: agentSessionRules.length > 0,
+    hasActiveAgentSessionRule: activeAgentSessionRules.length > 0,
+    agentPolicyStatus,
     passkeySigners,
     pqRecoverySigners,
     agentSessionRules,
@@ -1439,20 +1455,25 @@ async function inspectSoroswapPool({
   const quote1Out = q1Res ? BigInt(q1Res[q1Res.length - 1]) : 0n;
   const quote001Out = q001Res ? BigInt(q001Res[q001Res.length - 1]) : 0n;
 
+  const fairOut001 = BigInt(oracleQuote001Usdc250.fair_out);
+  const minOut001At250 = BigInt(oracleQuote001Usdc250.min_acceptable_out);
+  const minOut001At500 = BigInt(oracleQuote001Usdc500.min_acceptable_out);
+
   const quote1Passes250Bps =
     quote1Out >= BigInt(oracleQuote1Usdc.min_acceptable_out);
-  const quote001Passes250Bps =
-    quote001Out >= BigInt(oracleQuote001Usdc250.min_acceptable_out);
-  const quote001Passes500Bps =
-    quote001Out >= BigInt(oracleQuote001Usdc500.min_acceptable_out);
+  const quote001Passes250Bps = quote001Out >= minOut001At250;
+  const quote001Passes500Bps = quote001Out >= minOut001At500;
   const spotAlignedAt250Bps = spotEurcPerUsdc >= oracleMin250Rate;
+  const effectiveDeviation001Bps =
+    fairOut001 > 0n
+      ? Number(((quote001Out - fairOut001) * 10_000n) / fairOut001)
+      : -10_000;
 
-  // OracleGuard approves when live AMM output meets or exceeds min_acceptable_out;
-  // skewed pool (>50% off oracle) is ALWAYS refused fail-closed (#7021).
+  // Authoritative contract verdict: strictly based on QUOTED OUTPUT (not spot alone!)
+  // so UI status and on-chain MeridianDeFiRouter (#7021) NEVER disagree.
   const isSeverelySkewed = absSpotDeviationBps > 5_000;
-  const oracleGuardWillApprove = !isSeverelySkewed && (
-    spotAlignedAt250Bps || quote001Passes250Bps || quote001Passes500Bps
-  );
+  const oracleGuardWillApprove =
+    !isSeverelySkewed && (quote001Passes250Bps || quote001Passes500Bps);
 
   return {
     label,
@@ -1492,27 +1513,25 @@ async function inspectSoroswapPool({
         amountOutRaw: quote001Out.toString(),
         amountOutFormatted: formatUnits(quote001Out, 7),
         amountOutEurc: Number(quote001Out) / 1e7,
-        oracleMinOut250BpsRaw: BigInt(
-          oracleQuote001Usdc250.min_acceptable_out
-        ).toString(),
-        oracleMinOut500BpsRaw: BigInt(
-          oracleQuote001Usdc500.min_acceptable_out
-        ).toString(),
+        oracleFairOutFormatted: formatUnits(fairOut001, 7),
+        oracleMinOut250BpsRaw: minOut001At250.toString(),
+        oracleMinOut250BpsFormatted: formatUnits(minOut001At250, 7),
+        oracleMinOut500BpsRaw: minOut001At500.toString(),
+        oracleMinOut500BpsFormatted: formatUnits(minOut001At500, 7),
+        effectiveDeviationBps: effectiveDeviation001Bps,
         passesAt250Bps: quote001Passes250Bps,
         passesAt500Bps: quote001Passes500Bps,
       },
     },
     oracleGuardWillApprove,
-    oracleGuardVerdict: isSeverelySkewed
-      ? "REFUSED"
-      : oracleGuardWillApprove
-        ? "APPROVED"
-        : "REFUSED",
+    oracleGuardVerdict: oracleGuardWillApprove ? "APPROVED" : "REFUSED",
     oracleGuardReason: isSeverelySkewed
       ? `Pool spot rate (${spotEurcPerUsdc.toFixed(6)} EURC/USDC) deviates ${absSpotDeviationBps} bps from live 3-oracle median (${oracleFairRate.toFixed(6)}) — MeridianDeFiRouter refuses fail-closed (#7021 SwapPriceGuardRefused).`
       : quote001Passes250Bps
-        ? `Oracle-aligned pool (${spotEurcPerUsdc.toFixed(6)} EURC/USDC, ${absSpotDeviationBps} bps vs oracle median) — passes OracleGuard <=250 bps slippage floor.`
-        : `Oracle-aligned parity pool (spot ${spotEurcPerUsdc.toFixed(6)} EURC/USDC, ${absSpotDeviationBps} bps vs oracle median) — passes OracleGuard at 500 bps slippage for 0.01 USDC swaps (small-pool constant-product impact).`,
+        ? `Quoted 0.01 USDC output (${formatUnits(quote001Out, 7)} EURC, ${effectiveDeviation001Bps} bps vs oracle fair ${formatUnits(fairOut001, 7)}) meets the 250 bps OracleGuard floor (${formatUnits(minOut001At250, 7)} EURC).`
+        : quote001Passes500Bps
+          ? `Quoted 0.01 USDC output (${formatUnits(quote001Out, 7)} EURC, ${effectiveDeviation001Bps} bps vs oracle fair ${formatUnits(fairOut001, 7)}) meets the 500 bps OracleGuard floor (${formatUnits(minOut001At500, 7)} EURC).`
+          : `Quoted 0.01 USDC output (${formatUnits(quote001Out, 7)} EURC, ${effectiveDeviation001Bps} bps including AMM fee & price impact) is below the 500 bps OracleGuard floor (${formatUnits(minOut001At500, 7)} EURC) — MeridianDeFiRouter will fail closed (#7021) until pool liquidity is rebalanced.`,
   };
 }
 

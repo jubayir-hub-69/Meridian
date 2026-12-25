@@ -477,9 +477,23 @@ export function DashboardPage() {
                 </p>
               </div>
               {smartAccount?.hasAgentSessionRule ? (
-                <StatusBadge variant="indigo" dot>
-                  Installed
-                </StatusBadge>
+                smartAccount.agentPolicyStatus === "revoked" ||
+                (smartAccount.agentSessionRules?.length &&
+                  smartAccount.agentSessionRules.every(
+                    (r) => Boolean(r.agentPolicy?.revoked)
+                  )) ? (
+                  <StatusBadge variant="amber" dot>
+                    Installed (Revoked)
+                  </StatusBadge>
+                ) : smartAccount.agentPolicyStatus === "expired" ? (
+                  <StatusBadge variant="neutral" dot>
+                    Installed (Expired)
+                  </StatusBadge>
+                ) : (
+                  <StatusBadge variant="indigo" dot>
+                    Active
+                  </StatusBadge>
+                )
               ) : (
                 <Link
                   to="/agents"

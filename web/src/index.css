@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -16,12 +18,57 @@
   --color-meridian-rose: #DC2626;
 }
 
+/* ============================================================================
+   Modern Web Guidance: color-scheme + light-dark() + <meta name="color-scheme">
+   ============================================================================ */
+
+:root {
+  color-scheme: light dark;
+  --meridian-bg: #F8FAFC;
+  --meridian-surface: #FFFFFF;
+  --meridian-surface-subtle: #F8FAFC;
+  --meridian-border: #E2E8F0;
+  --meridian-ink: #0F172A;
+  --meridian-accent: #1E3A8A;
+  --meridian-scroll-thumb: #CBD5E1;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    --meridian-bg: #0B1120;
+    --meridian-surface: #111827;
+    --meridian-surface-subtle: #162033;
+    --meridian-border: #1E293B;
+    --meridian-ink: #F1F5F9;
+    --meridian-accent: #60A5FA;
+    --meridian-scroll-thumb: #334155;
+  }
+
+  @supports (color: light-dark(white, black)) {
+    --meridian-bg: light-dark(#F8FAFC, #0B1120);
+    --meridian-surface: light-dark(#FFFFFF, #111827);
+    --meridian-surface-subtle: light-dark(#F8FAFC, #162033);
+    --meridian-border: light-dark(#E2E8F0, #1E293B);
+    --meridian-ink: light-dark(#0F172A, #F1F5F9);
+    --meridian-accent: light-dark(#1E3A8A, #60A5FA);
+    --meridian-scroll-thumb: light-dark(#CBD5E1, #334155);
+  }
+
+  accent-color: var(--meridian-accent);
+}
+
 @layer base {
   html {
     scroll-behavior: smooth;
     font-family: var(--font-sans);
-    background-color: #F8FAFC;
-    color: #0F172A;
+    background-color: var(--meridian-bg);
+    color: var(--meridian-ink);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -29,9 +76,10 @@
   body {
     margin: 0;
     min-height: 100vh;
-    background-color: #F8FAFC;
-    color: #0F172A;
+    background-color: var(--meridian-bg);
+    color: var(--meridian-ink);
     overflow-x: hidden;
+    transition: background-color 220ms ease, color 220ms ease;
   }
 
   code,
@@ -42,7 +90,7 @@
   }
 
   *:focus-visible {
-    outline: 2px solid #1E3A8A;
+    outline: 2px solid var(--meridian-accent);
     outline-offset: 2px;
   }
 }
@@ -56,22 +104,328 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle horizontal scrollbars for code blocks and responsive data tables */
+/* Scrollbar styling (never transition scrollbar-color per WebKit guidance) */
 .meridian-scroll {
   scrollbar-width: thin;
-  scrollbar-color: #CBD5E1 transparent;
+  scrollbar-color: var(--meridian-scroll-thumb) transparent;
 }
 
-.meridian-scroll::-webkit-scrollbar {
-  height: 6px;
-  width: 6px;
+@supports not (scrollbar-color: auto) {
+  .meridian-scroll {
+    scrollbar-width: auto;
+  }
+
+  .meridian-scroll::-webkit-scrollbar {
+    height: 6px;
+    width: 6px;
+  }
+
+  .meridian-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .meridian-scroll::-webkit-scrollbar-thumb {
+    background-color: var(--meridian-scroll-thumb);
+    border-radius: 9999px;
+  }
 }
 
-.meridian-scroll::-webkit-scrollbar-track {
-  background: transparent;
+/* ============================================================================
+   Theme Switcher Micro-Animations (Sun / Moon / System Monitor)
+   ============================================================================ */
+
+@keyframes meridian-sun-spin {
+  0% {
+    transform: rotate(-35deg) scale(0.82);
+    opacity: 0.65;
+  }
+  65% {
+    transform: rotate(12deg) scale(1.1);
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(0deg) scale(1);
+    opacity: 1;
+  }
 }
 
-.meridian-scroll::-webkit-scrollbar-thumb {
-  background-color: #CBD5E1;
-  border-radius: 9999px;
+@keyframes meridian-moon-tilt {
+  0% {
+    transform: rotate(28deg) scale(0.84);
+    opacity: 0.65;
+  }
+  65% {
+    transform: rotate(-10deg) scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(0deg) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes meridian-monitor-pop {
+  0% {
+    transform: translateY(2px) scale(0.86);
+    opacity: 0.65;
+  }
+  65% {
+    transform: translateY(-1px) scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+.theme-icon-sun-active {
+  animation: meridian-sun-spin 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.theme-icon-moon-active {
+  animation: meridian-moon-tilt 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.theme-icon-system-active {
+  animation: meridian-monitor-pop 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body,
+  .theme-pill-slider {
+    transition: none !important;
+  }
+  .theme-icon-sun-active,
+  .theme-icon-moon-active,
+  .theme-icon-system-active {
+    animation: none !important;
+  }
+}
+
+/* ============================================================================
+   Comprehensive Editorial Dark Theme Surface & Semantic Layer
+   Ensures all 9 pages maintain crisp WCAG contrast in Dark Mode while keeping
+   QR code containers explicitly light (`data-force-light`) for camera scanning.
+   ============================================================================ */
+
+html.dark body {
+  background-color: #0B1120 !important;
+  color: #F1F5F9 !important;
+}
+
+html.dark .bg-\[\#F8FAFC\] {
+  background-color: #0B1120 !important;
+}
+
+html.dark .bg-white:not([data-force-light="true"]) {
+  background-color: #111827 !important;
+}
+
+html.dark .lg\:bg-white {
+  background-color: #0F172A !important;
+}
+
+html.dark .lg\:border-slate-200 {
+  border-color: #1E293B !important;
+}
+
+html.dark .bg-white\/95,
+html.dark .bg-white\/90,
+html.dark .bg-white\/80 {
+  background-color: rgba(15, 23, 42, 0.92) !important;
+}
+
+html.dark .bg-white\/70,
+html.dark .bg-white\/60 {
+  background-color: rgba(15, 23, 42, 0.72) !important;
+}
+
+html.dark .bg-slate-50,
+html.dark .bg-slate-50\/80,
+html.dark .bg-slate-50\/70,
+html.dark .bg-slate-50\/60,
+html.dark .bg-slate-50\/50,
+html.dark .bg-slate-50\/40,
+html.dark .bg-slate-50\/30 {
+  background-color: rgba(30, 41, 59, 0.45) !important;
+}
+
+html.dark .bg-slate-100,
+html.dark .bg-slate-100\/80 {
+  background-color: rgba(30, 41, 59, 0.85) !important;
+}
+
+html.dark .bg-slate-200 {
+  background-color: #334155 !important;
+}
+
+html.dark .hover\:bg-slate-50:hover,
+html.dark .hover\:bg-slate-100:hover,
+html.dark .hover\:bg-slate-100\/80:hover,
+html.dark .hover\:bg-slate-200\/70:hover {
+  background-color: rgba(51, 65, 85, 0.55) !important;
+}
+
+html.dark .border-slate-100 {
+  border-color: rgba(30, 41, 59, 0.85) !important;
+}
+
+html.dark .border-slate-200,
+html.dark .border-slate-200\/80 {
+  border-color: #1E293B !important;
+}
+
+html.dark .border-slate-300 {
+  border-color: #334155 !important;
+}
+
+html.dark .divide-slate-100 > :not(:last-child),
+html.dark .divide-slate-200 > :not(:last-child) {
+  border-color: rgba(30, 41, 59, 0.9) !important;
+}
+
+html.dark .text-\[\#0F172A\],
+html.dark .text-slate-900 {
+  color: #F8FAFC !important;
+}
+
+html.dark .text-slate-800 {
+  color: #E2E8F0 !important;
+}
+
+html.dark .text-slate-700 {
+  color: #CBD5E1 !important;
+}
+
+html.dark .text-slate-600 {
+  color: #94A3B8 !important;
+}
+
+html.dark .text-slate-500 {
+  color: #94A3B8 !important;
+}
+
+html.dark .text-slate-400 {
+  color: #64748B !important;
+}
+
+html.dark .hover\:text-slate-900:hover {
+  color: #F8FAFC !important;
+}
+
+/* Indigo brand tokens adapted for Dark Mode legibility */
+html.dark .text-\[\#1E3A8A\] {
+  color: #93C5FD !important;
+}
+
+html.dark .hover\:text-\[\#1E3A8A\]:hover {
+  color: #BFDBFE !important;
+}
+
+html.dark .bg-indigo-50,
+html.dark .bg-indigo-50\/70,
+html.dark .bg-indigo-50\/60,
+html.dark .bg-indigo-50\/40 {
+  background-color: rgba(30, 58, 138, 0.24) !important;
+}
+
+html.dark .bg-indigo-100 {
+  background-color: rgba(37, 99, 235, 0.28) !important;
+}
+
+html.dark .border-indigo-200,
+html.dark .border-indigo-200\/90,
+html.dark .border-indigo-200\/80 {
+  border-color: rgba(59, 130, 246, 0.35) !important;
+}
+
+html.dark .bg-\[\#1E3A8A\] {
+  background-color: #2563EB !important;
+}
+
+html.dark .hover\:bg-\[\#1E40AF\]:hover {
+  background-color: #1D4ED8 !important;
+}
+
+/* Semantic Emerald / Amber / Rose tinted surfaces in Dark Mode */
+html.dark .bg-emerald-50,
+html.dark .bg-emerald-50\/80,
+html.dark .bg-emerald-50\/70,
+html.dark .bg-emerald-50\/60 {
+  background-color: rgba(6, 78, 59, 0.32) !important;
+}
+
+html.dark .border-emerald-200,
+html.dark .border-emerald-200\/90,
+html.dark .border-emerald-200\/80,
+html.dark .border-emerald-300 {
+  border-color: rgba(16, 185, 129, 0.35) !important;
+}
+
+html.dark .text-emerald-700,
+html.dark .text-emerald-800,
+html.dark .text-emerald-900,
+html.dark .text-emerald-950 {
+  color: #6EE7B7 !important;
+}
+
+html.dark .bg-amber-50,
+html.dark .bg-amber-50\/80,
+html.dark .bg-amber-50\/70 {
+  background-color: rgba(120, 53, 15, 0.3) !important;
+}
+
+html.dark .border-amber-200,
+html.dark .border-amber-200\/80,
+html.dark .border-amber-300 {
+  border-color: rgba(245, 158, 11, 0.38) !important;
+}
+
+html.dark .text-amber-700,
+html.dark .text-amber-800,
+html.dark .text-amber-900,
+html.dark .text-amber-950 {
+  color: #FCD34D !important;
+}
+
+html.dark .bg-rose-50,
+html.dark .bg-rose-50\/80,
+html.dark .bg-rose-50\/70 {
+  background-color: rgba(136, 19, 55, 0.3) !important;
+}
+
+html.dark .border-rose-200,
+html.dark .border-rose-200\/90,
+html.dark .border-rose-200\/80,
+html.dark .border-rose-300 {
+  border-color: rgba(244, 63, 94, 0.38) !important;
+}
+
+html.dark .text-rose-700,
+html.dark .text-rose-800,
+html.dark .text-rose-900,
+html.dark .text-rose-950 {
+  color: #FDA4AF !important;
+}
+
+/* Form controls in Dark Mode */
+html.dark input:not([type="checkbox"]):not([type="radio"]),
+html.dark select,
+html.dark textarea {
+  background-color: #0F172A !important;
+  border-color: #334155 !important;
+  color: #F8FAFC !important;
+}
+
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #64748B !important;
+}
+
+/* Keep QR code canvases strictly high-contrast white even in Dark Mode */
+[data-force-light="true"] {
+  color-scheme: light;
+  background-color: #FFFFFF !important;
+  color: #0F172A !important;
 }
