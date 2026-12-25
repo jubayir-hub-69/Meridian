@@ -9,8 +9,8 @@ import {
 } from "../relayer.mjs";
 import {
   FaucetError,
-  ensureAccountWithUsdcTrustline,
   fundSmartAccountWithUsdc,
+  getOrProvisionEurcSupplier,
   simulateRemoteClientInvoicePayment,
 } from "../faucet.mjs";
 
@@ -135,11 +135,9 @@ async function handleCreateSupplier(req, res) {
   try {
     const body = req.body ?? {};
     const includeEurc = body.includeEurc !== false;
-    // Always generate a fresh server-side Testnet supplier keypair and NEVER expose secrets in HTTP!
-    const result = await ensureAccountWithUsdcTrustline(null, {
-      includeEurc,
-      includeKeypair: false,
-    });
+    const fresh = body.fresh === true;
+    // Never expose secrets in HTTP! Returns funded EURC Supplier/Keeper (or fresh Friendbot account if fresh=true).
+    const result = await getOrProvisionEurcSupplier({ includeEurc, fresh });
     return res.status(200).json(result);
   } catch (err) {
     return sendErrorResponse(res, err);
@@ -153,7 +151,7 @@ async function handleCreateSupplier(req, res) {
  * - POST /api/faucet/pay-invoice
  * - POST /api/faucet/create-supplier
  */
-export function createFaucetRouter({ rateLimitMax = 30, windowMs = 60_000 } = {}) {
+export function createFaucetRouter({ rateLimitMax = 60, windowMs = 60_000 } = {}) {
   const router = Router();
   router.use(createIpRateLimiter({ windowMs, maxRequests: rateLimitMax }));
 
@@ -172,7 +170,7 @@ export function createFaucetRouter({ rateLimitMax = 30, windowMs = 60_000 } = {}
  * - GET  /api/relayer/status          (readiness, OZ Channels boolean, sponsor pubkey & XLM balance, allowlist)
  * - POST /api/relayer/faucet/*        (aliases for faucet routes so both /api/faucet/* and /api/relayer/faucet/* work)
  */
-export function createRelayerRouter({ rateLimitMax = 60, windowMs = 60_000 } = {}) {
+export function createRelayerRouter({ rateLimitMax = 120, windowMs = 60_000 } = {}) {
   const router = Router();
   const rateLimit = createIpRateLimiter({ windowMs, maxRequests: rateLimitMax });
 

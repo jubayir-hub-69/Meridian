@@ -593,6 +593,7 @@ export interface RelayerSubmitResponse {
 
 export interface FaucetFundAccountResponse {
   success: true;
+  fundingSource?: string;
   smartAccountId: string;
   usdcAmount: string;
   amountStroops: string;
@@ -600,8 +601,8 @@ export interface FaucetFundAccountResponse {
   usdcSac: string;
   fundingAccount: string;
   friendbotTx: string | null;
-  trustlineTx: string;
-  sdexSwapTx: string;
+  trustlineTx: string | null;
+  sdexSwapTx: string | null;
   transferTx: string;
   ledger: number;
   quotedSourceXlm: string;
@@ -609,14 +610,15 @@ export interface FaucetFundAccountResponse {
   balanceUsdc?: string;
   explorerUrls: {
     friendbot: string | null;
-    trustline: string;
-    sdexSwap: string;
+    trustline: string | null;
+    sdexSwap: string | null;
     transfer: string;
   };
 }
 
 export interface FaucetPayInvoiceResponse {
   success: true;
+  fundingSource?: string;
   clientPublicKey: string;
   transferTxHash: string;
   hash: string;
@@ -626,13 +628,13 @@ export interface FaucetPayInvoiceResponse {
   amountUsdc: string;
   amountStroops: string;
   friendbotTx: string | null;
-  trustlineTx: string;
-  sdexSwapTx: string;
+  trustlineTx: string | null;
+  sdexSwapTx: string | null;
   explorerUrl: string;
   explorerUrls: {
     friendbot: string | null;
-    trustline: string;
-    sdexSwap: string;
+    trustline: string | null;
+    sdexSwap: string | null;
     transfer: string;
   };
 }

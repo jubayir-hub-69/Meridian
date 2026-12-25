@@ -314,11 +314,15 @@ export function TourPage() {
               hash: deployed.txHash,
               explorerUrl: deployed.explorerUrl,
             },
-            {
-              label: "Horizon SDEX Swap",
-              hash: funded.sdexSwapTx,
-              explorerUrl: funded.explorerUrls.sdexSwap,
-            },
+            ...(funded.sdexSwapTx
+              ? [
+                  {
+                    label: "Horizon SDEX Swap",
+                    hash: funded.sdexSwapTx,
+                    explorerUrl: funded.explorerUrls.sdexSwap ?? undefined,
+                  },
+                ]
+              : []),
             {
               label: "15 USDC SAC Transfer",
               hash: funded.transferTx,

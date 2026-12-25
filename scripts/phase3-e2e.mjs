@@ -532,11 +532,13 @@ async function main() {
       fundRes.status === 200 && fundRes.json?.success === true,
       `POST /api/faucet/fund-account failed (${fundRes.status}): ${fundRes.text}`
     );
-    recordTx(
-      "TEST 2: Faucet SDEX Swap (XLM -> 5 REAL Circle Testnet USDC)",
-      fundRes.json.sdexSwapTx,
-      `fundingAccount=${fundRes.json.fundingAccount}`
-    );
+    if (fundRes.json.sdexSwapTx) {
+      recordTx(
+        "TEST 2: Faucet SDEX Swap (XLM -> 5 REAL Circle Testnet USDC)",
+        fundRes.json.sdexSwapTx,
+        `fundingAccount=${fundRes.json.fundingAccount}`
+      );
+    }
     recordTx(
       "TEST 2: Faucet Transfer 5 REAL Circle USDC -> Smart Account",
       fundRes.json.transferTx,

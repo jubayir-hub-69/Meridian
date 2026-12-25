@@ -226,9 +226,9 @@ async function main() {
   rEurc = Number(mid.reserves.eurc);
   const currentRatio = rEurc / rUsdc;
 
-  // Keep small 0.25 USDC & 0.05 EURC buffer on provider, supply balanced pair (capped at 500 USDC)
-  const availUsdc = Math.max(0, Number(usdcBal) / 1e7 - 0.25);
-  const availEurc = Math.max(0, Number(eurcBal) / 1e7 - 0.05);
+  // Keep 1.00 USDC & 1.00 EURC buffer on provider for AMM rebalancing, supply balanced pair (capped at 500 USDC)
+  const availUsdc = Math.max(0, Number(usdcBal) / 1e7 - 1.0);
+  const availEurc = Math.max(0, Number(eurcBal) / 1e7 - (Number(eurcBal) / 1e7 > 3 ? 1.0 : 0.05));
   let addUsdc = Math.min(availUsdc, availEurc / currentRatio, 500);
   let addEurc = addUsdc * currentRatio;
 

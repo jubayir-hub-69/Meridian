@@ -18,7 +18,9 @@
     "e2e:phase1": "node scripts/phase1-e2e.mjs",
     "deploy:phase2": "node scripts/deploy-phase2.mjs",
     "e2e:phase2": "node scripts/phase2-e2e.mjs",
-    "e2e:phase3": "node scripts/phase3-e2e.mjs"
+    "e2e:phase3": "node scripts/phase3-e2e.mjs",
+    "reserves:fund": "node scripts/fund-reserves.mjs",
+    "pool:topup": "node scripts/topup-parity-pool.mjs"
   },
   "dependencies": {
     "@noble/post-quantum": "^0.8.1",

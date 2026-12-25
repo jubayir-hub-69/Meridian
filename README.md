@@ -213,7 +213,7 @@ npm run web:install
 > - All 5 deployed Meridian contract IDs, Circle USDC/EURC SACs, live Testnet oracles, XOXNO, and Soroswap addresses default directly inside `server/config.mjs` (and `.env.example`), so you do **not** need to redeploy contracts.
 > - **`OZ_API_KEY` is strictly optional:** When `OZ_API_KEY` is omitted, x402 automatically uses the keyless public Testnet facilitator (`https://testnet.agentsmith.xyz/facilitator`), and the gasless relayer uses the server fee-sponsor (`TESTNET_DEPLOYER_SECRET`).
 > - To enable server-side gasless sponsorship without an OpenZeppelin Channels key, generate any fresh Testnet keypair, fund it via `https://friendbot.stellar.org?addr=<PUBLIC_KEY>`, and set `TESTNET_DEPLOYER_SECRET=S...` in your local `.env` (`.env` is gitignored).
-> - To rebalance or deepen the canonical Testnet parity `USDC/EURC` pool (`CDAVONSW...`) from any Stellar Testnet wallet holding official Circle Testnet EURC/USDC, optionally set `LIQUIDITY_PROVIDER_SECRET=S...` in `.env` and run `node scripts/topup-parity-pool.mjs`.
+> - To pre-stock deep Testnet reserves across the relayer/faucet treasury, remote invoice payer, EURC supplier/AMM keeper, and x402 merchant (`1,500–2,500+` real Circle Testnet USDC & `18,000–28,000+` XLM each), run `npm run reserves:fund`. To rebalance or deepen the canonical parity `USDC/EURC` pool (`CDAVONSW...`) from any Stellar Testnet wallet holding Circle EURC/USDC, optionally set `LIQUIDITY_PROVIDER_SECRET=S...` in `.env` and run `npm run pool:topup`.
 
 ### 2. Verify Contracts & Launch the Full-Stack App
 

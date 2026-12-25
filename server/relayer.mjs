@@ -65,7 +65,7 @@ const verifiedSmartAccounts = new Set();
 
 // Serialize server-sponsor submissions to avoid sequence-number collisions on the sponsor G-account
 let sponsorMutex = Promise.resolve();
-function withSponsorLock(fn) {
+export function withSponsorLock(fn) {
   const next = sponsorMutex.then(fn, fn);
   sponsorMutex = next.catch(() => {});
   return next;
