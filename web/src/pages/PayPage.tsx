@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
   ArrowRightLeft,
   CheckCircle2,
   RefreshCw,
   ShieldAlert,
-  ShieldCheck,
   UserPlus,
   XCircle,
 } from "lucide-react";
@@ -29,7 +29,6 @@ import {
   Button,
   Card,
   PageHeader,
-  SectionDivider,
   SmartAccountRequiredBanner,
   Spinner,
   StatusBadge,
@@ -613,11 +612,8 @@ export function PayPage() {
               2. Live Soroswap Pools vs 3-Oracle Guard
             </h2>
             <p className="text-xs text-slate-500">
-              Live reserves and spot quotes compared in real time against{" "}
-              <code className="rounded bg-slate-100 px-1 py-0.5 text-[11px]">
-                OracleGuard.quote_min_out
-              </code>
-              .
+              Live Soroswap reserves compared against on-chain 3-oracle floors (USDC: Reflector CEX
+              + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy).
             </p>
           </div>
           {oraclesLedger ? (
@@ -640,7 +636,7 @@ export function PayPage() {
             <Card
               className="border-rose-200/90"
               title="Public Skewed Soroswap Pool"
-              subtitle="Distorted public Testnet AMM pool — Meridian fails closed before moving user funds."
+              subtitle={`Distorted public Testnet AMM pool via Public Skewed Router (${skewedPool.defiRouterId.slice(0, 6)}...) — Meridian fails closed before moving user funds.`}
               headerAction={
                 <StatusBadge variant="rose" dot>
                   Will Fail Closed (#7021)
@@ -655,7 +651,7 @@ export function PayPage() {
                     explorerUrl={skewedPool.pairExplorerUrl}
                   />
                   <AddressPill
-                    label="Router"
+                    label={`Public Skewed Router (${skewedPool.defiRouterId.slice(0, 6)}...)`}
                     address={skewedPool.defiRouterId}
                     explorerUrl={contractExplorerUrl(skewedPool.defiRouterId)}
                   />
@@ -738,7 +734,7 @@ export function PayPage() {
                   : "border-amber-200/90"
               }
               title="Oracle-Parity Soroswap Pool"
-              subtitle="Canonical Soroswap pool compared by actual quoted output against the on-chain 3-oracle floor."
+              subtitle={`Seeded canonical Soroswap pool via Parity Swap Router (${contracts.defiRouterParityId.slice(0, 6)}...), maintained within OracleGuard bounds by on-chain AMM rebalance keeper.`}
               headerAction={
                 <StatusBadge
                   variant={parityPool.oracleGuardWillApprove ? "emerald" : "amber"}
@@ -760,7 +756,7 @@ export function PayPage() {
                     explorerUrl={parityPool.pairExplorerUrl}
                   />
                   <AddressPill
-                    label="Parity Router"
+                    label={`Parity Swap Router (${contracts.defiRouterParityId.slice(0, 6)}...)`}
                     address={contracts.defiRouterParityId}
                     explorerUrl={contractExplorerUrl(contracts.defiRouterParityId)}
                   />
@@ -869,47 +865,18 @@ export function PayPage() {
         ) : null}
       </div>
 
-      <SectionDivider label="3-Layer Fail-Closed Swap Protection" />
-
-      <Card
-        title="How MeridianDeFiRouter Protects Every FX Payment"
-        subtitle="Non-custodial Soroswap routing guarded atomically by OracleGuard."
-      >
-        <div className="grid grid-cols-1 gap-4 text-xs text-slate-600 md:grid-cols-3">
-          <div className="min-w-0 space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/60 p-3.5">
-            <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-              <ShieldCheck className="h-4 w-4 text-[#1E3A8A]" />
-              <span>1. Live Multi-Oracle Quote</span>
-            </div>
-            <p className="leading-relaxed">
-              Calls <code className="text-slate-800">OracleGuard.quote_min_out</code>{" "}
-              across Reflector CEX/FX, RedStone, and Chainlink to compute the
-              fair-value EURC floor.
-            </p>
-          </div>
-          <div className="min-w-0 space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/60 p-3.5">
-            <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-              <ShieldAlert className="h-4 w-4 text-rose-600" />
-              <span>2. Pre-Swap Skew Refusal (#7021)</span>
-            </div>
-            <p className="leading-relaxed">
-              Pre-checks live Soroswap output against{" "}
-              <code className="text-slate-800">min_acceptable_out</code> before
-              pulling a single stroop from your Smart Account.
-            </p>
-          </div>
-          <div className="min-w-0 space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/60 p-3.5">
-            <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-              <span>3. Atomic Supplier Delivery</span>
-            </div>
-            <p className="leading-relaxed">
-              Verifies measured Circle EURC output delta on-chain and transfers
-              exact settled EURC straight to the supplier address in one transaction.
-            </p>
-          </div>
-        </div>
-      </Card>
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600">
+        <span>
+          EURC oracle floor uses Reflector CEX + Reflector FX + Chainlink Proxy (USDC uses Reflector
+          CEX + RedStone + Chainlink Proxy).
+        </span>
+        <Link
+          to="/docs"
+          className="inline-flex shrink-0 items-center font-semibold text-[#1E3A8A] hover:underline"
+        >
+          How OracleGuard swap protection works in Docs →
+        </Link>
+      </div>
     </div>
   );
 }

@@ -14,6 +14,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -45,8 +46,22 @@ import {
   type VarialWalletStatus,
 } from "../lib/stellar";
 
-const ACCOUNT_STORAGE_KEY = "meridian_testnet_account_v1";
+const LEGACY_ACCOUNT_STORAGE_KEY = "meridian_testnet_account_v1";
+const ACCOUNTS_STORAGE_KEY = "meridian_testnet_accounts_v2";
 const SESSION_TXS_STORAGE_KEY = "meridian_testnet_session_txs_v1";
+
+/**
+ * Unique per-tab-load session ID kept strictly in memory (NEVER persisted across reloads)
+ * so ProofPage's "Current Session Transactions" never leaks prior browser sessions.
+ */
+const CURRENT_SESSION_ID = `sess_${Date.now().toString(36)}_${Math.random()
+  .toString(36)
+  .slice(2, 10)}`;
+
+interface StoredAccountsState {
+  activeAccountId: string | null;
+  accounts: ActiveSmartAccount[];
+}
 
 /** Verified Phase 1 & Phase 2 live Stellar Testnet baseline Smart Accounts for read-only inspection */
 export const VERIFIED_BASELINE_ACCOUNTS = [
@@ -102,6 +117,8 @@ export interface SessionTxRecord {
   explorerUrl: string;
   label: string;
   category: SessionTxCategory;
+  accountId?: string;
+  sessionId: string;
   step?: string;
   ledger?: number;
   sponsorMode?: string;
@@ -130,6 +147,9 @@ export interface MeridianContextValue {
   healthLoading: boolean;
   healthError: string | null;
   proof: ProofManifestData | null;
+  currentSessionId: string;
+  savedAccounts: ActiveSmartAccount[];
+  activeAccountId: string | null;
   activeAccount: ActiveSmartAccount | null;
   canSign: boolean;
   summary: AccountSummaryData | null;
@@ -137,6 +157,8 @@ export interface MeridianContextValue {
   summaryLoading: boolean;
   summaryError: string | null;
   sessionTxs: SessionTxRecord[];
+  accountTxs: SessionTxRecord[];
+  currentSessionTxs: SessionTxRecord[];
   varialWallet: VarialWalletStatus;
   accountActionBusy: boolean;
   refreshHealth: () => Promise<HealthData | null>;
@@ -149,12 +171,19 @@ export interface MeridianContextValue {
     deployTxHash: string;
     fundResult?: FaucetFundAccountResponse;
   }>;
-  createPasskeyAccount: (userName?: string) => Promise<{
+  createPasskeyAccount: (
+    userName?: string,
+    options?: { fundUsdc?: string }
+  ) => Promise<{
     account: ActiveSmartAccount;
     deployTxHash: string;
+    fundResult?: FaucetFundAccountResponse;
+    fundWarning?: string;
   }>;
   connectPasskeyAccount: () => Promise<ActiveSmartAccount | null>;
   inspectAccount: (contractId: string, label?: string) => void;
+  switchAccount: (contractId: string) => void;
+  removeAccount: (contractId: string) => void;
   setActiveAccount: (account: ActiveSmartAccount | null) => void;
   resetAccount: (clearTxs?: boolean) => void;
   updateActiveAccount: (
@@ -163,8 +192,9 @@ export interface MeridianContextValue {
       | ((prev: ActiveSmartAccount) => ActiveSmartAccount)
   ) => void;
   recordSessionTx: (
-    tx: Omit<SessionTxRecord, "id" | "timestamp" | "explorerUrl"> & {
+    tx: Omit<SessionTxRecord, "id" | "timestamp" | "explorerUrl" | "sessionId"> & {
       explorerUrl?: string;
+      accountId?: string;
     }
   ) => void;
   clearSessionTxs: () => void;
@@ -177,19 +207,74 @@ export interface MeridianContextValue {
 
 const MeridianContext = createContext<MeridianContextValue | null>(null);
 
-function readStoredAccount(): ActiveSmartAccount | null {
-  if (typeof window === "undefined") return null;
+function isValidStoredAccount(val: unknown): val is ActiveSmartAccount {
+  return Boolean(
+    val &&
+      typeof val === "object" &&
+      typeof (val as ActiveSmartAccount).contractId === "string" &&
+      (val as ActiveSmartAccount).contractId.startsWith("C")
+  );
+}
+
+function writeStoredAccountsState(state: StoredAccountsState) {
+  if (typeof window === "undefined") return;
   try {
-    const raw = window.localStorage.getItem(ACCOUNT_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as ActiveSmartAccount;
-    if (parsed && typeof parsed.contractId === "string" && parsed.contractId.startsWith("C")) {
-      return parsed;
+    window.localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Non-fatal storage quota error
+  }
+}
+
+function readStoredAccountsState(): StoredAccountsState {
+  if (typeof window === "undefined") {
+    return { activeAccountId: null, accounts: [] };
+  }
+  try {
+    const rawV2 = window.localStorage.getItem(ACCOUNTS_STORAGE_KEY);
+    if (rawV2) {
+      const parsed = JSON.parse(rawV2) as Partial<StoredAccountsState>;
+      if (parsed && Array.isArray(parsed.accounts)) {
+        const seen = new Set<string>();
+        const accounts: ActiveSmartAccount[] = [];
+        for (const item of parsed.accounts) {
+          if (isValidStoredAccount(item) && !seen.has(item.contractId)) {
+            seen.add(item.contractId);
+            accounts.push(item);
+          }
+        }
+        const activeAccountId =
+          parsed.activeAccountId === null
+            ? null
+            : typeof parsed.activeAccountId === "string" &&
+                seen.has(parsed.activeAccountId)
+              ? parsed.activeAccountId
+              : accounts[0]?.contractId ?? null;
+        return { activeAccountId, accounts };
+      }
     }
   } catch {
-    // Ignore malformed localStorage entries
+    // Fall through to legacy v1 migration
   }
-  return null;
+
+  // Seamless migration from meridian_testnet_account_v1 -> meridian_testnet_accounts_v2
+  try {
+    const rawV1 = window.localStorage.getItem(LEGACY_ACCOUNT_STORAGE_KEY);
+    if (rawV1) {
+      const legacy = JSON.parse(rawV1) as unknown;
+      if (isValidStoredAccount(legacy)) {
+        const migrated: StoredAccountsState = {
+          activeAccountId: legacy.contractId,
+          accounts: [legacy],
+        };
+        writeStoredAccountsState(migrated);
+        return migrated;
+      }
+    }
+  } catch {
+    // Ignore malformed legacy entries
+  }
+
+  return { activeAccountId: null, accounts: [] };
 }
 
 function readStoredTxs(): SessionTxRecord[] {
@@ -197,11 +282,21 @@ function readStoredTxs(): SessionTxRecord[] {
   try {
     const raw = window.localStorage.getItem(SESSION_TXS_STORAGE_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw) as SessionTxRecord[];
+    const parsed = JSON.parse(raw) as Array<Partial<SessionTxRecord>>;
     if (Array.isArray(parsed)) {
-      return parsed.filter(
-        (t) => t && typeof t.hash === "string" && /^[0-9a-f]{64}$/i.test(t.hash)
-      );
+      return parsed
+        .filter(
+          (t): t is SessionTxRecord =>
+            Boolean(t && typeof t.hash === "string" && /^[0-9a-f]{64}$/i.test(t.hash))
+        )
+        .map((t) => ({
+          ...t,
+          // Historical localStorage records never match this tab's in-memory CURRENT_SESSION_ID
+          sessionId:
+            typeof t.sessionId === "string" && t.sessionId.length > 0
+              ? t.sessionId
+              : "legacy_session",
+        }));
     }
   } catch {
     // Ignore malformed entries
@@ -217,9 +312,25 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
   const [healthError, setHealthError] = useState<string | null>(null);
   const [proof, setProof] = useState<ProofManifestData | null>(null);
 
-  const [activeAccount, setActiveAccountState] = useState<ActiveSmartAccount | null>(() =>
-    readStoredAccount()
+  const [accountsState, setAccountsState] = useState<StoredAccountsState>(() =>
+    readStoredAccountsState()
   );
+  const savedAccounts = accountsState.accounts;
+  const activeAccountId = accountsState.activeAccountId;
+  const activeAccount = useMemo(
+    () =>
+      activeAccountId
+        ? savedAccounts.find((a) => a.contractId === activeAccountId) ?? null
+        : null,
+    [savedAccounts, activeAccountId]
+  );
+
+  const activeAccountIdRef = useRef<string | null>(activeAccountId);
+  activeAccountIdRef.current = activeAccountId;
+
+  const savedAccountsRef = useRef<ActiveSmartAccount[]>(savedAccounts);
+  savedAccountsRef.current = savedAccounts;
+
   const [summary, setSummary] = useState<AccountSummaryData | null>(null);
   const [summaryLedger, setSummaryLedger] = useState<number | null>(null);
   const [summaryLoading, setSummaryLoading] = useState<boolean>(false);
@@ -233,42 +344,114 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
     message: "Checking browser extension...",
   });
 
-  // Persist active account safely to localStorage
+  // Upsert account into savedAccounts and activate it (NEVER silently loses or displaces prior accounts)
   const persistAccount = useCallback((next: ActiveSmartAccount | null) => {
-    setActiveAccountState(next);
-    if (typeof window === "undefined") return;
-    try {
-      if (next) {
-        window.localStorage.setItem(ACCOUNT_STORAGE_KEY, JSON.stringify(next));
-      } else {
-        window.localStorage.removeItem(ACCOUNT_STORAGE_KEY);
+    setAccountsState((prev) => {
+      if (!next) {
+        const updated: StoredAccountsState = {
+          activeAccountId: null,
+          accounts: prev.accounts,
+        };
+        activeAccountIdRef.current = null;
+        writeStoredAccountsState(updated);
+        return updated;
       }
-    } catch {
-      // Non-fatal storage quota error
-    }
+
+      const existingIdx = prev.accounts.findIndex(
+        (a) => a.contractId === next.contractId
+      );
+      let nextAccounts: ActiveSmartAccount[];
+      if (existingIdx >= 0) {
+        const existing = prev.accounts[existingIdx];
+        // Never downgrade a saved signing account to read-only inspect mode
+        const merged: ActiveSmartAccount =
+          next.mode === "inspect" && existing.mode !== "inspect"
+            ? existing
+            : { ...existing, ...next };
+        nextAccounts = [...prev.accounts];
+        nextAccounts[existingIdx] = merged;
+      } else {
+        nextAccounts = [...prev.accounts, next];
+      }
+
+      const updated: StoredAccountsState = {
+        activeAccountId: next.contractId,
+        accounts: nextAccounts,
+      };
+      activeAccountIdRef.current = next.contractId;
+      writeStoredAccountsState(updated);
+      return updated;
+    });
+  }, []);
+
+  const switchAccount = useCallback((contractId: string) => {
+    const cleanId = contractId.trim();
+    setAccountsState((prev) => {
+      if (!prev.accounts.some((a) => a.contractId === cleanId)) {
+        return prev;
+      }
+      const updated: StoredAccountsState = {
+        activeAccountId: cleanId,
+        accounts: prev.accounts,
+      };
+      activeAccountIdRef.current = cleanId;
+      writeStoredAccountsState(updated);
+      return updated;
+    });
+    setSummaryError(null);
+  }, []);
+
+  const removeAccount = useCallback((contractId: string) => {
+    const cleanId = contractId.trim();
+    setAccountsState((prev) => {
+      const remaining = prev.accounts.filter((a) => a.contractId !== cleanId);
+      const nextActiveId =
+        prev.activeAccountId === cleanId
+          ? remaining[0]?.contractId ?? null
+          : prev.activeAccountId;
+      const updated: StoredAccountsState = {
+        activeAccountId: nextActiveId,
+        accounts: remaining,
+      };
+      activeAccountIdRef.current = nextActiveId;
+      writeStoredAccountsState(updated);
+      return updated;
+    });
   }, []);
 
   const recordSessionTx = useCallback(
     (
-      tx: Omit<SessionTxRecord, "id" | "timestamp" | "explorerUrl"> & {
+      tx: Omit<SessionTxRecord, "id" | "timestamp" | "explorerUrl" | "sessionId"> & {
         explorerUrl?: string;
+        accountId?: string;
       }
     ) => {
       if (!tx.hash || !/^[0-9a-f]{64}$/i.test(tx.hash)) return;
+      const resolvedAccountId =
+        tx.accountId ?? activeAccountIdRef.current ?? undefined;
       const entry: SessionTxRecord = {
         id: `${tx.hash}-${Date.now()}`,
         hash: tx.hash,
         explorerUrl: tx.explorerUrl || txExplorerUrl(tx.hash),
         label: tx.label,
         category: tx.category,
+        accountId: resolvedAccountId,
+        sessionId: CURRENT_SESSION_ID,
         step: tx.step,
         ledger: tx.ledger,
         sponsorMode: tx.sponsorMode,
         timestamp: new Date().toISOString(),
       };
       setSessionTxs((prev) => {
-        const deduped = prev.filter((item) => item.hash !== entry.hash || item.label !== entry.label);
-        const next = [entry, ...deduped].slice(0, 60);
+        const deduped = prev.filter(
+          (item) =>
+            !(
+              item.hash === entry.hash &&
+              item.label === entry.label &&
+              item.accountId === entry.accountId
+            )
+        );
+        const next = [entry, ...deduped].slice(0, 100);
         if (typeof window !== "undefined") {
           try {
             window.localStorage.setItem(SESSION_TXS_STORAGE_KEY, JSON.stringify(next));
@@ -335,11 +518,22 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       setSummaryError(null);
       try {
         const res = await fetchAccountSummary(targetId);
+        // Avoid overwriting summary if user switched accounts while request was in-flight
+        if (
+          !contractIdOverride &&
+          activeAccountIdRef.current &&
+          activeAccountIdRef.current !== targetId
+        ) {
+          return res.data;
+        }
         setSummary(res.data);
         setSummaryLedger(res.ledger ?? null);
         return res.data;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Failed to load on-chain account summary";
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Failed to load on-chain account summary";
         setSummaryError(msg);
         return null;
       } finally {
@@ -393,6 +587,8 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
   // Auto-load live on-chain summary whenever activeAccount changes
   useEffect(() => {
     if (activeAccount?.contractId) {
+      setSummary(null);
+      setSummaryLedger(null);
       void refreshSummary(activeAccount.contractId);
     } else {
       setSummary(null);
@@ -407,17 +603,23 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
         | Partial<ActiveSmartAccount>
         | ((prev: ActiveSmartAccount) => ActiveSmartAccount)
     ) => {
-      setActiveAccountState((prev) => {
-        if (!prev) return prev;
-        const next = typeof patch === "function" ? patch(prev) : { ...prev, ...patch };
-        if (typeof window !== "undefined") {
-          try {
-            window.localStorage.setItem(ACCOUNT_STORAGE_KEY, JSON.stringify(next));
-          } catch {
-            // Non-fatal
-          }
-        }
-        return next;
+      setAccountsState((prev) => {
+        if (!prev.activeAccountId) return prev;
+        const idx = prev.accounts.findIndex(
+          (a) => a.contractId === prev.activeAccountId
+        );
+        if (idx < 0) return prev;
+        const current = prev.accounts[idx];
+        const next =
+          typeof patch === "function" ? patch(current) : { ...current, ...patch };
+        const nextAccounts = [...prev.accounts];
+        nextAccounts[idx] = next;
+        const updated: StoredAccountsState = {
+          activeAccountId: next.contractId,
+          accounts: nextAccounts,
+        };
+        writeStoredAccountsState(updated);
+        return updated;
       });
     },
     []
@@ -431,16 +633,25 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
         recordSessionTx({
           hash: deployed.txHash,
           explorerUrl: deployed.explorerUrl,
-          label: "Deploy Gasless OpenZeppelin v0.8.0 Smart Account",
+          label: "Deploy Gasless Testnet Smart Account",
           category: "account",
+          accountId: deployed.contractId,
           ledger: deployed.ledger,
           sponsorMode: deployed.sponsorMode,
         });
 
+        const existingSessionCount = savedAccountsRef.current.filter(
+          (a) => a.mode === "ed25519"
+        ).length;
+        const defaultLabel =
+          existingSessionCount === 0
+            ? "Testnet Session Account"
+            : `Testnet Session Account #${existingSessionCount + 1}`;
+
         const nextAccount: ActiveSmartAccount = {
           contractId: deployed.contractId,
           mode: "ed25519",
-          label: options?.label ?? "Testnet Smart Account",
+          label: options?.label ?? defaultLabel,
           ownerSecret: deployed.ownerSecret,
           ownerPublicKey: deployed.ownerPublicKey,
           createdAt: new Date().toISOString(),
@@ -454,8 +665,9 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
           recordSessionTx({
             hash: fundResult.transferTx,
             explorerUrl: fundResult.explorerUrls.transfer,
-            label: `Fund ${fundResult.usdcAmount} REAL Circle USDC (Friendbot -> SDEX -> SAC)`,
+            label: `Fund ${fundResult.usdcAmount} Circle Testnet USDC`,
             category: "faucet",
+            accountId: deployed.contractId,
             ledger: fundResult.ledger,
           });
         }
@@ -474,7 +686,7 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
   );
 
   const createPasskeyAccount = useCallback(
-    async (userName = "meridian-passkey") => {
+    async (userName = "meridian-passkey", options?: { fundUsdc?: string }) => {
       setAccountActionBusy(true);
       try {
         const deployed = await deployPasskeySmartAccount(userName, contracts);
@@ -483,6 +695,7 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
           explorerUrl: deployed.explorerUrl,
           label: "Deploy WebAuthn Passkey Smart Account",
           category: "account",
+          accountId: deployed.contractId,
           ledger: deployed.ledger,
           sponsorMode: "relayer",
         });
@@ -495,14 +708,51 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
           createdAt: new Date().toISOString(),
           deployTxHash: deployed.txHash,
         };
+        // Appends into savedAccounts so any previously funded accounts remain 1-click restorable
         persistAccount(nextAccount);
+
+        const fundUsdc =
+          options?.fundUsdc !== undefined ? options.fundUsdc : "15";
+        let fundResult: FaucetFundAccountResponse | undefined;
+        let fundWarning: string | undefined;
+
+        if (fundUsdc) {
+          try {
+            fundResult = await fundAccountFaucet(deployed.contractId, fundUsdc);
+            recordSessionTx({
+              hash: fundResult.transferTx,
+              explorerUrl: fundResult.explorerUrls.transfer,
+              label: `Fund ${fundResult.usdcAmount} Circle Testnet USDC (Passkey Account)`,
+              category: "faucet",
+              accountId: deployed.contractId,
+              ledger: fundResult.ledger,
+            });
+          } catch (err) {
+            // Non-fatal: Passkey account is already deployed and saved
+            fundWarning =
+              err instanceof Error
+                ? `Passkey account deployed, but automatic ${fundUsdc} USDC funding failed: ${err.message}`
+                : `Passkey account deployed, but automatic ${fundUsdc} USDC funding did not complete. Use "+15 Real USDC" to retry.`;
+          }
+        }
+
         await refreshSummary(deployed.contractId);
-        return { account: nextAccount, deployTxHash: deployed.txHash };
+        window.setTimeout(() => {
+          void refreshSummary(deployed.contractId);
+          void refreshHealth(true);
+        }, 2200);
+
+        return {
+          account: nextAccount,
+          deployTxHash: deployed.txHash,
+          fundResult,
+          fundWarning,
+        };
       } finally {
         setAccountActionBusy(false);
       }
     },
-    [contracts, persistAccount, recordSessionTx, refreshSummary]
+    [contracts, persistAccount, recordSessionTx, refreshHealth, refreshSummary]
   );
 
   const connectPasskeyAccount = useCallback(async () => {
@@ -510,12 +760,16 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
     try {
       const connected = await connectPasskeySmartAccount(contracts);
       if (!connected) return null;
+      const existing = savedAccountsRef.current.find(
+        (a) => a.contractId === connected.contractId
+      );
       const nextAccount: ActiveSmartAccount = {
+        ...existing,
         contractId: connected.contractId,
         mode: "passkey",
-        label: "Connected Passkey Smart Account",
+        label: existing?.label ?? "Connected Passkey Account",
         passkeyCredentialId: connected.credentialId,
-        createdAt: new Date().toISOString(),
+        createdAt: existing?.createdAt ?? new Date().toISOString(),
       };
       persistAccount(nextAccount);
       await refreshSummary(connected.contractId);
@@ -540,6 +794,7 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
 
   const resetAccount = useCallback(
     (clearTxs = false) => {
+      // Deselects active account while preserving savedAccounts so funded balances are never stranded
       persistAccount(null);
       setSummary(null);
       setSummaryLedger(null);
@@ -554,20 +809,22 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       if (!activeAccount?.contractId) {
         throw new Error("No active Smart Account selected.");
       }
+      const targetId = activeAccount.contractId;
       setAccountActionBusy(true);
       try {
-        const res = await fundAccountFaucet(activeAccount.contractId, usdcAmount);
+        const res = await fundAccountFaucet(targetId, usdcAmount);
         recordSessionTx({
           hash: res.transferTx,
           explorerUrl: res.explorerUrls.transfer,
-          label: `Fund ${res.usdcAmount} REAL Circle USDC (Friendbot -> SDEX -> SAC)`,
+          label: `Fund ${res.usdcAmount} Circle Testnet USDC`,
           category: "faucet",
+          accountId: targetId,
           ledger: res.ledger,
         });
-        await refreshSummary(activeAccount.contractId);
+        await refreshSummary(targetId);
         // Follow-up silent sync to absorb 1-ledger Testnet RPC replica lag
         window.setTimeout(() => {
-          void refreshSummary(activeAccount.contractId);
+          void refreshSummary(targetId);
           void refreshHealth(true);
         }, 2200);
         return res;
@@ -589,7 +846,7 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       }
       if (activeAccount.mode === "inspect") {
         throw new Error(
-          "Currently in Read-Only Inspection mode. Create a fresh gasless Testnet Smart Account to sign live transactions."
+          "Currently in Read-Only Inspection mode. Create or switch to a signing Testnet Smart Account to sign live transactions."
         );
       }
 
@@ -618,6 +875,7 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
           explorerUrl: result.explorerUrl,
           label: params.txLabel,
           category: params.txCategory,
+          accountId: activeAccount.contractId,
           step: params.step,
           ledger: result.ledger,
           sponsorMode: result.sponsorMode,
@@ -647,6 +905,16 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       (activeAccount.mode === "ed25519" || activeAccount.mode === "passkey")
   );
 
+  const accountTxs = useMemo(() => {
+    if (!activeAccount?.contractId) return [];
+    return sessionTxs.filter((tx) => tx.accountId === activeAccount.contractId);
+  }, [sessionTxs, activeAccount?.contractId]);
+
+  const currentSessionTxs = useMemo(
+    () => sessionTxs.filter((tx) => tx.sessionId === CURRENT_SESSION_ID),
+    [sessionTxs]
+  );
+
   const value = useMemo<MeridianContextValue>(
     () => ({
       contracts,
@@ -655,6 +923,9 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       healthLoading,
       healthError,
       proof,
+      currentSessionId: CURRENT_SESSION_ID,
+      savedAccounts,
+      activeAccountId,
       activeAccount,
       canSign,
       summary,
@@ -662,6 +933,8 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       summaryLoading,
       summaryError,
       sessionTxs,
+      accountTxs,
+      currentSessionTxs,
       varialWallet,
       accountActionBusy,
       refreshHealth,
@@ -670,6 +943,8 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       createPasskeyAccount,
       connectPasskeyAccount,
       inspectAccount,
+      switchAccount,
+      removeAccount,
       setActiveAccount: persistAccount,
       resetAccount,
       updateActiveAccount,
@@ -686,6 +961,8 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       healthLoading,
       healthError,
       proof,
+      savedAccounts,
+      activeAccountId,
       activeAccount,
       canSign,
       summary,
@@ -693,6 +970,8 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       summaryLoading,
       summaryError,
       sessionTxs,
+      accountTxs,
+      currentSessionTxs,
       varialWallet,
       accountActionBusy,
       refreshHealth,
@@ -701,6 +980,8 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       createPasskeyAccount,
       connectPasskeyAccount,
       inspectAccount,
+      switchAccount,
+      removeAccount,
       persistAccount,
       resetAccount,
       updateActiveAccount,

@@ -4,9 +4,11 @@ import {
   ArrowLeftRight,
   BookOpen,
   Bot,
+  Check,
   ChevronDown,
   Eye,
   FileCheck2,
+  Fingerprint,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -16,6 +18,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Trash2,
   TrendingUp,
   Wallet,
   X,
@@ -124,6 +127,7 @@ export function Layout() {
     health,
     healthLedger,
     healthLoading,
+    savedAccounts,
     activeAccount,
     canSign,
     summary,
@@ -133,6 +137,8 @@ export function Layout() {
     createFreshAccount,
     fundActiveAccount,
     inspectAccount,
+    switchAccount,
+    removeAccount,
     resetAccount,
   } = useMeridian();
 
@@ -416,7 +422,7 @@ export function Layout() {
             {accountMenuOpen ? (
               <div
                 role="menu"
-                className="absolute top-12 right-0 z-40 w-[320px] max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-4 shadow-lg"
+                className="meridian-scroll absolute top-12 right-0 z-40 max-h-[82vh] w-[340px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-slate-200 bg-white p-4 shadow-lg"
               >
                 <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
                   <div className="min-w-0">
@@ -438,10 +444,10 @@ export function Layout() {
                       }
                     >
                       {activeAccount.mode === "inspect"
-                        ? "Read-Only"
+                        ? "Inspect"
                         : activeAccount.mode === "passkey"
                           ? "Passkey"
-                          : "Testnet Key"}
+                          : "Session"}
                     </StatusBadge>
                   ) : null}
                 </div>
@@ -516,30 +522,123 @@ export function Layout() {
                             setAccountMenuOpen(false);
                           }}
                         >
-                          Switch
+                          Disconnect
                         </Button>
                       </div>
                     </div>
                   </div>
-                ) : (
-                  <div className="mt-3 space-y-2.5">
-                    <p className="text-xs leading-relaxed text-slate-600">
-                      Deploy a fresh 0-XLM OpenZeppelin v0.8.0 Smart Account
-                      gaslessly on Stellar Testnet and fund it with real Circle
-                      USDC via live Horizon SDEX.
-                    </p>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      fullWidth
-                      loading={accountActionBusy}
-                      icon={<PlusCircle className="h-3.5 w-3.5" />}
-                      onClick={handleQuickCreateAndFund}
-                    >
-                      Create & Fund 15 Circle USDC
-                    </Button>
+                ) : null}
+
+                {/* Your Saved Accounts (Zero Stranded Balances) */}
+                {savedAccounts.length > 0 ? (
+                  <div className="mt-3 border-t border-slate-100 pt-3">
+                    <div className="mb-2 flex items-center justify-between">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        Your Saved Accounts ({savedAccounts.length})
+                      </p>
+                      <span className="text-[10px] text-slate-400">
+                        1-click switch
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {savedAccounts.map((acct) => {
+                        const isActive =
+                          activeAccount?.contractId === acct.contractId;
+                        const modeLabel =
+                          acct.mode === "passkey"
+                            ? "Passkey"
+                            : acct.mode === "inspect"
+                              ? "Inspect"
+                              : "Session";
+                        const modeStyle =
+                          acct.mode === "passkey"
+                            ? "bg-indigo-50 text-[#1E3A8A] border-indigo-200/80"
+                            : acct.mode === "inspect"
+                              ? "bg-amber-50 text-amber-800 border-amber-200/80"
+                              : "bg-emerald-50 text-emerald-800 border-emerald-200/80";
+
+                        return (
+                          <div
+                            key={acct.contractId}
+                            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
+                              isActive
+                                ? "border-indigo-300 bg-indigo-50/50"
+                                : "border-slate-200 bg-white hover:bg-slate-50"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                switchAccount(acct.contractId);
+                                setAccountMenuOpen(false);
+                              }}
+                              className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+                              aria-label={`Switch to ${acct.label} (${acct.contractId})`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  {isActive ? (
+                                    <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                                  ) : null}
+                                  <span className="truncate font-medium text-slate-800">
+                                    {acct.label}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 flex items-center gap-1.5">
+                                  <span
+                                    className={`inline-flex rounded border px-1.5 py-0.25 text-[10px] font-medium ${modeStyle}`}
+                                  >
+                                    {modeLabel}
+                                  </span>
+                                  <span className="mono-num truncate text-[11px] text-slate-500">
+                                    {truncateMiddle(acct.contractId, 5, 4)}
+                                  </span>
+                                </div>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                removeAccount(acct.contractId);
+                              }}
+                              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600"
+                              title="Remove from saved list"
+                              aria-label={`Remove ${acct.label}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                )}
+                ) : null}
+
+                {/* Create New Accounts (Always Accessible, Never Loses Prior Accounts) */}
+                <div className="mt-3 space-y-2 border-t border-slate-100 pt-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Create In-App Account
+                  </p>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    fullWidth
+                    loading={accountActionBusy}
+                    icon={<PlusCircle className="h-3.5 w-3.5" />}
+                    onClick={handleQuickCreateAndFund}
+                  >
+                    Create New Session Account (+15 USDC)
+                  </Button>
+                  <NavLink
+                    to="/recovery"
+                    onClick={() => setAccountMenuOpen(false)}
+                    className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900"
+                  >
+                    <Fingerprint className="h-3.5 w-3.5 shrink-0" />
+                    <span>Passkey Account Setup</span>
+                  </NavLink>
+                </div>
 
                 <div className="mt-3 border-t border-slate-100 pt-3">
                   <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
@@ -576,9 +675,11 @@ export function Layout() {
                   </p>
                 ) : null}
 
-                <p className="mt-3 text-[11px] text-slate-400">
-                  Testnet-only session keys stored locally in browser storage.
-                  Never use Mainnet keys.
+                <p className="mt-3 text-[11px] leading-relaxed text-slate-400">
+                  Accounts are created directly in-app on Stellar Testnet — no
+                  external EVM or MetaMask wallet needed. All saved Testnet
+                  accounts stay stored locally in this browser. Never use
+                  Mainnet keys.
                 </p>
               </div>
             ) : null}

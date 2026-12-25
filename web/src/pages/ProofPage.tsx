@@ -49,44 +49,59 @@ const HONEST_STATUS_MATRIX: HonestStatusRow[] = [
   {
     capability: "Canonical OpenZeppelin v0.8.0 Smart Accounts",
     status: "Working on Testnet",
-    mechanism: "WASM c514d35e... + WebAuthn Passkey & Ed25519 verifiers",
-    notes: "Gasless 0-XLM deployment via /api/relayer; OZ Smart Account Kit is pre-1.0.",
+    mechanism: "WASM c514d35e... · Default Ed25519 Testnet session + optional WebAuthn Passkey",
+    notes:
+      "Default onboarding deploys a gasless Testnet Ed25519 Smart Account (localStorage); hardware-backed WebAuthn Passkeys are supported as an optional Smart Account flow (OZ Smart Account Kit is pre-1.0).",
   },
   {
     capability: "Protocol 30 CAP-87 ML-DSA-65 Post-Quantum Recovery",
     status: "Working on Testnet",
     mechanism: "MeridianMlDsaVerifier (sha256(pk) + 5,261B proof, context meridian-mldsa-v1)",
-    notes: "Live verified Circle USDC transfer authorized exclusively by FIPS-204 ML-DSA-65.",
+    notes:
+      "Live verified Circle USDC transfer authorized exclusively by FIPS-204 ML-DSA-65 on Stellar Testnet.",
   },
   {
     capability: "x402-Compatible Zero-Event Agent Spending Policy",
     status: "Working on Testnet",
-    mechanism: "MeridianAgentPolicy + live HTTP 402 Paid APIs (/api/x402/*)",
-    notes: "Emits 0 policy events in enforce() so @x402/stellar facilitators settle cleanly; enforces #4019 & #4009.",
+    mechanism: "MeridianAgentPolicy + browser-signed HTTP 402 APIs (/api/x402/*)",
+    notes:
+      "Browser signs the prepared Soroban AuthEntry locally (agent secret never leaves browser); emits 0 policy events in enforce() so x402 facilitators settle cleanly and enforces #4019 & #4009.",
   },
   {
     capability: "Protocol 30 CAP-84 W... Muxed Invoicing & Reconciliation",
     status: "Working on Testnet",
     mechanism: "InvoiceRouter + SEP-7 QR + live RPC getEvents to_muxed_id scanner",
-    notes: "Supports both direct W... transfers + record_muxed_settlement and atomic pay_invoice.",
+    notes:
+      "Real on-chain settlement via direct W... transfers + record_muxed_settlement; Testnet demo includes a simulated remote client payer faucet alongside real on-chain settlement.",
   },
   {
     capability: "Live 3-Oracle Fail-Closed Median & Spread Guard",
     status: "Working on Testnet",
-    mechanism: "OracleGuard (Reflector CEX/FX + RedStone + Chainlink Proxy)",
-    notes: "Enforces freshness, >=3 valid sources, and tight spread bps before DeFi mutations.",
+    mechanism:
+      "OracleGuard — USDC/XLM: Reflector CEX + RedStone + Chainlink Proxy · EURC: Reflector CEX + Reflector FX + Chainlink Proxy",
+    notes:
+      "Enforces >=3 valid sources, spread bps, and heartbeat freshness on-chain; EURC shares the Reflector provider across CEX/FX feeds and Testnet Chainlink feeds operate via proxy with 24h push heartbeats.",
   },
   {
     capability: "Live XOXNO Circle-USDC Yield Buffer",
     status: "Working on Testnet",
     mechanism: "MeridianDeFiRouter -> XOXNO Testnet Lending Hub 1 Core",
-    notes: "Zero-admin custody; supply_excess & MAX_I128 full exit return USDC straight to Smart Account.",
+    notes:
+      "Non-custodial, zero-admin routing; supply_excess & MAX_I128 full exit return USDC straight to your Smart Account.",
   },
   {
     capability: "Oracle-Guarded USDC -> EURC Soroswap Swap-and-Pay",
     status: "Working on Testnet",
     mechanism: "MeridianDeFiRouter + OracleGuard + Canonical Soroswap v1",
-    notes: "Skewed public Testnet pool fails closed (#7021); parity-seeded canonical pool delivers real Circle EURC.",
+    notes:
+      "Skewed public Testnet pool fails closed (#7021); parity-seeded Testnet pool + faucet-provisioned supplier counterparties demonstrate real on-chain Circle EURC settlement.",
+  },
+  {
+    capability: "Optional Varial / Freighter Extension Detection",
+    status: "Working on Testnet",
+    mechanism: "@stellar/varial-sdk detection & public-key read",
+    notes:
+      "Optional detection and public-key read only (NOT used for browser transaction signing; core signing runs via Smart Account session keys, Passkeys, or ML-DSA-65).",
   },
   {
     capability: "Confidential Tokens / Private Balances (CAP-75 / ZK)",
@@ -104,18 +119,25 @@ const HONEST_STATUS_MATRIX: HonestStatusRow[] = [
     capability: "Automated Recurring Sweeps / Mainnet Security Audit",
     status: "Roadmap (Not in MVP)",
     mechanism: "Off-chain keeper & independent third-party audit",
-    notes: "Prototype runs strictly on Stellar Testnet; unaudited hackathon build.",
+    notes:
+      "Prototype runs strictly on Stellar Testnet with unaudited contracts and disclosed Testnet helper faucets (client payer, treasury funding, supplier provisioning, seeded parity AMM pool).",
   },
 ];
 
 export function ProofPage() {
-  const { sessionTxs } = useMeridian();
+  const { activeAccount, currentSessionTxs } = useMeridian();
   const [proof, setProof] = useState<ProofManifestData | null>(null);
   const [relayerStatus, setRelayerStatus] = useState<RelayerStatusResponse | null>(null);
   const [x402Info, setX402Info] = useState<X402InfoData | null>(null);
   const [ledger, setLedger] = useState<number | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+
+  const displayedSessionTxs = activeAccount
+    ? currentSessionTxs.filter(
+        (tx) => !tx.accountId || tx.accountId === activeAccount.contractId
+      )
+    : currentSessionTxs;
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -476,15 +498,19 @@ export function ProofPage() {
         </div>
       </Card>
 
-      {/* Current Browser Session Verified Transactions */}
-      {sessionTxs.length > 0 ? (
-        <Card
-          title={`Your Current Session Transactions (${sessionTxs.length})`}
-          subtitle="Live Stellar Testnet transactions executed during this browser session"
-          padding="none"
-        >
+      {/* Current Session Transactions (Strictly Scoped to This Browser Tab & Active Account) */}
+      <Card
+        title={
+          displayedSessionTxs.length > 0
+            ? `Current Session Transactions (${displayedSessionTxs.length})`
+            : "Current Session Transactions"
+        }
+        subtitle="Live Stellar Testnet transactions executed during this browser tab session for the active account (never mixed with prior browser sessions or prior accounts)"
+        padding="none"
+      >
+        {displayedSessionTxs.length > 0 ? (
           <ul className="divide-y divide-slate-100">
-            {sessionTxs.map((tx) => (
+            {displayedSessionTxs.map((tx) => (
               <li
                 key={tx.id}
                 className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
@@ -509,15 +535,36 @@ export function ProofPage() {
               </li>
             ))}
           </ul>
-        </Card>
-      ) : null}
+        ) : (
+          <div className="px-5 py-6 text-xs text-slate-500">
+            No transactions executed in this browser session yet for the active
+            account. Verified baseline proofs from prior Testnet verification
+            runs are listed separately below.
+          </div>
+        )}
+      </Card>
 
-      {/* Baseline Verified Phase 1 & Phase 2 Stellar Expert Transactions */}
-      {proof
-        ? Object.entries(proof.verifiedProofs).map(([phaseKey, group]) => (
+      {/* Verified Baseline Proofs (Clearly Separated from Current Session) */}
+      {proof ? (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Verified Baseline Proofs
+              </h2>
+              <p className="text-xs text-slate-500">
+                Auditable historical Testnet transactions confirmed during
+                Meridian&apos;s baseline verification runs
+              </p>
+            </div>
+            <StatusBadge variant="emerald" dot>
+              Auditable on Stellar Expert
+            </StatusBadge>
+          </div>
+          {Object.entries(proof.verifiedProofs).map(([phaseKey, group]) => (
             <Card
               key={phaseKey}
-              title={group.label}
+              title={`Verified Baseline Proofs · ${group.label}`}
               subtitle="Auditable baseline transactions confirmed on live Stellar Testnet"
               padding="none"
               headerAction={
@@ -549,8 +596,9 @@ export function ProofPage() {
                 ))}
               </ul>
             </Card>
-          ))
-        : null}
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }

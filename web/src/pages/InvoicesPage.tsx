@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import QRCode from "qrcode";
 import {
   Check,
@@ -33,7 +34,6 @@ import {
   Card,
   EmptyState,
   PageHeader,
-  SectionDivider,
   SmartAccountRequiredBanner,
   Spinner,
   StatCard,
@@ -174,6 +174,9 @@ export function InvoicesPage() {
   const [expectedAmount, setExpectedAmount] = useState<string>("1.00");
   const [memoNote, setMemoNote] = useState<string>("INV-2026-001");
   const [creating, setCreating] = useState<boolean>(false);
+  const [syncingNewInvoiceId, setSyncingNewInvoiceId] = useState<string | null>(
+    null
+  );
 
   // Per-invoice live action states
   const [payingInvoiceId, setPayingInvoiceId] = useState<string | null>(null);
@@ -282,6 +285,7 @@ export function InvoicesPage() {
 
     setCreating(true);
     setNotice(null);
+    const previousCount = invoicesData?.totalInvoices ?? 0;
     try {
       const call = buildInvoiceCreateCall({
         owner: activeAccount.contractId,
@@ -302,7 +306,9 @@ export function InvoicesPage() {
       const createdId =
         typeof res.returnValue === "bigint" || typeof res.returnValue === "number"
           ? String(res.returnValue)
-          : null;
+          : typeof res.returnValue === "string" && /^\d+$/.test(res.returnValue)
+            ? res.returnValue
+            : null;
 
       setNotice({
         tone: "success",
@@ -310,19 +316,35 @@ export function InvoicesPage() {
           ? `On-chain CAP-84 Invoice #${createdId} created`
           : "On-chain CAP-84 Invoice created",
         message:
-          "InvoiceRouter allocated a unique Protocol 30 W... muxed contract address and SEP-7 payment URI gaslessly via relayer.",
+          "Allocated a unique Protocol 30 W... muxed contract address and SEP-7 payment URI gaslessly via relayer.",
         txHash: res.hash,
         explorerUrl: res.explorerUrl,
       });
 
-      const loaded = await loadInvoices(activeAccount.contractId);
-      // If RPC replica hasn't caught up with the brand-new invoice yet, poll cleanly up to 3x
-      if (createdId && !loaded?.invoices.some((i) => i.id === createdId)) {
-        for (let attempt = 1; attempt <= 3; attempt += 1) {
-          await new Promise((r) => setTimeout(r, 1500));
-          const retry = await loadInvoices(activeAccount.contractId, true);
-          if (retry?.invoices.some((i) => i.id === createdId)) break;
+      setCreating(false);
+      setSyncingNewInvoiceId(createdId ?? "new");
+      pollAbortRef.current = false;
+      try {
+        const loaded = await loadInvoices(activeAccount.contractId, true);
+        const isSynced = (data: InvoicesResponseData | null) =>
+          Boolean(
+            data &&
+              (createdId
+                ? data.invoices.some((i) => i.id === createdId)
+                : data.totalInvoices > previousCount)
+          );
+
+        if (!isSynced(loaded)) {
+          for (let attempt = 1; attempt <= 8; attempt += 1) {
+            if (pollAbortRef.current) break;
+            await new Promise((r) => setTimeout(r, 1500));
+            if (pollAbortRef.current) break;
+            const retry = await loadInvoices(activeAccount.contractId, true);
+            if (isSynced(retry)) break;
+          }
         }
+      } finally {
+        setSyncingNewInvoiceId(null);
       }
     } catch (err) {
       setNotice({
@@ -364,7 +386,12 @@ export function InvoicesPage() {
 
     try {
       const amountStr = Number(invoice.expectedAmountFormatted).toString();
-      const res = await payInvoiceFaucet(invoice.muxedAddress, amountStr);
+      const idempotencyKey = `inv-${invoice.id}-${invoice.expectedAmountRaw}`;
+      const res = await payInvoiceFaucet(
+        invoice.muxedAddress,
+        amountStr,
+        idempotencyKey
+      );
       setRemotePayments((prev) => ({ ...prev, [invoice.id]: res }));
       recordSessionTx({
         hash: res.transferTxHash,
@@ -468,6 +495,23 @@ export function InvoicesPage() {
     (a, b) => Number(b.id) - Number(a.id)
   );
 
+  // Mutually exclusive KPI counts that always sum cleanly:
+  // Total = Awaiting Payment + Ready to Reconcile + Paid & Reconciled (+ Cancelled if any)
+  const awaitingPaymentCount = invoicesData
+    ? (invoicesData.awaitingPaymentCount ??
+      invoicesData.invoices.filter(
+        (i) => i.status === "Open" && !i.readyForReconciliation
+      ).length)
+    : null;
+  const readyToReconcileCount = invoicesData
+    ? invoicesData.readyToReconcileCount
+    : null;
+  const paidCount = invoicesData ? invoicesData.paidCount : null;
+  const cancelledCount = invoicesData
+    ? (invoicesData.cancelledCount ??
+      invoicesData.invoices.filter((i) => i.status === "Cancelled").length)
+    : 0;
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -528,27 +572,31 @@ export function InvoicesPage() {
         </AlertBanner>
       ) : null}
 
-      {/* KPI Row */}
+      {/* KPI Row — mutually exclusive buckets summing cleanly to Total Invoices */}
       {activeAccount ? (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard
             label="Total Invoices"
             value={invoicesData ? invoicesData.totalInvoices : "—"}
-            subvalue="Registered in InvoiceRouter"
+            subvalue={
+              cancelledCount > 0
+                ? `Includes ${cancelledCount} cancelled`
+                : "Awaiting + Ready + Paid"
+            }
             icon={<FileText className="h-4 w-4" />}
             loading={loading && !invoicesData}
           />
           <StatCard
-            label="Open Invoices"
-            value={invoicesData ? invoicesData.openCount : "—"}
-            subvalue="Awaiting client payment"
+            label="Awaiting Payment"
+            value={awaitingPaymentCount !== null ? awaitingPaymentCount : "—"}
+            subvalue="Open · no transfer detected yet"
             icon={<QrCode className="h-4 w-4" />}
             tone="indigo"
             loading={loading && !invoicesData}
           />
           <StatCard
             label="Ready to Reconcile"
-            value={invoicesData ? invoicesData.readyToReconcileCount : "—"}
+            value={readyToReconcileCount !== null ? readyToReconcileCount : "—"}
             subvalue="Live to_muxed_id event detected"
             icon={<Radio className="h-4 w-4" />}
             tone="amber"
@@ -556,7 +604,7 @@ export function InvoicesPage() {
           />
           <StatCard
             label="Paid & Reconciled"
-            value={invoicesData ? invoicesData.paidCount : "—"}
+            value={paidCount !== null ? paidCount : "—"}
             subvalue="Replay-protected on-chain receipt"
             icon={<CheckCircle2 className="h-4 w-4" />}
             tone="emerald"
@@ -568,7 +616,7 @@ export function InvoicesPage() {
       {/* Create Invoice Form */}
       <Card
         title="Create On-Chain CAP-84 Invoice"
-        subtitle="Calls InvoiceRouter.create_invoice gaslessly via your Smart Account and allocates a deterministic W... muxed address."
+        subtitle="Creates an on-chain Circle USDC invoice gaslessly and allocates a unique W... muxed address and scannable SEP-7 QR code."
         headerAction={
           <AddressPill
             label="InvoiceRouter"
@@ -694,6 +742,17 @@ export function InvoicesPage() {
             </StatusBadge>
           ) : null}
         </div>
+
+        {syncingNewInvoiceId ? (
+          <div className="flex items-center gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-xs font-medium text-[#1E3A8A]">
+            <Spinner size="xs" />
+            <span>
+              Syncing new invoice{" "}
+              {syncingNewInvoiceId !== "new" ? `#${syncingNewInvoiceId} ` : ""}
+              from Testnet RPC...
+            </span>
+          </div>
+        ) : null}
 
         {!activeAccount ? (
           <EmptyState
@@ -909,9 +968,26 @@ export function InvoicesPage() {
                                 label="Transfer Tx"
                               />
                             ) : null}
-                            <span className="mono-num text-[11px] text-emerald-800">
-                              Paid at ledger {inv.receipt.ledger.toLocaleString()}
-                            </span>
+                            {(() => {
+                              const paymentLedger =
+                                inv.paymentLedger ??
+                                inv.latestMuxedEvent?.ledger ??
+                                null;
+                              const reconciledLedger =
+                                inv.reconciledLedger ?? inv.receipt.ledger;
+                              return (
+                                <>
+                                  {paymentLedger ? (
+                                    <span className="mono-num text-[11px] text-emerald-800">
+                                      Payment ledger #{paymentLedger.toLocaleString()}
+                                    </span>
+                                  ) : null}
+                                  <span className="mono-num text-[11px] text-emerald-800">
+                                    Reconciled ledger #{reconciledLedger.toLocaleString()}
+                                  </span>
+                                </>
+                              );
+                            })()}
                           </div>
                         </div>
                       ) : null}
@@ -987,46 +1063,17 @@ export function InvoicesPage() {
         )}
       </div>
 
-      <SectionDivider label="Protocol 30 Technical Proof" />
-
-      <Card
-        title="CAP-84 Verification Architecture"
-        subtitle="Zero-custody invoice routing backed directly by Stellar Protocol 30 ScAddress::MuxedContract."
-      >
-        <div className="grid grid-cols-1 gap-4 text-xs text-slate-600 md:grid-cols-3">
-          <div className="min-w-0 space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/60 p-3.5">
-            <p className="font-semibold text-slate-900">1. Deterministic W... Address</p>
-            <p className="leading-relaxed">
-              Every invoice ID is encoded as the 64-bit multiplexing ID inside your
-              Smart Account&apos;s CAP-84{" "}
-              <code className="text-slate-800">W...</code> address — clients pay
-              one address without separate memos.
-            </p>
-          </div>
-          <div className="min-w-0 space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/60 p-3.5">
-            <p className="font-semibold text-slate-900">
-              2. Live SAC Event Attribution
-            </p>
-            <p className="leading-relaxed">
-              Circle USDC SAC emits{" "}
-              <code className="text-slate-800">to_muxed_id</code> directly in its
-              native transfer event. Meridian indexes{" "}
-              <code className="text-slate-800">getEvents</code> live with zero
-              custodial intermediaries.
-            </p>
-          </div>
-          <div className="min-w-0 space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/60 p-3.5">
-            <p className="font-semibold text-slate-900">
-              3. Replay-Protected Reconciliation
-            </p>
-            <p className="leading-relaxed">
-              <code className="text-slate-800">record_muxed_settlement</code>{" "}
-              verifies Smart Account ownership and enforces unique{" "}
-              <code className="text-slate-800">tx_hash_ref</code> receipts on-chain.
-            </p>
-          </div>
-        </div>
-      </Card>
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600">
+        <span>
+          Want the full Protocol 30 CAP-84 muxed XDR specification, SAC event matching, and replay-protection architecture?
+        </span>
+        <Link
+          to="/docs"
+          className="inline-flex shrink-0 items-center font-semibold text-[#1E3A8A] hover:underline"
+        >
+          Learn how CAP-84 invoices work in Docs →
+        </Link>
+      </div>
     </div>
   );
 }

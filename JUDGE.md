@@ -1,25 +1,35 @@
 # Meridian — 5-Minute Judge Verification Runbook
 
-This runbook gives **DoraHacks Stellar Hacks: Full Orbit** judges three fast, zero-fluff ways to verify every claim in Meridian on **live Stellar Testnet (Protocol 30)** with **zero mocks**:
+This runbook gives **DoraHacks Stellar Hacks: Full Orbit** judges three fast, transparent ways to verify every claim in Meridian on **live Stellar Testnet (Protocol 30)**. All settlements execute **real Stellar Testnet on-chain transactions** — simulated/seeded Testnet counterparties (remote client invoice payer, treasury faucet, supplier keeper, seeded parity AMM pool, `localStorage` session key) are explicitly disclosed.
 
-- **Option A (~5 min):** Interactive Live Browser Tour (`/tour`) + In-App Docs (`/docs`) + Live Proof Manifest (`/proof`)
-- **Option B (~3–5 min):** Automated CLI Contract Tests, Build Checks & Live Testnet E2E Suites
-- **Option C (~60 sec):** Zero-Setup Spot-Check on Stellar Expert Testnet
+- **Option A (~5 min — Minimal Judge Path):** Interactive Live Browser Tour (`/tour`) + In-App Docs (`/docs`) + Live Proof Manifest (`/proof`) — requires only Node.js `22+`
+- **Option B (~3–5 min — Full CLI Verification):** Automated Rust contract tests, Clippy, Web build & Live Testnet E2E Suites
+- **Option C (~60 sec — Zero-Setup):** Direct Spot-Check on Stellar Expert Testnet
 
 ---
 
-## Option A — 5-Minute Live UI Tour (Recommended)
+## Option A — Minimal 5-Minute Live UI Tour (Recommended)
 
-### 1. Boot the Full-Stack App Locally
+### 1. Boot the Full-Stack App Locally (Node.js `22+` Only)
 
 ```bash
+git clone https://github.com/jubayir-hub-69/Meridian.git
+cd Meridian
+
 cp .env.example .env
 npm install
 npm run web:install
 npm run dev
 ```
 
-> **Environment note:** `.env.example` already includes all 5 live deployed Testnet contract IDs. `OZ_API_KEY` is **optional** (without it, x402 falls back cleanly to the keyless Testnet facilitator `https://testnet.agentsmith.xyz/facilitator`). To sponsor gasless Smart Account deploys locally without an `OZ_API_KEY`, set `TESTNET_DEPLOYER_SECRET=S...` in `.env` using any Friendbot-funded Testnet keypair (`https://friendbot.stellar.org?addr=<PUBLIC_KEY>`).
+**Ports:**
+- **`npm run dev`**: React UI at **`http://localhost:3000`**; Express API at **`http://127.0.0.1:4020`** (Vite proxies `/api/*` → `:4020`).
+- **`npm run web:build && npm start`**: Built React app (`web/dist`) + Express API together on **`http://localhost:4020`**.
+
+> **Environment note (`OZ_API_KEY` is optional):**
+> - `.env.example` already includes all 5 live deployed Testnet contract IDs (`unverified/` on Stellar Registry).
+> - To sponsor gasless Smart Account deploys locally without an `OZ_API_KEY`, generate any fresh Testnet keypair, fund it via `https://friendbot.stellar.org?addr=<PUBLIC_KEY>`, and set `TESTNET_DEPLOYER_SECRET=S...` in `.env`.
+> - **Keyless x402 fallback disclosure:** When `OZ_API_KEY` is omitted, x402 automatically uses the keyless public Testnet facilitator (`https://testnet.agentsmith.xyz/facilitator`), which is a separate Testnet facilitator from the `openzeppelin_channels` facilitator used in the verified baseline proof tx (`26110e58...`).
 
 ### 2. Run the 7-Step Live Testnet Golden Path
 
@@ -27,41 +37,45 @@ Open **`http://localhost:3000/tour`** and click **"Run Full Golden Path"** (or a
 
 | Step | What Runs Live on Stellar Testnet | Expected Verification |
 |---|---|---|
-| **1. Gasless Smart Account + Real Circle USDC** | Deploys a fresh 0-XLM canonical OZ v0.8.0 Smart Account via `/api/relayer` and funds it via Friendbot → Horizon SDEX → real Circle USDC (`CBIELTK6...`). | `C...` Smart Account deployed gaslessly; live USDC balance updates from RPC. |
-| **2. CAP-84 `W...` Invoice + Remote Payment + Reconcile** | Calls `InvoiceRouter.create_invoice`, triggers a real remote client Circle USDC payment to the `W...` address, detects `to_muxed_id` via RPC `getEvents`, and reconciles on-chain (`record_muxed_settlement`). | Invoice moves `Open` → `Paid` with exact `W...` address, SEP-7 QR, and Stellar Expert Tx links. |
-| **3. Live 3-Oracle Guard + XOXNO Lending** | Reads live Reflector CEX/FX + RedStone + Chainlink prices from `OracleGuard`, sets liquid buffer, supplies excess Circle USDC into live XOXNO Lending (Hub 1 Core), then withdraws cleanly back to the Smart Account. | 3/3 healthy oracles; live XOXNO `supply_excess` & `withdraw_yield` Tx hashes finalized. |
-| **4. Fail-Closed Skewed Pool + Parity `USDC → EURC` Swap-and-Pay** | Tests `MeridianDeFiRouter.swap_and_pay` against the skewed public Soroswap pool (fails closed `#7021`), then executes on the oracle-parity canonical Soroswap v1 pool delivering real Circle EURC to a Testnet supplier. | Public pool refused `#7021 SwapPriceGuardRefused`; parity pool delivers real Circle EURC. |
-| **5. x402 Agent Policy + Live `$0.01` Settlement + `$0.02` Refusal** | Installs expiring Ed25519 agent rule + `MeridianAgentPolicy` (`max_per_tx=$0.015`, `daily=$0.05`), pays `$0.01` `/api/x402/paid/fx-brief` via live x402 facilitator, and attempts `$0.02` `/yield-brief`. | `$0.01` settles on-chain (`200 OK` + live 3-oracle FX data, 0 policy events); `$0.02` refused `#4019 PerTxCapExceeded` (`402`, zero paidData). |
+| **1. Gasless Smart Account + Real Circle USDC** | Reuses your already funded active signing Smart Account (or deploys a fresh 0-XLM canonical OZ v0.8.0 Ed25519 Smart Account via `/api/relayer` and funds it via Friendbot → Horizon SDEX → real Circle USDC `CBIELTK6...`). | `C...` Smart Account deployed/reused gaslessly; live USDC balance updates from RPC. |
+| **2. CAP-84 `W...` Invoice + Remote Payment + Reconcile** | Calls `InvoiceRouter.create_invoice`, triggers a real remote Testnet client Circle USDC payment to the `W...` address, detects `to_muxed_id` via RPC `getEvents`, and reconciles on-chain (`record_muxed_settlement`). | Invoice moves `Open` → `Paid` with exact `W...` address, SEP-7 QR, Reconciled ledger label, and Stellar Expert Tx links (idempotent on retry — zero duplicate paid invoices). |
+| **3. Live 3-Oracle Guard + XOXNO Lending** | Reads live prices from `OracleGuard` (`USDC/XLM`: Reflector CEX + RedStone + Chainlink Proxy; `EURC`: Reflector CEX + Reflector FX + Chainlink Proxy), sets liquid buffer, supplies excess Circle USDC into live XOXNO Lending (Hub 1 Core via Yield Router `CDZUMBFK...`), then withdraws cleanly back to the Smart Account. | 3/3 valid within heartbeat; live XOXNO `supply_excess` & `withdraw_yield` Tx hashes finalized. |
+| **4. Fail-Closed Skewed Pool + Parity `USDC → EURC` Swap-and-Pay** | Tests `MeridianDeFiRouter.swap_and_pay` via Public Skewed Router (`CDZUMBFK...`, fails closed `#7021`), then executes via Parity Swap Router (`CBYJB3D5...`, same WASM hash `73a0d618...`, unaudited) on the seeded parity canonical Soroswap v1 pool delivering real Circle EURC to a Testnet supplier. | Public pool refused `#7021 SwapPriceGuardRefused`; parity pool delivers real Circle EURC. |
+| **5. x402 Agent Policy + Zero-Secret Browser-Signed `$0.01` Settlement + `$0.02` Refusal** | Installs expiring Ed25519 agent rule + `MeridianAgentPolicy` (`max_per_tx=$0.015`, `daily=$0.05`), prepares & signs `$0.01` `/api/x402/paid/fx-brief` locally in-browser (`POST /api/x402/agent/prepare` → local Ed25519 AuthEntry signing → `POST /api/x402/agent/pay`, zero secrets over HTTP), and attempts `$0.02` `/yield-brief`. | `$0.01` settles on-chain (`200 OK` + live 3-oracle FX data, 0 policy events, zero secret in request body); `$0.02` refused `#4019 PerTxCapExceeded` (`402`, zero paidData). |
 | **6. Owner Instant Kill-Switch (`revoke`)** | Owner invokes `MeridianAgentPolicy.revoke()` gaslessly, then agent retries `$0.01 fx-brief`. | Revoke Tx finalized; subsequent `$0.01` payment refused `#4009 PolicyRevoked`. |
 | **7. Protocol 30 ML-DSA-65 Post-Quantum Recovery** | Generates real FIPS-204 ML-DSA-65 keypair in browser (`@noble/post-quantum`), registers `sha256(pk)` commitment on Smart Account, and executes a real Circle USDC transfer signed **exclusively** by ML-DSA-65 (`meridian-mldsa-v1`). | On-chain `ml_dsa_65_verify` succeeds; finalized Circle USDC transfer Tx link displayed. |
 
-### 3. Inspect Proof & Live Technical Docs
+### 3. Quick Troubleshooting
+- **Step 2 RPC lag / retry:** Public Soroban Testnet RPC replicas can lag 1–2 ledgers behind a confirmed transfer. Step 2 automatically polls and is idempotent — clicking retry reuses the open invoice without creating duplicate paid invoices.
+- **Account Switching & Passkeys:** Creating a second Ed25519 or optional WebAuthn Passkey Smart Account (auto-funded with 15 Testnet USDC) never overwrites or strands your previous account — switch freely via the topbar **Account Switcher** (`Your Saved Accounts`).
+
+### 4. Inspect Proof & Live Technical Docs
 
 - **`http://localhost:3000/proof`:** Verifies `5/5` Meridian contracts have `wasmVerifiedOnChain: true` directly against Soroban RPC ledger entries, displays SEP-58 `source_sha256`, Honest Status Matrix (Working vs Roadmap), and all baseline + session Tx hashes.
-- **`http://localhost:3000/docs`:** Interactive 7-chapter engineering docs with instant section search, full contract error-code tables (`#4001–#7022`), 16-route API reference, and responsive mobile/tablet/desktop layout.
+- **`http://localhost:3000/docs`:** Interactive 7-chapter engineering docs with instant section search, full contract-scoped error-code tables (`#4001–#7022`), 16 core API routes (+ 3 `/api/relayer/faucet/*` aliases + `/api/x402/agent/prepare`), and responsive mobile/tablet/desktop layout.
 
 ---
 
-## Option B — Automated CLI Verification
+## Option B — Full Setup & Automated CLI Verification
 
-Run these commands from the repository root:
+Requires **Rust stable** (`wasm32v1-none` + `clippy`) and optionally **`stellar-cli 30.1.0`**:
 
 ```bash
-# 1. Rust Soroban workspace tests (expected: 89 passed, 0 failed)
+# 1. Rust Soroban workspace tests (baseline: 89 passed, 0 failed)
 cargo test --workspace
 
 # 2. Rust static lint check (expected: 0 warnings)
 cargo clippy --workspace --all-targets -- -D warnings
 
-# 3. Web TypeScript typecheck & production Vite bundle
+# 3. Web TypeScript typecheck & production Vite bundle (served together on http://localhost:4020 via `npm start`)
 npm run web:typecheck
 npm run web:build
 
-# 4. SEP-58 reproducible source archive check (requires stellar-cli 30.1.0)
-# Expected: 123 files (source_sha256 verified before Phase 4 additions; .env excluded)
+# 4. SEP-58 reproducible source archive check (requires stellar-cli 30.1.0; excludes .env via .gitignore)
+# Pre-Phase 4 baseline snapshot: 123 files
 stellar contract build archive --dry-run
 
-# 5. Live Stellar Testnet End-to-End Suites (ZERO mocks; requires funded TESTNET_DEPLOYER_SECRET in .env)
+# 5. Live Stellar Testnet End-to-End Suites (requires funded TESTNET_DEPLOYER_SECRET in .env)
 npm run e2e:phase1   # ML-DSA-65 PQ Recovery + Zero-Event Agent Policy + negative proofs
 npm run e2e:phase2   # CAP-84 W... Invoices + 3-Oracle Guard + XOXNO Yield + Guarded Swap-and-Pay
 npm run e2e:phase3   # Full Express server + Relayer 403 check + Live x402 settlement + 0 secret leaks
@@ -73,7 +87,7 @@ npm run e2e:phase3   # Full Express server + Relayer 403 check + Live x402 settl
 
 No local install required — verify deployed contracts and finalized live proofs directly on **Stellar Expert Testnet**:
 
-### Deployed Protocol 30 Contracts (All 5 Published to Stellar Registry `CDBL7MNO...`)
+### Deployed Protocol 30 Contracts (All 5 Published under `unverified/` on Stellar Registry `CDBL7MNO...`)
 
 | Contract | Stellar Registry Name | Stellar Expert Link |
 |---|---|---|
@@ -81,8 +95,8 @@ No local install required — verify deployed contracts and finalized live proof
 | **MeridianAgentPolicy** | `unverified/meridian-agent-policy` | [CB36H7NE...KAPGOQ5](https://stellar.expert/explorer/testnet/contract/CB36H7NE3TKMRPZUGEBJ65B2HZWW772I2UTIT7RNFUEM3TWAZKAPGOQ5) |
 | **InvoiceRouter** | `unverified/meridian-invoice-router` | [CDBFKNKN...HZICUPH](https://stellar.expert/explorer/testnet/contract/CDBFKNKNJ67WTGQJ6MDD4HFZGIO3HSVTEHYZCR7C334U2XIT2HZICUPH) |
 | **OracleGuard** | `unverified/meridian-oracle-guard` | [CASLGWYL...3D36FQA](https://stellar.expert/explorer/testnet/contract/CASLGWYLFW4ENR6CW4TFHHNRVQ76YX4JTF7EH4QV2BKUTTEFY3D36FQA) |
-| **MeridianDeFiRouter** | `unverified/meridian-defi-router` | [CDZUMBFK...5MGWVU3](https://stellar.expert/explorer/testnet/contract/CDZUMBFKN4UOVQ36TQNEATOY76BOGGJ3MSNGBUXADK6Q7KYJO5MGWVU3) |
-| **MeridianDeFiRouter (Parity)** | Same WASM (`73a0d618...`) | [CBYJB3D5...U3OYU6W](https://stellar.expert/explorer/testnet/contract/CBYJB3D5YC6E6YVS2CFQMJN3X66VLM7UM4E7KZINKBTUIZVAUU3OYU6W) |
+| **MeridianDeFiRouter** *(Yield `/grow` & Public Skewed `/pay`)* | `unverified/meridian-defi-router` | [CDZUMBFK...5MGWVU3](https://stellar.expert/explorer/testnet/contract/CDZUMBFKN4UOVQ36TQNEATOY76BOGGJ3MSNGBUXADK6Q7KYJO5MGWVU3) |
+| **MeridianDeFiRouter** *(Parity Swap Router `/pay`)* | Same WASM hash `73a0d618...` (unaudited) | [CBYJB3D5...U3OYU6W](https://stellar.expert/explorer/testnet/contract/CBYJB3D5YC6E6YVS2CFQMJN3X66VLM7UM4E7KZINKBTUIZVAUU3OYU6W) |
 
 ### Headline Live Finalized Transactions
 
@@ -95,4 +109,4 @@ No local install required — verify deployed contracts and finalized live proof
 | **CAP-84 `W...` Direct Payment** | Direct Circle USDC transfer to `W...` (`to_muxed_id=1003`) + on-chain reconcile | Pay [`9ed728ec...e483`](https://stellar.expert/explorer/testnet/tx/9ed728ecf1d94da481674fe9c97a06efd925e1e82e6b33e02885af663746e483) · Reconcile [`d7b08a18...9ad`](https://stellar.expert/explorer/testnet/tx/d7b08a1853765ac7afccb2ff8b168cbe42eac89839fc14fc12a4aad32289d9ad) |
 | **CAP-84 Atomic `pay_invoice`** | Single-tx SAC transfer with `to_muxed_id=1004` + on-chain receipt | [`9678cc7c...8541`](https://stellar.expert/explorer/testnet/tx/9678cc7c4c21495fa315248b56d904b6cf151c59cec529afcbff3e51b9e98541) |
 | **Live XOXNO Yield Round-Trip** | `5.45` Circle USDC supplied to XOXNO Hub 1 Core & cleanly withdrawn to Smart Account | Supply [`4c9d4b72...cd29`](https://stellar.expert/explorer/testnet/tx/4c9d4b72ab994b66f401cb44750c4b656961980288b8bbf782af55993534cd29) · Withdraw [`6f061cfb...68db`](https://stellar.expert/explorer/testnet/tx/6f061cfbcb49bc10758f622fe0c471ba3cb057eea7339fc912db982b194d68db) |
-| **Oracle-Guarded `USDC → EURC`** | `0.01 USDC → 0.0092220 REAL Circle EURC` delivered to supplier under live 3-oracle floor | [`c1bb34df...cdb8`](https://stellar.expert/explorer/testnet/tx/c1bb34df302c60de68eb91dd5ef44f62434facf7c598661748565cf4dc93cdb8) |
+| **Oracle-Guarded `USDC → EURC`** | `0.01 USDC → 0.0092220 REAL Circle EURC` delivered to supplier under live 3-oracle floor via Parity Swap Router `CBYJB3D5...` | [`c1bb34df...cdb8`](https://stellar.expert/explorer/testnet/tx/c1bb34df302c60de68eb91dd5ef44f62434facf7c598661748565cf4dc93cdb8) |

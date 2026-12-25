@@ -22,6 +22,9 @@ const npmCmd = isWin ? "npm.cmd" : "npm";
 const children = [];
 let shuttingDown = false;
 
+let serverRestarts = 0;
+const MAX_SERVER_RESTARTS = 20;
+
 function spawnChild(label, command, args, extraEnv = {}) {
   const child = spawn(command, args, {
     cwd: ROOT_DIR,
@@ -30,20 +33,42 @@ function spawnChild(label, command, args, extraEnv = {}) {
     shell: isWin && command.endsWith(".cmd"),
   });
 
+  const entry = { label, child };
+  children.push(entry);
+
   child.on("error", (err) => {
     console.error(`[dev:${label}] Failed to start:`, err.message);
-    shutdown(1);
-  });
-
-  child.on("exit", (code, signal) => {
-    if (!shuttingDown) {
-      const reason = signal ? `signal ${signal}` : `code ${code ?? 0}`;
-      console.error(`[dev:${label}] Exited (${reason}); stopping all services.`);
-      shutdown(typeof code === "number" ? code : 1);
+    if (label !== "server") {
+      shutdown(1);
     }
   });
 
-  children.push({ label, child });
+  child.on("exit", (code, signal) => {
+    const idx = children.indexOf(entry);
+    if (idx !== -1) children.splice(idx, 1);
+
+    if (shuttingDown) return;
+
+    const reason = signal ? `signal ${signal}` : `code ${code ?? 0}`;
+    // Auto-recover backend from transient native crashes (e.g. Node 24 Windows libuv 3221226505)
+    // without tearing down the Vite frontend dev server.
+    if (label === "server" && serverRestarts < MAX_SERVER_RESTARTS) {
+      serverRestarts += 1;
+      console.warn(
+        `[dev:server] Exited unexpectedly (${reason}); auto-restarting backend (attempt ${serverRestarts}/${MAX_SERVER_RESTARTS})...`
+      );
+      setTimeout(() => {
+        if (!shuttingDown) {
+          spawnChild(label, command, args, extraEnv);
+        }
+      }, 600).unref();
+      return;
+    }
+
+    console.error(`[dev:${label}] Exited (${reason}); stopping all services.`);
+    shutdown(typeof code === "number" ? code : 1);
+  });
+
   return child;
 }
 

@@ -256,6 +256,58 @@ function deriveContractId(deployerPublicKey, salt) {
 }
 
 /**
+ * Signs an unsigned `/api/x402/agent/prepare` payload locally using ONLY the
+ * client-side Ed25519 agent keypair — ZERO secret key is ever transmitted over HTTP.
+ */
+async function signPreparedX402Locally({
+  prepared,
+  smartAccountId,
+  contextRuleId,
+  agentKp,
+  agentSignerScVal,
+}) {
+  const authEntry = xdr.SorobanAuthorizationEntry.fromXdr(prepared.authEntryXdr, "base64");
+  const numContexts = countInvocationContexts(authEntry.rootInvocation);
+  const contextRuleIds = Array(numContexts).fill(contextRuleId);
+
+  const signedAuthEntry = await authorizeEntry(
+    authEntry,
+    async (_preimage, signaturePayload) => {
+      const preimageScVal = buildAuthDigestPreimageScVal(
+        smartAccountId,
+        signaturePayload,
+        contextRuleIds
+      );
+      const authDigest = hash(preimageScVal.toXdr());
+      const signatureScVal = buildAuthPayloadScVal(contextRuleIds, [
+        { signerScVal: agentSignerScVal, sigBytes: agentKp.sign(authDigest) },
+      ]);
+      return { signatureScVal };
+    },
+    prepared.signatureExpirationLedger,
+    prepared.networkPassphrase
+  );
+
+  const baseTx = TransactionBuilder.fromXDR(prepared.preparedTxXdr, prepared.networkPassphrase);
+  const op = baseTx.operations[0];
+  const updatedAuth = (op.auth ?? []).length > 0
+    ? op.auth.map((entry) =>
+        inspectAuthEntry(entry).address === smartAccountId ? signedAuthEntry : entry
+      )
+    : [signedAuthEntry];
+
+  const signedTx = new TransactionBuilder(new Account(DUMMY_SIM_SOURCE, "0"), {
+    fee: BASE_FEE,
+    networkPassphrase: prepared.networkPassphrase,
+  })
+    .addOperation(Operation.invokeHostFunction({ func: op.func, auth: updatedAuth }))
+    .setTimeout(prepared.maxTimeoutSeconds ?? 60)
+    .build();
+
+  return signedTx.toXdr();
+}
+
+/**
  * Deploy a canonical OpenZeppelin v0.8.0 Smart Account (0 XLM!) via our Gasless Relayer
  * (`POST /api/relayer` with `{ func, auth }`), matching SmartAccountKit's exact relayer flow.
  */
@@ -616,9 +668,8 @@ async function main() {
       `maxPerTx=0.015 USDC, dailyLimit=0.05 USDC, allowedMerchant=${x402MerchantPayTo}`
     );
 
-    // 3a: Passing x402 Payment ($0.01 = 100_000 Circle USDC -> /api/x402/paid/fx-brief)
-    console.log("  [TEST 3a] Agent calling POST /api/x402/agent/pay -> /api/x402/paid/fx-brief ($0.01 USDC)...");
-    const payFxRes = await httpJson(baseUrl, "/api/x402/agent/pay", {
+    // Security guard: /api/x402/agent/prepare MUST reject if a secret seed is accidentally sent
+    const rejectSecretPrep = await httpJson(baseUrl, "/api/x402/agent/prepare", {
       method: "POST",
       body: {
         endpoint: "fx-brief",
@@ -628,15 +679,62 @@ async function main() {
       },
     });
     assert(
+      rejectSecretPrep.status === 400 && rejectSecretPrep.json?.error === "secret_not_allowed",
+      `SECURITY FAILURE: /prepare did not reject agentSecretKey (got ${rejectSecretPrep.status}: ${rejectSecretPrep.text})`
+    );
+
+    // 3a: ZERO-SECRET Passing x402 Payment ($0.01 = 100_000 Circle USDC -> /api/x402/paid/fx-brief)
+    //     Step 1: POST /api/x402/agent/prepare (public key only)
+    //     Step 2: Sign SorobanAuthorizationEntry locally in client
+    //     Step 3: POST /api/x402/agent/pay with signedTxXdr (ZERO agentSecretKey in HTTP!)
+    console.log(
+      "  [TEST 3a] Zero-secret x402 flow: /agent/prepare -> local Ed25519 sign -> /agent/pay ($0.01 fx-brief)..."
+    );
+    const prepFxRes = await httpJson(baseUrl, "/api/x402/agent/prepare", {
+      method: "POST",
+      body: {
+        endpoint: "fx-brief",
+        smartAccountId,
+        contextRuleId: agentRuleId,
+        agentPublicKey: agentKp.publicKey(),
+      },
+    });
+    assert(
+      prepFxRes.status === 200 &&
+        prepFxRes.json?.ok === true &&
+        Boolean(prepFxRes.json?.preparedTxXdr) &&
+        Boolean(prepFxRes.json?.authEntryXdr),
+      `TEST 3a /prepare failed (${prepFxRes.status}): ${prepFxRes.text}`
+    );
+
+    const signedFxTxXdr = await signPreparedX402Locally({
+      prepared: prepFxRes.json,
+      smartAccountId,
+      contextRuleId: agentRuleId,
+      agentKp,
+      agentSignerScVal,
+    });
+
+    const payFxRes = await httpJson(baseUrl, "/api/x402/agent/pay", {
+      method: "POST",
+      body: {
+        endpoint: "fx-brief",
+        smartAccountId,
+        contextRuleId: agentRuleId,
+        signedTxXdr: signedFxTxXdr,
+        paymentRequiredHeader: prepFxRes.json.paymentRequiredHeader,
+      },
+    });
+    assert(
       payFxRes.status === 200 && payFxRes.json?.ok === true && payFxRes.json?.txHash,
-      `TEST 3a x402 payment failed (${payFxRes.status}): ${payFxRes.text}`
+      `TEST 3a zero-secret x402 payment failed (${payFxRes.status}): ${payFxRes.text}`
     );
     assert(payFxRes.json.paidData?.briefType === "meridian-fx-brief", "Missing live FX brief payload!");
     assert(payFxRes.json.paidData?.assets?.USDC?.healthy === true, "FX brief USDC oracle not healthy!");
     assert(payFxRes.json.paidData?.assets?.EURC?.healthy === true, "FX brief EURC oracle not healthy!");
     assert(payFxRes.json.paidData?.assets?.XLM?.healthy === true, "FX brief XLM oracle not healthy!");
     recordTx(
-      `TEST 3a (CROWN JEWEL): Live x402 $0.01 fx-brief Settled From 0-XLM Smart Account via ${payFxRes.json.facilitatorMode}`,
+      `TEST 3a (CROWN JEWEL / ZERO-SECRET): Live x402 $0.01 fx-brief Settled From 0-XLM Smart Account via ${payFxRes.json.facilitatorMode}`,
       payFxRes.json.txHash,
       `payer=${payFxRes.json.payer}, payTo=${payFxRes.json.payTo}, amount=0.01 USDC, USDC=$${payFxRes.json.paidData.assets.USDC.medianPriceUsd.toFixed(6)}, EURC=$${payFxRes.json.paidData.assets.EURC.medianPriceUsd.toFixed(6)}`
     );
@@ -674,36 +772,83 @@ async function main() {
     );
 
     // 3c: Over Per-Tx Cap Refusal ($0.02 yield-brief > $0.015 cap -> #4019 PerTxCapExceeded, ZERO paidData!)
-    const overCapRes = await httpJson(baseUrl, "/api/x402/agent/pay", {
+    // First prove /agent/prepare fails closed BEFORE signing!
+    const overCapPrepRes = await httpJson(baseUrl, "/api/x402/agent/prepare", {
       method: "POST",
       body: {
         endpoint: "yield-brief",
         smartAccountId,
         contextRuleId: agentRuleId,
-        agentSecretKey: agentKp.secret(),
+        agentPublicKey: agentKp.publicKey(),
       },
     });
     assert(
-      overCapRes.status === 402 &&
-        overCapRes.json?.ok === false &&
-        overCapRes.json?.stage === "on_chain_policy_refused" &&
-        overCapRes.json?.errorCode === 4019 &&
-        overCapRes.json?.errorName === "PerTxCapExceeded" &&
-        !overCapRes.json?.paidData,
-      `TEST 3c expected #4019 PerTxCapExceeded refusal, got (${overCapRes.status}): ${overCapRes.text}`
+      overCapPrepRes.status === 402 &&
+        overCapPrepRes.json?.ok === false &&
+        overCapPrepRes.json?.stage === "on_chain_policy_refused" &&
+        overCapPrepRes.json?.errorCode === 4019 &&
+        overCapPrepRes.json?.errorName === "PerTxCapExceeded" &&
+        !overCapPrepRes.json?.paidData,
+      `TEST 3c (/prepare) expected #4019 PerTxCapExceeded refusal, got (${overCapPrepRes.status}): ${overCapPrepRes.text}`
     );
     console.log(
-      `  [PASS TEST 3c] $0.02 yield-brief (> $0.015 cap) REFUSED on-chain: #4019 PerTxCapExceeded (paidData never served)`
+      `  [PASS TEST 3c-prepare] $0.02 yield-brief (> $0.015 cap) REFUSED fail-closed BEFORE signing: #4019 PerTxCapExceeded`
     );
 
-    // Also prove remote x402 facilitator itself rejects if client pre-sim check is bypassed!
+    // Next prove browser-signed /agent/pay ALSO enforces #4019 on-chain AND remote facilitator rejects!
+    const overCapBypassPrep = await httpJson(baseUrl, "/api/x402/agent/prepare", {
+      method: "POST",
+      body: {
+        endpoint: "yield-brief",
+        smartAccountId,
+        contextRuleId: agentRuleId,
+        agentPublicKey: agentKp.publicKey(),
+        bypassClientSimCheck: true,
+      },
+    });
+    assert(
+      overCapBypassPrep.status === 200 && overCapBypassPrep.json?.ok === true,
+      `TEST 3c bypass prepare failed (${overCapBypassPrep.status}): ${overCapBypassPrep.text}`
+    );
+    const signedOverCapXdr = await signPreparedX402Locally({
+      prepared: overCapBypassPrep.json,
+      smartAccountId,
+      contextRuleId: agentRuleId,
+      agentKp,
+      agentSignerScVal,
+    });
+
+    const overCapEnforcedRes = await httpJson(baseUrl, "/api/x402/agent/pay", {
+      method: "POST",
+      body: {
+        endpoint: "yield-brief",
+        smartAccountId,
+        contextRuleId: agentRuleId,
+        signedTxXdr: signedOverCapXdr,
+        paymentRequiredHeader: overCapBypassPrep.json.paymentRequiredHeader,
+      },
+    });
+    assert(
+      overCapEnforcedRes.status === 402 &&
+        overCapEnforcedRes.json?.ok === false &&
+        overCapEnforcedRes.json?.stage === "on_chain_policy_refused" &&
+        overCapEnforcedRes.json?.errorCode === 4019 &&
+        overCapEnforcedRes.json?.errorName === "PerTxCapExceeded" &&
+        !overCapEnforcedRes.json?.paidData,
+      `TEST 3c (enforced signedTxXdr) expected #4019 PerTxCapExceeded, got (${overCapEnforcedRes.status}): ${overCapEnforcedRes.text}`
+    );
+    console.log(
+      `  [PASS TEST 3c-enforced] Signed $0.02 yield-brief REFUSED by enforcing simulation: #4019 PerTxCapExceeded (paidData never served)`
+    );
+
     const overCapRemoteRes = await httpJson(baseUrl, "/api/x402/agent/pay", {
       method: "POST",
       body: {
         endpoint: "yield-brief",
         smartAccountId,
         contextRuleId: agentRuleId,
-        agentSecretKey: agentKp.secret(),
+        signedTxXdr: signedOverCapXdr,
+        paymentRequiredHeader: overCapBypassPrep.json.paymentRequiredHeader,
         bypassClientSimCheck: true,
       },
     });
@@ -715,7 +860,7 @@ async function main() {
       `TEST 3c (remote facilitator) expected 402 facilitator_rejected, got (${overCapRemoteRes.status}): ${overCapRemoteRes.text}`
     );
     console.log(
-      `  [PASS TEST 3c-remote] Bypassed client sim -> LIVE ${x402Info.facilitator.mode} facilitator ALSO rejected over-cap payment (402)!`
+      `  [PASS TEST 3c-remote] Bypassed client sim -> LIVE ${x402Info.facilitator.mode} facilitator ALSO rejected signed over-cap payment (402)!`
     );
 
     // 3d: Instant Revoke via Gasless Relayer + Post-Revoke Refusal (#4009 PolicyRevoked, ZERO paidData!)
@@ -736,7 +881,38 @@ async function main() {
       `smartAccount=${smartAccountId}, ruleId=${agentRuleId}`
     );
 
-    const postRevokeRes = await httpJson(baseUrl, "/api/x402/agent/pay", {
+    // Poll briefly if RPC replica trails revoke by 1 ledger
+    let postRevokePrepRes = null;
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      postRevokePrepRes = await httpJson(baseUrl, "/api/x402/agent/prepare", {
+        method: "POST",
+        body: {
+          endpoint: "fx-brief",
+          smartAccountId,
+          contextRuleId: agentRuleId,
+          agentPublicKey: agentKp.publicKey(),
+        },
+      });
+      if (postRevokePrepRes.status === 402 && postRevokePrepRes.json?.errorCode === 4009) {
+        break;
+      }
+      if (attempt < 4) await new Promise((r) => setTimeout(r, 1_500));
+    }
+    assert(
+      postRevokePrepRes.status === 402 &&
+        postRevokePrepRes.json?.ok === false &&
+        postRevokePrepRes.json?.stage === "on_chain_policy_refused" &&
+        postRevokePrepRes.json?.errorCode === 4009 &&
+        postRevokePrepRes.json?.errorName === "PolicyRevoked" &&
+        !postRevokePrepRes.json?.paidData,
+      `TEST 3d (/prepare) expected #4009 PolicyRevoked refusal, got (${postRevokePrepRes.status}): ${postRevokePrepRes.text}`
+    );
+    console.log(
+      `  [PASS TEST 3d-prepare] Post-revoke $0.01 fx-brief REFUSED BEFORE signing: #4009 PolicyRevoked (paidData never served)`
+    );
+
+    // Also verify CLI backward-compatible mode refuses #4009 cleanly
+    const postRevokeCliRes = await httpJson(baseUrl, "/api/x402/agent/pay", {
       method: "POST",
       body: {
         endpoint: "fx-brief",
@@ -746,22 +922,22 @@ async function main() {
       },
     });
     assert(
-      postRevokeRes.status === 402 &&
-        postRevokeRes.json?.ok === false &&
-        postRevokeRes.json?.stage === "on_chain_policy_refused" &&
-        postRevokeRes.json?.errorCode === 4009 &&
-        postRevokeRes.json?.errorName === "PolicyRevoked" &&
-        !postRevokeRes.json?.paidData,
-      `TEST 3d expected #4009 PolicyRevoked refusal, got (${postRevokeRes.status}): ${postRevokeRes.text}`
+      postRevokeCliRes.status === 402 &&
+        postRevokeCliRes.json?.ok === false &&
+        postRevokeCliRes.json?.stage === "on_chain_policy_refused" &&
+        postRevokeCliRes.json?.errorCode === 4009 &&
+        postRevokeCliRes.json?.errorName === "PolicyRevoked" &&
+        !postRevokeCliRes.json?.paidData,
+      `TEST 3d (CLI compat) expected #4009 PolicyRevoked refusal, got (${postRevokeCliRes.status}): ${postRevokeCliRes.text}`
     );
     console.log(
-      `  [PASS TEST 3d] Post-revoke $0.01 fx-brief REFUSED on-chain: #4009 PolicyRevoked (paidData never served)`
+      `  [PASS TEST 3d-cli] CLI-compat post-revoke $0.01 fx-brief ALSO refused on-chain: #4009 PolicyRevoked`
     );
 
     // ------------------------------------------------------------------------
-    // TEST 4: Live RPC Indexer & CAP-84 `to_muxed_id` Scanner
+    // TEST 4: Live RPC Indexer, CAP-84 `to_muxed_id` Scanner, Idempotency & Counts Math
     // ------------------------------------------------------------------------
-    console.log("\n--- [TEST 4] Live RPC Indexer, CAP-84 W... Payment & to_muxed_id Scanner ---");
+    console.log("\n--- [TEST 4] Live RPC Indexer, CAP-84 W... Payment, Idempotency & Invoice Counts ---");
 
     const invAmount = 2_000_000n; // 0.20 Circle USDC
     const createInvRes = await invokeSmartAccountViaRelayer({
@@ -789,24 +965,52 @@ async function main() {
       `owner=${smartAccountId}, expected=0.20 USDC`
     );
 
-    // Fetch invoice list to obtain the live CAP-84 W... address
-    const invBeforeRes = await httpJson(baseUrl, `/api/invoices/${smartAccountId}`);
+    // Fetch invoice list to obtain the live CAP-84 W... address (poll briefly for replica sync)
+    let invBeforeRes = null;
+    let targetInvBefore = null;
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      invBeforeRes = await httpJson(baseUrl, `/api/invoices/${smartAccountId}`);
+      if (invBeforeRes.status === 200 && invBeforeRes.json?.ok === true) {
+        targetInvBefore = invBeforeRes.json.data.invoices.find((i) => i.id === invoiceId);
+        if (targetInvBefore) break;
+      }
+      if (attempt < 5) await new Promise((r) => setTimeout(r, 1_500));
+    }
     assert(invBeforeRes.status === 200 && invBeforeRes.json?.ok === true, `GET /api/invoices before pay failed: ${invBeforeRes.text}`);
-    const targetInvBefore = invBeforeRes.json.data.invoices.find((i) => i.id === invoiceId);
     assert(
       targetInvBefore && targetInvBefore.muxedAddress.startsWith("W") && StrKey.isValidMuxedContract(targetInvBefore.muxedAddress),
       `Missing valid CAP-84 W... address on invoice #${invoiceId}`
     );
+    // Assert mutually-exclusive counts before payment
+    const beforeData = invBeforeRes.json.data;
+    assert(
+      beforeData.openCount === 1 &&
+        beforeData.awaitingPaymentCount === 1 &&
+        beforeData.readyToReconcileCount === 0 &&
+        beforeData.paidCount === 0 &&
+        beforeData.cancelledCount === 0 &&
+        beforeData.openCount + beforeData.readyToReconcileCount + beforeData.paidCount + beforeData.cancelledCount ===
+          beforeData.totalInvoices,
+      `Invoice counts before payment do not sum cleanly: ${JSON.stringify(beforeData)}`
+    );
+    assert(
+      targetInvBefore.paymentLedger === null && targetInvBefore.reconciledLedger === null,
+      `Expected null paymentLedger/reconciledLedger before payment`
+    );
     const muxedW = targetInvBefore.muxedAddress;
     console.log(`  [CAP-84] Invoice #${invoiceId} W... address: ${muxedW}`);
 
-    // Have a REAL remote client G-account pay W... via POST /api/faucet/pay-invoice
+    // Have a REAL remote client G-account pay W... via POST /api/faucet/pay-invoice WITH idempotencyKey
+    const payIdempotencyKey = `phase3-e2e-inv-${invoiceId}`;
     const payInvRes = await httpJson(baseUrl, "/api/faucet/pay-invoice", {
       method: "POST",
-      body: { targetAddress: muxedW, amountUsdc: "0.20" },
+      body: { targetAddress: muxedW, amountUsdc: "0.20", idempotencyKey: payIdempotencyKey },
     });
     assert(
-      payInvRes.status === 200 && payInvRes.json?.success === true && payInvRes.json?.isMuxedContract === true,
+      payInvRes.status === 200 &&
+        payInvRes.json?.success === true &&
+        payInvRes.json?.isMuxedContract === true &&
+        payInvRes.json?.idempotentReplay === false,
       `POST /api/faucet/pay-invoice failed (${payInvRes.status}): ${payInvRes.text}`
     );
     const muxedPayTxHash = payInvRes.json.transferTxHash;
@@ -814,6 +1018,31 @@ async function main() {
       `TEST 4: Remote Client Direct Circle USDC Payment to CAP-84 W... (Invoice #${invoiceId})`,
       muxedPayTxHash,
       `client=${payInvRes.json.clientPublicKey}, to=${muxedW}, amount=0.20 USDC`
+    );
+
+    // Retry with the SAME idempotencyKey AND retry via fallback (targetAddress, amountUsdc) -> MUST return exact same txHash!
+    const replayByKey = await httpJson(baseUrl, "/api/faucet/pay-invoice", {
+      method: "POST",
+      body: { targetAddress: muxedW, amountUsdc: "0.20", idempotencyKey: payIdempotencyKey },
+    });
+    assert(
+      replayByKey.status === 200 &&
+        replayByKey.json?.idempotentReplay === true &&
+        replayByKey.json?.transferTxHash === muxedPayTxHash,
+      `Idempotency replay by explicit key failed: ${replayByKey.text}`
+    );
+    const replayByFallback = await httpJson(baseUrl, "/api/faucet/pay-invoice", {
+      method: "POST",
+      body: { targetAddress: muxedW, amountUsdc: "0.2000000" },
+    });
+    assert(
+      replayByFallback.status === 200 &&
+        replayByFallback.json?.idempotentReplay === true &&
+        replayByFallback.json?.transferTxHash === muxedPayTxHash,
+      `Idempotency replay by (targetAddress, amountUsdc) fallback failed: ${replayByFallback.text}`
+    );
+    console.log(
+      `  [PASS TEST 4-Idempotency] Retries by explicit key & (W..., amount) replayed exact txHash=${muxedPayTxHash} (0 duplicate payments!)`
     );
 
     // Scan via GET /api/invoices/:owner and assert live RPC getEvents matched to_muxed_id === invoiceId + EXACT txHash!
@@ -849,11 +1078,25 @@ async function main() {
         targetInvAfter.detectedOnChain === true &&
         targetInvAfter.readyForReconciliation === true &&
         targetInvAfter.latestMuxedEvent?.toMuxedId === invoiceId &&
-        targetInvAfter.latestMuxedEvent?.txHash === muxedPayTxHash,
+        targetInvAfter.latestMuxedEvent?.txHash === muxedPayTxHash &&
+        targetInvAfter.paymentLedger === targetInvAfter.latestMuxedEvent.ledger &&
+        targetInvAfter.reconciledLedger === null,
       `Live RPC getEvents scanner did not match to_muxed_id=${invoiceId} tx=${muxedPayTxHash}: ${JSON.stringify(targetInvAfter)}`
     );
+    const afterData = invAfterRes.json.data;
+    assert(
+      afterData.openCount === 0 &&
+        afterData.awaitingPaymentCount === 0 &&
+        afterData.readyToReconcileCount === 1 &&
+        afterData.paidCount === 0 &&
+        afterData.cancelledCount === 0 &&
+        afterData.openCount + afterData.readyToReconcileCount + afterData.paidCount + afterData.cancelledCount ===
+          afterData.totalInvoices,
+      `Invoice counts after payment are not mutually exclusive: ${JSON.stringify(afterData)}`
+    );
     console.log(
-      `  [PASS TEST 4-Invoices] Live RPC getEvents detected to_muxed_id=${invoiceId} with EXACT txHash=${muxedPayTxHash} (state=${targetInvAfter.reconciliationState})`
+      `  [PASS TEST 4-Invoices] Live RPC getEvents detected to_muxed_id=${invoiceId} with EXACT txHash=${muxedPayTxHash}, ` +
+        `paymentLedger=${targetInvAfter.paymentLedger}, reconciledLedger=null, counts=(open=0, ready=1, paid=0, total=1)`
     );
 
     // Check GET /api/account/:smartAccount/summary (retry briefly if load-balanced replica lags 1 ledger)

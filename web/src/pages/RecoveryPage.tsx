@@ -1,8 +1,10 @@
 import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
   Check,
   CheckCircle2,
+  Coins,
   Copy,
   Cpu,
   Fingerprint,
@@ -109,6 +111,7 @@ export function RecoveryPage() {
     createPasskeyAccount,
     connectPasskeyAccount,
     connectVarial,
+    fundActiveAccount,
     updateActiveAccount,
     executeSmartAccountCall,
     refreshSummary,
@@ -138,7 +141,7 @@ export function RecoveryPage() {
 
   // Passkey & Varial state
   const [passkeyName, setPasskeyName] = useState<string>("meridian-owner");
-  const [passkeyBusy, setPasskeyBusy] = useState<"create" | "connect" | null>(
+  const [passkeyBusy, setPasskeyBusy] = useState<"create" | "connect" | "fund" | null>(
     null
   );
   const [varialBusy, setVarialBusy] = useState<boolean>(false);
@@ -434,13 +437,16 @@ export function RecoveryPage() {
     setPasskeyBusy("create");
     setNotice(null);
     try {
-      const { account, deployTxHash } = await createPasskeyAccount(
-        passkeyName.trim() || "meridian-owner"
-      );
+      const { account, deployTxHash, fundResult, fundWarning } =
+        await createPasskeyAccount(passkeyName.trim() || "meridian-owner");
       setNotice({
-        tone: "success",
-        title: "WebAuthn Passkey Smart Account Deployed",
-        message: `Your hardware-backed secp256r1 Passkey Smart Account (${account.contractId.slice(0, 8)}...) is live on Stellar Testnet via /api/relayer.`,
+        tone: fundWarning ? "warning" : "success",
+        title: fundWarning
+          ? "WebAuthn Passkey Smart Account Deployed (Funding Pending)"
+          : "WebAuthn Passkey Smart Account Deployed & Funded",
+        message: fundWarning
+          ? `Your Passkey Smart Account (${account.contractId.slice(0, 8)}...) is live and your previous account stays saved in the Account Switcher. Auto-funding warning: ${fundWarning} — click +15 USDC below to fund.`
+          : `Your hardware-backed Passkey Smart Account (${account.contractId.slice(0, 8)}...) is live on Stellar Testnet and auto-funded with ${fundResult?.usdcAmount ?? "15"} Testnet USDC. Your previous account remains saved in the topbar Account Switcher.`,
         txHash: deployTxHash,
       });
     } catch (err) {
@@ -451,6 +457,32 @@ export function RecoveryPage() {
           err instanceof Error
             ? err.message
             : "WebAuthn prompt cancelled or unavailable in this browser.",
+      });
+    } finally {
+      setPasskeyBusy(null);
+    }
+  };
+
+  const handleFundPasskeyAccount = async () => {
+    setPasskeyBusy("fund");
+    setNotice(null);
+    try {
+      const res = await fundActiveAccount("15");
+      setNotice({
+        tone: "success",
+        title: `Funded ${res.usdcAmount} Testnet Circle USDC`,
+        message: `Added ${res.usdcAmount} real Circle Testnet USDC to your active Passkey Smart Account.`,
+        txHash: res.transferTx,
+        explorerUrl: res.explorerUrls.transfer,
+      });
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        title: "Testnet USDC funding failed",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Could not fund Passkey Smart Account via /api/faucet/fund-account.",
       });
     } finally {
       setPasskeyBusy(null);
@@ -498,13 +530,19 @@ export function RecoveryPage() {
   };
 
   const rules = summary?.smartAccount.rules ?? [];
+  const activeUsdcBalanceRaw = BigInt(summary?.balances.USDC.raw ?? "0");
+  const showPasskeyTopUp = Boolean(
+    activeAccount?.mode === "passkey" &&
+      summary &&
+      activeUsdcBalanceRaw === 0n
+  );
 
   return (
     <div className="space-y-6">
       <PageHeader
         eyebrow="Security · Protocol 30 CAP-87 Post-Quantum Recovery"
         title="Signers, Passkeys & ML-DSA-65 Recovery"
-        subtitle="Inspect every OpenZeppelin v0.8.0 context rule on your Smart Account, manage hardware Passkeys or Varial Wallet, and execute live NIST FIPS-204 ML-DSA-65 post-quantum recovery transfers."
+        subtitle="Manage your Smart Account signers, hardware Passkeys, optional Varial Wallet detection, and live NIST FIPS-204 ML-DSA-65 post-quantum recovery transfers."
         badge={
           summary?.smartAccount.hasPqRecoverySigner ? (
             <StatusBadge variant="emerald" dot>
@@ -561,8 +599,8 @@ export function RecoveryPage() {
 
       {/* Section 1: Protocol 30 CAP-87 ML-DSA-65 Post-Quantum Recovery Card */}
       <Card
-        title="Protocol 30 CAP-87 ML-DSA-65 Post-Quantum Recovery"
-        subtitle="Generate a real NIST FIPS-204 ML-DSA-65 keypair in browser, register its 32-byte sha256(pk) commitment on your Smart Account, and sign a live Circle USDC transfer exclusively with ML-DSA-65."
+        title="Quantum-Resistant Recovery (ML-DSA-65)"
+        subtitle="Generate a NIST FIPS-204 ML-DSA-65 keypair in your browser, activate it on your Smart Account, and authorize a live Circle USDC transfer exclusively with ML-DSA-65."
         headerAction={
           <AddressPill
             label="Verifier"
@@ -577,12 +615,11 @@ export function RecoveryPage() {
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Step 1 · Generate Real FIPS-204 ML-DSA-65 Keypair
+                  Step 1 · Generate Post-Quantum Keypair (ML-DSA-65)
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Runs <code className="text-slate-700">@noble/post-quantum</code>{" "}
-                  locally in your browser (1,952-byte public key · 3,309-byte
-                  signature · context{" "}
+                  Generates a real NIST FIPS-204 ML-DSA-65 keypair locally in your browser
+                  (1,952-byte public key · 3,309-byte signature · context{" "}
                   <code className="text-slate-700">
                     &ldquo;{new TextDecoder().decode(MLDSA_CONTEXT)}&rdquo;
                   </code>
@@ -656,12 +693,12 @@ export function RecoveryPage() {
             ) : null}
           </div>
 
-          {/* Step 2: Register External Signer On-Chain */}
+          {/* Step 2: Activate Quantum-Resistant Recovery */}
           <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Step 2 · Register Signer::External(MLDSA_VERIFIER_ID, sha256(pk))
+                  Step 2 · Activate Quantum-Resistant Recovery
                 </h3>
                 {isLocalKeyRegisteredOnChain ? (
                   <StatusBadge variant="emerald" dot>
@@ -670,13 +707,15 @@ export function RecoveryPage() {
                 ) : null}
               </div>
               <p className="text-xs leading-relaxed text-slate-500">
-                Calls <code className="text-slate-700">add_context_rule</code>{" "}
-                gaslessly via your owner rule. Storing the 32-byte hash stays
-                inside OpenZeppelin&apos;s 256-byte{" "}
-                <code className="text-slate-700">MAX_EXTERNAL_KEY_SIZE</code>{" "}
-                while the 5,261-byte wire payload (`pk || sig`) is verified
-                natively by Soroban Protocol 30{" "}
-                <code className="text-slate-700">ml_dsa_65_verify</code>.
+                Registers your 32-byte ML-DSA-65 public-key commitment on your Smart
+                Account gaslessly so future recovery transfers are verified natively
+                on Stellar Protocol 30.{" "}
+                <Link
+                  to="/docs"
+                  className="font-medium text-[#1E3A8A] hover:underline"
+                >
+                  Deep ML-DSA-65 specs in Docs →
+                </Link>
               </p>
             </div>
             <Button
@@ -688,24 +727,24 @@ export function RecoveryPage() {
               onClick={() => void handleRegisterPqRule()}
             >
               {isLocalKeyRegisteredOnChain
-                ? `Registered (Rule #${effectiveMldsaRuleId})`
-                : "Register PQ Signer"}
+                ? `Activated (Rule #${effectiveMldsaRuleId})`
+                : "Activate Recovery Key"}
             </Button>
           </div>
 
-          {/* Step 3: Execute Real Post-Quantum Authorized USDC Transfer */}
+          {/* Step 3: Test Post-Quantum USDC Transfer */}
           <form
             onSubmit={handleExecutePqTransfer}
             className="space-y-4 rounded-xl border border-indigo-200/80 bg-indigo-50/30 p-4"
           >
             <div className="space-y-1">
               <h3 className="text-sm font-semibold text-slate-900">
-                Step 3 · Execute Real Post-Quantum Authorized Circle USDC Transfer
+                Step 3 · Test Post-Quantum USDC Transfer
               </h3>
               <p className="text-xs leading-relaxed text-slate-600">
-                Signs a live Circle USDC SAC transfer from your Smart Account{" "}
-                <strong>exclusively</strong> with your 3,309-byte ML-DSA-65
-                signature (zero Ed25519 or Passkey signatures attached).
+                Signs a live Circle USDC transfer from your Smart Account{" "}
+                <strong>exclusively</strong> with your ML-DSA-65 recovery key (no
+                Ed25519 or Passkey signatures attached).
               </p>
             </div>
 
@@ -812,8 +851,8 @@ export function RecoveryPage() {
 
       {/* Section 2: Active Smart Account Context Rules & Signers */}
       <Card
-        title="Active Smart Account Context Rules & Signers"
-        subtitle="Introspected live from OpenZeppelin v0.8.0 get_context_rules_count() and get_context_rule(id)."
+        title="Active Smart Account Signers & Rules"
+        subtitle="Live context rules, authorized signers, and spending policies configured on your Smart Account."
         headerAction={
           summary ? (
             <div className="flex flex-wrap items-center gap-1.5">
@@ -993,7 +1032,7 @@ export function RecoveryPage() {
       <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
         {/* WebAuthn Passkey Smart Account */}
         <Card
-          title="WebAuthn Passkey Smart Account (SmartAccountKit)"
+          title="WebAuthn Passkey Smart Account (Optional)"
           subtitle="Hardware-backed secp256r1 passkey (TouchID / FaceID / Windows Hello) deployed gaslessly via /api/relayer."
           headerAction={
             <StatusBadge
@@ -1005,6 +1044,15 @@ export function RecoveryPage() {
           }
         >
           <form onSubmit={handleCreatePasskey} className="space-y-4">
+            <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/50 p-3 text-xs leading-relaxed text-slate-700">
+              <strong className="font-semibold text-slate-900">
+                Non-displacing &amp; Auto-Funded:
+              </strong>{" "}
+              Creating a Passkey Smart Account keeps your existing account saved in the
+              topbar <strong>Account Switcher</strong> so you are never stranded, and
+              auto-funds the new Passkey account with <strong>15 Testnet USDC</strong>.
+            </div>
+
             <div className="min-w-0">
               <label
                 htmlFor="passkey-username"
@@ -1044,6 +1092,19 @@ export function RecoveryPage() {
               >
                 Connect Existing Passkey
               </Button>
+              {showPasskeyTopUp ? (
+                <Button
+                  type="button"
+                  variant="emerald"
+                  size="sm"
+                  loading={passkeyBusy === "fund"}
+                  disabled={passkeyBusy !== null || accountActionBusy}
+                  icon={<Coins className="h-3.5 w-3.5" />}
+                  onClick={() => void handleFundPasskeyAccount()}
+                >
+                  +15 USDC
+                </Button>
+              ) : null}
             </div>
 
             <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-slate-500">
@@ -1059,7 +1120,7 @@ export function RecoveryPage() {
         {/* Varial / Freighter External Wallet */}
         <Card
           title="Varial Wallet (@stellar/varial-sdk)"
-          subtitle="Optional browser extension detection & public-key connection for classic Stellar signers."
+          subtitle="Optional browser extension detection & public-key read only (not browser transaction signing)."
           headerAction={
             <StatusBadge
               variant={
@@ -1109,13 +1170,14 @@ export function RecoveryPage() {
               >
                 {varialWallet.connected
                   ? "Reconnect Varial Wallet"
-                  : "Detect & Connect Varial Wallet"}
+                  : "Detect & Read Varial Public Key"}
               </Button>
             </div>
 
             <p className="text-[11px] leading-relaxed text-slate-500">
-              No browser extension is required to use Meridian — Passkey and
-              gasless Testnet Smart Accounts run natively in-browser.
+              Varial Wallet support is strictly optional extension detection and public-key
+              read only (no browser transaction signing). Default Gasless Testnet Ed25519 and
+              optional Passkey Smart Accounts sign natively in-browser.
             </p>
           </div>
         </Card>

@@ -20,6 +20,7 @@ import {
   Keypair,
   Operation,
   StrKey,
+  Transaction,
   TransactionBuilder,
   authorizeEntry,
   hash,
@@ -32,9 +33,12 @@ import {
 import { LocalStorageAdapter, SmartAccountKit } from "smart-account-kit";
 import * as varialSdk from "@stellar/varial-sdk";
 import {
+  payX402ViaAgent,
+  prepareX402ViaAgent,
   submitRelayer,
   type HealthData,
   type ProofManifestData,
+  type X402AgentPayResponse,
 } from "./api";
 
 export const EXPLORER_BASE = "https://stellar.expert/explorer/testnet";
@@ -1391,7 +1395,7 @@ export function buildSwapAndPayCall(params: {
   const tokenIn = params.tokenInSac ?? contracts.usdcSac;
   const tokenOut = params.tokenOutSac ?? contracts.eurcSac;
   const deadline =
-    params.deadlineUnixSecs ?? Math.floor(Date.now() / 1000) + 3600;
+    params.deadlineUnixSecs ?? Math.floor(Date.now() / 1000) + 600;
 
   return {
     contractId: params.useParityRouter
@@ -1431,4 +1435,241 @@ export function buildUsdcTransferCall(params: {
       nativeToScVal(params.amountStroops, { type: "i128" }),
     ],
   };
+}
+
+// ============================================================================
+// Zero-Secret Browser-Side x402 Agent AuthEntry Signing (BUG 9)
+// ============================================================================
+
+export interface SignX402AuthEntryInBrowserParams {
+  smartAccountId: string;
+  contextRuleId: number;
+  agentSecret: string;
+  preparedTxXdr: string;
+  authEntryXdr: string;
+  signatureExpirationLedger: number;
+  networkPassphrase?: string;
+  ed25519VerifierId?: string;
+  maxTimeoutSeconds?: number;
+  contracts?: MeridianContracts;
+}
+
+export interface SignX402AuthEntryInBrowserResult {
+  signedAuthEntryXdr: string;
+  signedTxXdr: string;
+  agentPublicKey: string;
+}
+
+/**
+ * Signs a prepared Soroban `SorobanAuthorizationEntry` locally in the browser using
+ * the ephemeral Ed25519 agent session key (`S...`) with OpenZeppelin v0.8.0
+ * `AuthDigestPreimage` + `AuthPayload`, and rebuilds the signed transaction XDR.
+ *
+ * The agent secret NEVER leaves the browser.
+ */
+export async function signX402AuthEntryInBrowser(
+  params: SignX402AuthEntryInBrowserParams
+): Promise<SignX402AuthEntryInBrowserResult> {
+  const contracts = params.contracts ?? STELLAR_TESTNET_DEFAULTS;
+  const networkPassphrase =
+    params.networkPassphrase || contracts.networkPassphrase;
+  const verifierId = params.ed25519VerifierId || contracts.ozEd25519Verifier;
+
+  if (!StrKey.isValidContract(params.smartAccountId)) {
+    throw new Error(
+      `Invalid smartAccountId "${params.smartAccountId}": must be a C... contract address`
+    );
+  }
+  if (!StrKey.isValidEd25519SecretSeed(params.agentSecret)) {
+    throw new Error(
+      "Valid Ed25519 agent session secret is required for browser-side x402 signing."
+    );
+  }
+
+  const agentKp = Keypair.fromSecret(params.agentSecret);
+  const agentSignerScVal = externalSignerScVal(
+    verifierId,
+    agentKp.rawPublicKey()
+  );
+
+  const rawEntry = xdr.SorobanAuthorizationEntry.fromXdr(
+    params.authEntryXdr,
+    "base64"
+  );
+  const entryInfo = inspectAuthEntry(rawEntry);
+  if (entryInfo.address !== params.smartAccountId) {
+    throw new Error(
+      `Prepared x402 auth entry targets ${entryInfo.address}, expected Smart Account ${params.smartAccountId}`
+    );
+  }
+
+  const numContexts = countInvocationContexts(rawEntry.rootInvocation);
+  const contextRuleIds = Array<number>(numContexts).fill(params.contextRuleId);
+
+  const signedEntry = await authorizeEntry(
+    rawEntry,
+    async (_preimage, signaturePayload) => {
+      const preimageScVal = buildAuthDigestPreimageScVal(
+        params.smartAccountId,
+        signaturePayload,
+        contextRuleIds
+      );
+      const authDigest = hash(preimageScVal.toXdr());
+      const signatureScVal = buildAuthPayloadScVal(contextRuleIds, [
+        { signerScVal: agentSignerScVal, sigBytes: agentKp.sign(authDigest) },
+      ]);
+      return { signatureScVal };
+    },
+    params.signatureExpirationLedger,
+    networkPassphrase
+  );
+
+  const parsedTx = TransactionBuilder.fromXDR(
+    params.preparedTxXdr,
+    networkPassphrase
+  );
+  if (!(parsedTx instanceof Transaction) || parsedTx.operations.length === 0) {
+    throw new Error(
+      "Prepared x402 transaction XDR must be a non-empty Stellar Transaction."
+    );
+  }
+
+  const firstOp = parsedTx.operations[0];
+  if (
+    firstOp.type !== "invokeHostFunction" ||
+    !("func" in firstOp) ||
+    !firstOp.func
+  ) {
+    throw new Error(
+      "Prepared x402 transaction XDR must contain an invokeHostFunction operation."
+    );
+  }
+
+  const seqBig = BigInt(parsedTx.sequence);
+  const seqBefore = seqBig > 0n ? (seqBig - 1n).toString() : "0";
+  const builder = new TransactionBuilder(
+    new Account(parsedTx.source, seqBefore),
+    {
+      fee: parsedTx.fee || BASE_FEE,
+      networkPassphrase,
+      ...(parsedTx.timeBounds ? { timebounds: parsedTx.timeBounds } : {}),
+    }
+  ).addOperation(
+    Operation.invokeHostFunction({
+      func: firstOp.func,
+      auth: [signedEntry],
+    })
+  );
+
+  if (!parsedTx.timeBounds) {
+    builder.setTimeout(params.maxTimeoutSeconds ?? 60);
+  }
+
+  const signedTx = builder.build();
+
+  return {
+    signedAuthEntryXdr: signedEntry.toXdr("base64"),
+    signedTxXdr: signedTx.toXdr(),
+    agentPublicKey: agentKp.publicKey(),
+  };
+}
+
+export interface ExecuteBrowserSignedX402PayParams {
+  endpoint: "fx-brief" | "yield-brief" | string;
+  smartAccountId: string;
+  contextRuleId: number;
+  agentSecret: string;
+  contracts?: MeridianContracts;
+  maxAmountUsdc?: string | number;
+  bypassClientSimCheck?: boolean;
+}
+
+/**
+ * End-to-end ZERO-SECRET browser x402 payment helper:
+ * 1. Calls `POST /api/x402/agent/prepare` with public metadata only (never `agentSecret`).
+ * 2. Signs the prepared Soroban `AuthEntry` locally in the browser with `agentSecret`.
+ * 3. Submits ONLY `{ endpoint, smartAccountId, contextRuleId, signedTxXdr, paymentRequiredHeader }`
+ *    to `POST /api/x402/agent/pay` for enforcing simulation & live x402 facilitator settlement.
+ */
+export async function executeBrowserSignedX402Pay(
+  params: ExecuteBrowserSignedX402PayParams
+): Promise<X402AgentPayResponse> {
+  const contracts = params.contracts ?? STELLAR_TESTNET_DEFAULTS;
+  if (!StrKey.isValidEd25519SecretSeed(params.agentSecret)) {
+    throw new Error(
+      "Valid Ed25519 agent session secret is required for browser-side x402 signing."
+    );
+  }
+  const agentPublicKey = Keypair.fromSecret(params.agentSecret).publicKey();
+
+  const prep = await prepareX402ViaAgent({
+    endpoint: params.endpoint,
+    smartAccountId: params.smartAccountId,
+    contextRuleId: params.contextRuleId,
+    agentPublicKey,
+    ...(params.maxAmountUsdc !== undefined
+      ? { maxAmountUsdc: params.maxAmountUsdc }
+      : {}),
+    ...(params.bypassClientSimCheck !== undefined
+      ? { bypassClientSimCheck: params.bypassClientSimCheck }
+      : {}),
+  });
+
+  if (!prep.ok) {
+    return {
+      ok: false,
+      status: prep.status ?? 402,
+      stage: prep.stage,
+      payer: prep.payer ?? params.smartAccountId,
+      contextRuleId: prep.contextRuleId ?? params.contextRuleId,
+      payTo: prep.payTo,
+      asset: prep.asset,
+      amountStroops: prep.amountStroops,
+      amountUsdc: prep.amountUsdc,
+      paymentRequirements: prep.paymentRequirements ?? prep.requirements,
+      errorCode: prep.errorCode ?? null,
+      errorName: prep.errorName,
+      message: prep.message,
+      rawError: prep.rawError,
+      diagnostics: prep.diagnostics,
+      trace: prep.trace,
+    };
+  }
+
+  if (
+    !prep.preparedTxXdr ||
+    !prep.authEntryXdr ||
+    prep.signatureExpirationLedger === undefined
+  ) {
+    throw new Error(
+      "x402 prepare endpoint returned incomplete transaction data for browser signing."
+    );
+  }
+
+  const { signedTxXdr } = await signX402AuthEntryInBrowser({
+    smartAccountId: params.smartAccountId,
+    contextRuleId: params.contextRuleId,
+    agentSecret: params.agentSecret,
+    preparedTxXdr: prep.preparedTxXdr,
+    authEntryXdr: prep.authEntryXdr,
+    signatureExpirationLedger: prep.signatureExpirationLedger,
+    networkPassphrase: prep.networkPassphrase,
+    ed25519VerifierId: prep.ed25519VerifierId,
+    maxTimeoutSeconds: prep.maxTimeoutSeconds,
+    contracts,
+  });
+
+  return payX402ViaAgent({
+    endpoint: params.endpoint,
+    smartAccountId: params.smartAccountId,
+    contextRuleId: params.contextRuleId,
+    signedTxXdr,
+    paymentRequiredHeader: prep.paymentRequiredHeader,
+    ...(params.maxAmountUsdc !== undefined
+      ? { maxAmountUsdc: params.maxAmountUsdc }
+      : {}),
+    ...(params.bypassClientSimCheck !== undefined
+      ? { bypassClientSimCheck: params.bypassClientSimCheck }
+      : {}),
+  });
 }

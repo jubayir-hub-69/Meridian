@@ -124,7 +124,15 @@ async function handlePayInvoice(req, res) {
     const body = req.body ?? {};
     const targetAddress = body.targetAddress ?? body.muxedAddress ?? body.destination;
     const amountUsdc = body.amountUsdc ?? body.usdcAmount ?? body.amount ?? "1";
-    const result = await simulateRemoteClientInvoicePayment({ targetAddress, amountUsdc });
+    const headerKey = req.headers["idempotency-key"];
+    const idempotencyKey =
+      body.idempotencyKey ??
+      (typeof headerKey === "string" && headerKey.trim() ? headerKey.trim() : undefined);
+    const result = await simulateRemoteClientInvoicePayment({
+      targetAddress,
+      amountUsdc,
+      idempotencyKey,
+    });
     return res.status(200).json(result);
   } catch (err) {
     return sendErrorResponse(res, err);

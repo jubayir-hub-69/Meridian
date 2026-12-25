@@ -385,12 +385,13 @@ function ContractsReferenceGrid({
               ) : null}
             </div>
             <p className="text-xs leading-relaxed text-slate-700">
-              All 5 primary contracts are registered & WASM-published (v0.1.0) on
-              Stellar Registry{" "}
+              All 5 primary contracts are registered &amp; WASM-published (v0.1.0) in the{" "}
+              <code className="mono-num font-medium text-slate-900">unverified/</code>{" "}
+              namespace on Stellar Registry{" "}
               <span className="mono-num font-medium text-slate-900">
                 {truncateMiddle(registryId, 8, 6)}
               </span>
-              . SEP-58 archive ({sep58Files} files):{" "}
+              . SEP-58 baseline snapshot ({sep58Files} files):{" "}
               <span className="mono-num font-medium text-slate-900 break-all">
                 {truncateMiddle(sep58Sha, 14, 10)}
               </span>
@@ -820,7 +821,7 @@ export function DocsPage() {
       <PageHeader
         eyebrow="Technical Documentation"
         title="Meridian Architecture & Protocol 30 Docs"
-        subtitle="Complete developer and judge reference covering all 5 deployed Stellar Protocol 30 contracts, error codes (#4001–#7022), zero-event x402 agent policies, CAP-84 invoices, 16 live API routes, and honest MVP limits."
+        subtitle="Complete developer and judge reference covering all 5 deployed Stellar Protocol 30 contracts (unverified/ registry), contract-scoped error codes (#4001–#7022), zero-event x402 browser-signed agent policies, CAP-84 invoices, 16 core API routes (+ 3 faucet aliases), and honest MVP limits."
         badge={
           verifiedCount !== null ? (
             <StatusBadge variant="emerald" dot>

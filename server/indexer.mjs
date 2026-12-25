@@ -1281,6 +1281,12 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
         expiresAt: Number(inv.expires_at ?? 0),
         payer: inv.payer ? String(inv.payer) : null,
         paidLedger: inv.paid_ledger != null ? Number(inv.paid_ledger) : null,
+        paymentLedger: latestMuxedEvent?.ledger ?? null,
+        reconciledLedger:
+          receipt?.ledger ??
+          (status === "Paid" && inv.paid_ledger != null
+            ? Number(inv.paid_ledger)
+            : null),
         muxedAddress: muxedStrkey,
         sep7Uri: muxedStrkey
           ? buildSep7PaymentUri({
@@ -1319,6 +1325,19 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
     (ev) => !knownInvoiceIdSet.has(ev.toMuxedId)
   );
 
+  // Strictly mutually exclusive status buckets that ALWAYS sum to totalInvoices:
+  // awaitingPaymentCount + readyToReconcileCount + paidCount + cancelledCount === totalInvoices
+  const paidCount = validInvoices.filter((i) => i.status === "Paid").length;
+  const readyToReconcileCount = validInvoices.filter(
+    (i) => i.status === "Open" && i.readyForReconciliation
+  ).length;
+  const awaitingPaymentCount = validInvoices.filter(
+    (i) => i.status === "Open" && !i.readyForReconciliation
+  ).length;
+  const cancelledCount = validInvoices.filter(
+    (i) => i.status === "Cancelled"
+  ).length;
+
   return {
     ledger: network.sequence,
     data: {
@@ -1326,11 +1345,11 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
       invoiceRouterId: config.invoiceRouterId,
       invoiceRouterExplorerUrl: contractExplorerUrl(config.invoiceRouterId),
       totalInvoices: validInvoices.length,
-      openCount: validInvoices.filter((i) => i.status === "Open").length,
-      paidCount: validInvoices.filter((i) => i.status === "Paid").length,
-      readyToReconcileCount: validInvoices.filter(
-        (i) => i.readyForReconciliation
-      ).length,
+      openCount: awaitingPaymentCount,
+      awaitingPaymentCount,
+      paidCount,
+      readyToReconcileCount,
+      cancelledCount,
       invoices: validInvoices,
       detectedMuxedEventsCount: eventScan.muxedEvents.length,
       unmatchedMuxedEvents,

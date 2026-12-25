@@ -6,7 +6,8 @@
  *
  * Exposed routes:
  * - GET  /api/x402/info             -> Live merchant `payTo`, facilitator URL & `/supported` status, priced endpoint catalog
- * - POST /api/x402/agent/pay        -> Real Smart Account x402 negotiation (`402` -> signed AuthPayload -> facilitator settle -> `200 OK` + real Tx Hash OR decoded `MeridianAgentPolicy` refusal)
+ * - POST /api/x402/agent/prepare    -> Zero-secret x402 prepare (`402` -> recording sim + on-chain policy pre-flight -> unsigned `authEntryXdr` for in-browser signing)
+ * - POST /api/x402/agent/pay        -> Real Smart Account x402 settlement via browser-signed `signedTxXdr` OR `paymentSignatureHeader` (plus CLI-only `agentSecretKey` compat)
  * - GET  /api/x402/paid/fx-brief    -> x402 paid ($0.01 = 100_000 Circle USDC) live 3-oracle OracleGuard FX brief
  * - GET  /api/x402/paid/yield-brief -> x402 paid ($0.02 = 200_000 Circle USDC) live XOXNO Testnet lending yield brief
  */
@@ -21,7 +22,18 @@ import {
   getX402ServerInfo,
   initX402Server,
 } from "../x402-server.mjs";
-import { AGENT_POLICY_ERRORS, payX402FromSmartAccount } from "../x402-agent.mjs";
+import {
+  AGENT_POLICY_ERRORS,
+  payX402FromSmartAccount,
+  prepareX402ForSmartAccount,
+  settleSignedX402FromSmartAccount,
+  submitX402PaymentSignatureHeader,
+} from "../x402-agent.mjs";
+
+function sanitizeErrorMessage(err, fallback) {
+  const msg = err instanceof Error ? err.message : fallback;
+  return String(msg || fallback).replace(/\bS[A-Z2-7]{55}\b/g, "[REDACTED_SECRET]");
+}
 
 const ALLOWED_LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
@@ -119,9 +131,24 @@ export function createX402Router() {
     }
   });
 
-  // POST /api/x402/agent/pay — Execute real Smart Account x402 payment negotiation
-  router.post("/agent/pay", async (req, res) => {
+  // POST /api/x402/agent/prepare — Zero-secret browser signing step 1:
+  // Fetches live 402 PAYMENT-REQUIRED, builds + recording-simulates USDC_SAC.transfer,
+  // evaluates on-chain MeridianAgentPolicy fail-closed BEFORE signing (when !bypassClientSimCheck),
+  // and returns unsigned preparedTxXdr + authEntryXdr for local in-browser Ed25519 signing.
+  router.post("/agent/prepare", async (req, res) => {
     const body = req.body ?? {};
+
+    // Strictly reject any secret sent to the zero-secret prepare route
+    if (body.agentSecretKey !== undefined || body.agentSecret !== undefined) {
+      return res.status(400).json({
+        ok: false,
+        stage: "invalid_request",
+        error: "secret_not_allowed",
+        message:
+          "Do not transmit agentSecretKey to /api/x402/agent/prepare. Sign authEntryXdr locally in-browser and submit signedTxXdr to /api/x402/agent/pay.",
+      });
+    }
+
     const endpointInput = body.endpoint ?? body.url;
     const smartAccountId =
       typeof body.smartAccountId === "string" ? body.smartAccountId.trim() : "";
@@ -130,12 +157,8 @@ export function createX402Router() {
       rawRuleId !== undefined && rawRuleId !== null && rawRuleId !== ""
         ? Number(rawRuleId)
         : NaN;
-    const agentSecretKey =
-      typeof body.agentSecretKey === "string"
-        ? body.agentSecretKey.trim()
-        : typeof body.agentSecret === "string"
-          ? body.agentSecret.trim()
-          : "";
+    const agentPublicKey =
+      typeof body.agentPublicKey === "string" ? body.agentPublicKey.trim() : undefined;
     const maxAmountUsdc = body.maxAmountUsdc;
     const bypassClientSimCheck = Boolean(body.bypassClientSimCheck);
 
@@ -147,7 +170,7 @@ export function createX402Router() {
         ok: false,
         stage: "invalid_request",
         error: "invalid_endpoint",
-        message: err instanceof Error ? err.message : "Invalid endpoint",
+        message: sanitizeErrorMessage(err, "Invalid endpoint"),
       });
     }
 
@@ -166,6 +189,189 @@ export function createX402Router() {
         stage: "invalid_request",
         error: "invalid_context_rule_id",
         message: "contextRuleId must be a non-negative integer",
+      });
+    }
+
+    if (agentPublicKey !== undefined && agentPublicKey !== "") {
+      if (StrKey.isValidEd25519SecretSeed(agentPublicKey)) {
+        return res.status(400).json({
+          ok: false,
+          stage: "invalid_request",
+          error: "secret_not_allowed",
+          message: "agentPublicKey must be a public G... key, never a secret S... seed",
+        });
+      }
+      if (!StrKey.isValidEd25519PublicKey(agentPublicKey)) {
+        return res.status(400).json({
+          ok: false,
+          stage: "invalid_request",
+          error: "invalid_agent_public_key",
+          message: "agentPublicKey must be a valid Stellar Ed25519 public key (G...)",
+        });
+      }
+    }
+
+    try {
+      const result = await prepareX402ForSmartAccount({
+        url: targetUrl,
+        smartAccountId,
+        contextRuleId,
+        agentPublicKey: agentPublicKey || undefined,
+        maxAmountUsdc,
+        bypassClientSimCheck,
+      });
+
+      const httpStatus = result.ok
+        ? 200
+        : result.status && result.status >= 400
+          ? result.status
+          : 402;
+      return res.status(httpStatus).json(result);
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        stage: "agent_prepare_error",
+        error: "agent_prepare_failed",
+        message: sanitizeErrorMessage(err, "Unexpected x402 agent prepare error"),
+      });
+    }
+  });
+
+  // POST /api/x402/agent/pay — Execute real Smart Account x402 settlement:
+  //   Mode A (Zero-Secret Browser Flow): { endpoint, smartAccountId, contextRuleId, signedTxXdr, paymentRequiredHeader?, bypassClientSimCheck? }
+  //   Mode B (Pre-Encoded Header Flow):  { endpoint, paymentSignatureHeader, smartAccountId?, contextRuleId? }
+  //   Mode C (CLI-Only Backward Compat): { endpoint, smartAccountId, contextRuleId, agentSecretKey, maxAmountUsdc?, bypassClientSimCheck? }
+  router.post("/agent/pay", async (req, res) => {
+    const body = req.body ?? {};
+    const endpointInput = body.endpoint ?? body.url;
+    const smartAccountId =
+      typeof body.smartAccountId === "string" ? body.smartAccountId.trim() : "";
+    const rawRuleId = body.contextRuleId ?? body.ruleId;
+    const contextRuleId =
+      rawRuleId !== undefined && rawRuleId !== null && rawRuleId !== ""
+        ? Number(rawRuleId)
+        : NaN;
+    const signedTxXdr =
+      typeof body.signedTxXdr === "string"
+        ? body.signedTxXdr.trim()
+        : typeof body.signedTransactionXdr === "string"
+          ? body.signedTransactionXdr.trim()
+          : "";
+    const paymentSignatureHeader =
+      typeof body.paymentSignatureHeader === "string"
+        ? body.paymentSignatureHeader.trim()
+        : typeof body.paymentSignature === "string"
+          ? body.paymentSignature.trim()
+          : "";
+    const paymentRequiredHeader =
+      typeof body.paymentRequiredHeader === "string"
+        ? body.paymentRequiredHeader.trim()
+        : undefined;
+    const agentSecretKey =
+      typeof body.agentSecretKey === "string"
+        ? body.agentSecretKey.trim()
+        : typeof body.agentSecret === "string"
+          ? body.agentSecret.trim()
+          : "";
+    const maxAmountUsdc = body.maxAmountUsdc;
+    const bypassClientSimCheck = Boolean(body.bypassClientSimCheck);
+
+    let targetUrl;
+    try {
+      targetUrl = resolveTargetEndpointUrl(endpointInput, req);
+    } catch (err) {
+      return res.status(400).json({
+        ok: false,
+        stage: "invalid_request",
+        error: "invalid_endpoint",
+        message: sanitizeErrorMessage(err, "Invalid endpoint"),
+      });
+    }
+
+    // Mode B: Pre-encoded x402 v2 PAYMENT-SIGNATURE header (zero-secret)
+    if (paymentSignatureHeader) {
+      try {
+        const result = await submitX402PaymentSignatureHeader({
+          url: targetUrl,
+          paymentSignatureHeader,
+          smartAccountId: StrKey.isValidContract(smartAccountId) ? smartAccountId : undefined,
+          contextRuleId: Number.isInteger(contextRuleId) && contextRuleId >= 0 ? contextRuleId : undefined,
+        });
+        const httpStatus = result.ok
+          ? 200
+          : result.status && result.status >= 400
+            ? result.status
+            : 402;
+        return res.status(httpStatus).json(result);
+      } catch (err) {
+        const isValidation = /Invalid paymentSignatureHeader|Missing required/i.test(
+          err instanceof Error ? err.message : ""
+        );
+        return res.status(isValidation ? 400 : 500).json({
+          ok: false,
+          stage: isValidation ? "invalid_request" : "agent_pay_error",
+          error: isValidation ? "invalid_payment_signature_header" : "agent_pay_failed",
+          message: sanitizeErrorMessage(err, "Unexpected x402 payment signature error"),
+        });
+      }
+    }
+
+    // Mode A & Mode C require valid smartAccountId + contextRuleId
+    if (!StrKey.isValidContract(smartAccountId)) {
+      return res.status(400).json({
+        ok: false,
+        stage: "invalid_request",
+        error: "invalid_smart_account_id",
+        message: "smartAccountId must be a valid Stellar contract address (C...)",
+      });
+    }
+
+    if (!Number.isInteger(contextRuleId) || contextRuleId < 0) {
+      return res.status(400).json({
+        ok: false,
+        stage: "invalid_request",
+        error: "invalid_context_rule_id",
+        message: "contextRuleId must be a non-negative integer",
+      });
+    }
+
+    // Mode A: Browser-signed Transaction XDR (zero-secret primary path!)
+    if (signedTxXdr) {
+      try {
+        const result = await settleSignedX402FromSmartAccount({
+          url: targetUrl,
+          smartAccountId,
+          contextRuleId,
+          signedTxXdr,
+          paymentRequiredHeader,
+          maxAmountUsdc,
+          bypassClientSimCheck,
+        });
+
+        const httpStatus = result.ok
+          ? 200
+          : result.status && result.status >= 400
+            ? result.status
+            : 402;
+        return res.status(httpStatus).json(result);
+      } catch (err) {
+        return res.status(500).json({
+          ok: false,
+          stage: "agent_pay_error",
+          error: "agent_pay_failed",
+          message: sanitizeErrorMessage(err, "Unexpected x402 signed payment error"),
+        });
+      }
+    }
+
+    // Mode C: Legacy CLI-only backward compatibility (scripts/phase3-e2e.mjs)
+    if (!agentSecretKey) {
+      return res.status(400).json({
+        ok: false,
+        stage: "invalid_request",
+        error: "missing_signed_payment",
+        message:
+          "Provide signedTxXdr (from browser-signed /api/x402/agent/prepare flow) or paymentSignatureHeader.",
       });
     }
 
@@ -195,7 +401,7 @@ export function createX402Router() {
         ok: false,
         stage: "agent_pay_error",
         error: "agent_pay_failed",
-        message: err instanceof Error ? err.message : "Unexpected x402 agent payment error",
+        message: sanitizeErrorMessage(err, "Unexpected x402 agent payment error"),
       });
     }
   });
@@ -210,5 +416,8 @@ export {
   getX402ServerInfo,
   initX402Server,
   payX402FromSmartAccount,
+  prepareX402ForSmartAccount,
+  settleSignedX402FromSmartAccount,
+  submitX402PaymentSignatureHeader,
 };
 export default x402Router;

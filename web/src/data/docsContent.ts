@@ -164,7 +164,7 @@ export const VERIFIED_CONTRACTS: DocContractSpec[] = [
     wasmFile: 'meridian_invoice_router.wasm',
     wasmBytes: 16610,
     wasmSha256: '9b96b7feaf2e61808020cbdc3dbdcfcbb388c44938e32fb5ca0d9b117afe99fe',
-    errorRange: '#5001–#5012',
+    errorRange: '#5001–#5012 (contract-scoped)',
     summary:
       'Protocol 30 CAP-84 on-chain invoice registry, atomic W.../M... muxed transfer router (CEI-safe), and tx_hash_ref replay-protected direct-transfer reconciler.',
     entrypoints: [
@@ -200,9 +200,9 @@ export const VERIFIED_CONTRACTS: DocContractSpec[] = [
     wasmFile: 'meridian_oracle_guard.wasm',
     wasmBytes: 28805,
     wasmSha256: '52e27dd427e48c71a5bbc974f60ec3ba37f863b9869f8b8b94949235f3069fff',
-    errorRange: '#5001–#5014',
+    errorRange: '#5001–#5014 (contract-scoped)',
     summary:
-      'Fail-closed 3-oracle median, staleness, sanity-bounds, and cross-oracle spread guard querying live Reflector CEX/FX, RedStone MultiFeed, and Chainlink Proxy contracts.',
+      'Fail-closed 3-oracle median, staleness, sanity-bounds, and cross-oracle spread guard querying live Testnet feeds (USDC/XLM: Reflector CEX + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy).',
     entrypoints: [
       {
         signature: 'assert_price(asset: Address) -> GuardedPrice',
@@ -229,7 +229,7 @@ export const VERIFIED_CONTRACTS: DocContractSpec[] = [
   },
   {
     key: 'defiRouter',
-    name: 'MeridianDeFiRouter (Public Soroswap)',
+    name: 'MeridianDeFiRouter (Yield Router & Public Skewed)',
     contractId: 'CDZUMBFKN4UOVQ36TQNEATOY76BOGGJ3MSNGBUXADK6Q7KYJO5MGWVU3',
     registryName: 'unverified/meridian-defi-router',
     wasmFile: 'meridian_defi_router.wasm',
@@ -237,7 +237,7 @@ export const VERIFIED_CONTRACTS: DocContractSpec[] = [
     wasmSha256: '73a0d61897c39f6141fd4aa0cd33b69298d5e7c726bbbafdc50260f0d4803d9f',
     errorRange: '#7001–#7022',
     summary:
-      'Immutable, zero-admin, non-custodial XOXNO Lending yield buffer and 3-layer oracle-guarded Soroswap swap-and-pay router wired to public Testnet Soroswap Router (CCJUD55A...).',
+      'Immutable, non-custodial, zero-admin routing contract handling XOXNO Lending yield on /grow and Public Skewed Soroswap refusal (#7021) on /pay (wired to public Testnet Soroswap Router CCJUD55A...).',
     entrypoints: [
       {
         signature: 'set_buffer(owner, asset, buffer_amount)',
@@ -265,20 +265,20 @@ export const VERIFIED_CONTRACTS: DocContractSpec[] = [
   },
   {
     key: 'defiRouterParity',
-    name: 'MeridianDeFiRouter (Parity Pool Instance)',
+    name: 'MeridianDeFiRouter (Parity Swap Router)',
     contractId: 'CBYJB3D5YC6E6YVS2CFQMJN3X66VLM7UM4E7KZINKBTUIZVAUU3OYU6W',
-    registryName: 'Same audited WASM (73a0d618...)',
+    registryName: 'Same WASM hash 73a0d618... (unaudited)',
     wasmFile: 'meridian_defi_router.wasm',
     wasmBytes: 22349,
     wasmSha256: '73a0d61897c39f6141fd4aa0cd33b69298d5e7c726bbbafdc50260f0d4803d9f',
     errorRange: '#7001–#7022',
     summary:
-      'Second immutable deployment of the exact same MeridianDeFiRouter WASM wired to the canonical Soroswap v1 oracle-parity router (CDE2FCG4...) and live OracleGuard for passing USDC -> EURC swap-and-pay.',
+      'Second immutable deployment from the same WASM hash 73a0d618... (unaudited), wired to the canonical Soroswap v1 oracle-parity router (CDE2FCG4...) and live OracleGuard for passing USDC -> EURC swap-and-pay on /pay.',
     entrypoints: [
       {
         signature: 'Same ABI as MeridianDeFiRouter',
         description:
-          'Uses unmodified canonical Soroswap v1 pair CDAVONSW... seeded with real Circle USDC + EURC at live 3-oracle parity so guarded swap_and_pay passes on-chain.',
+          'Uses unmodified canonical Soroswap v1 pair CDAVONSW... seeded at live 3-oracle parity (maintained within OracleGuard bounds by on-chain AMM rebalance keeper) so guarded swap_and_pay passes on-chain.',
       },
     ],
   },
@@ -304,14 +304,14 @@ export const API_ROUTES: DocApiRoute[] = [
     method: 'GET',
     path: '/api/invoices/:owner',
     group: 'Indexer & Proof',
-    summary: 'Reads owner invoices from InvoiceRouter, computes CAP-84 W... strkeys + SEP-7 payment URIs, and scans live Soroban RPC getEvents for matching SAC to_muxed_id transfers.',
-    responseShape: '{ ok: true, data: { owner, totalInvoices, openCount, paidCount, readyToReconcileCount, invoices: [{ id, label, status, muxedAddress, sep7Uri, expectedAmountFormatted, detectedMuxedEvents, readyForReconciliation, reconciliationState, receipt }] }, fetchedAt, ledger }',
+    summary: 'Reads owner invoices from InvoiceRouter, computes CAP-84 W... strkeys + SEP-7 payment URIs, and scans live Soroban RPC getEvents for matching SAC to_muxed_id transfers with mutually exclusive KPI counts.',
+    responseShape: '{ ok: true, data: { owner, totalInvoices, openCount, awaitingPaymentCount, readyToReconcileCount, paidCount, cancelledCount, invoices: [{ id, label, status, muxedAddress, sep7Uri, expectedAmountFormatted, paymentLedger, reconciledLedger, detectedMuxedEvents, readyForReconciliation, reconciliationState, receipt }] }, fetchedAt, ledger }',
   },
   {
     method: 'GET',
     path: '/api/oracles',
     group: 'Indexer & Proof',
-    summary: 'Live OracleGuard.inspect_asset for USDC, XLM, and EURC (individual Reflector/RedStone/Chainlink readings, ages, spread bps) plus skewed public vs parity Soroswap pool quotes.',
+    summary: 'Live OracleGuard.inspect_asset for USDC, XLM (Reflector CEX + RedStone + Chainlink Proxy) and EURC (Reflector CEX + Reflector FX + Chainlink Proxy) plus skewed public vs seeded parity Soroswap pool quotes.',
     responseShape: '{ ok: true, data: { assets: { USDC, XLM, EURC }, swapQuote, pools: { publicSkewed, paritySeeded } }, fetchedAt, ledger }',
   },
   {
@@ -365,9 +365,9 @@ export const API_ROUTES: DocApiRoute[] = [
     method: 'POST',
     path: '/api/faucet/pay-invoice',
     group: 'Zero-CAPTCHA Testnet Faucet',
-    summary: 'Simulates a real remote client G-account on Testnet (Friendbot -> SDEX -> real Circle USDC) sending USDC directly to a Protocol 30 CAP-84 W... invoice address.',
-    requestShape: '{ targetAddress: "W...", amountUsdc?: "1" }',
-    responseShape: '{ success: true, clientPublicKey, targetAddress, amountUsdc, transferTxHash, hash, ledger, isMuxedContract }',
+    summary: 'Simulates a real remote client G-account on Testnet (Friendbot -> SDEX -> real Circle USDC) sending USDC directly to a Protocol 30 CAP-84 W... invoice address, with 15-minute idempotency & in-flight deduplication.',
+    requestShape: '{ targetAddress: "W...", amountUsdc?: "1", idempotencyKey?: "..." }  // Optional Idempotency-Key header',
+    responseShape: '{ success: true, clientPublicKey, targetAddress, amountUsdc, transferTxHash, hash, ledger, isMuxedContract, idempotentReplay, idempotencyKey }',
   },
   {
     method: 'POST',
@@ -403,11 +403,19 @@ export const API_ROUTES: DocApiRoute[] = [
   },
   {
     method: 'POST',
+    path: '/api/x402/agent/prepare',
+    group: 'Live x402 Paid API & Agent',
+    summary: 'Zero-secret browser-signed x402 Step 1: runs loopback HTTP 402 challenge on /api/x402/paid/* and returns preparedTxXdr + authEntryXdr + signatureExpirationLedger for local browser Ed25519 AuthEntry signing (never accepts S... secrets).',
+    requestShape: '{ endpoint: "fx-brief" | "yield-brief", smartAccountId: "C...", contextRuleId: 1, agentPublicKey?: "G...", maxAmountUsdc?, bypassClientSimCheck? }',
+    responseShape: '{ ok: true, status: 200, paymentRequiredHeader, preparedTxXdr, authEntryXdr, signatureExpirationLedger, currentLedger, networkPassphrase, amountStroops, amountUsdc, asset, payTo, paymentRequirements, trace }',
+  },
+  {
+    method: 'POST',
     path: '/api/x402/agent/pay',
     group: 'Live x402 Paid API & Agent',
-    summary: 'Executes full x402 v2 Smart Account agent negotiation against loopback /api/x402/paid/* (SSRF-protected): handles 402 -> OZ AuthPayload signing -> facilitator settle -> 200 OK or decoded #4001–#4021 error.',
-    requestShape: '{ endpoint: "fx-brief" | "yield-brief", smartAccountId: "C...", contextRuleId: 1, agentSecretKey: "S...", bypassClientSimCheck?: false }',
-    responseShape: '{ ok: true, status: 200, txHash, explorerUrl, settlement, paidData }  // OR  { ok: false, status: 402, policyError: { code: 4019, name: "PerTxCapExceeded" } }',
+    summary: 'Zero-secret browser-signed x402 Step 2: validates USDC_SAC.transfer, runs enforcing sim (authMode: "enforce"), and settles the browser-signed signedTxXdr (or paymentSignatureHeader) via live x402 facilitator. (Legacy CLI-only Mode C agentSecretKey exists solely for local loopback scripts.)',
+    requestShape: '{ endpoint: "fx-brief" | "yield-brief", smartAccountId: "C...", contextRuleId: 1, signedTxXdr: "<base64>", paymentRequiredHeader?, maxAmountUsdc?, bypassClientSimCheck? }',
+    responseShape: '{ ok: true, status: 200, txHash, explorerUrl, settlement, paidData }  // OR  { ok: false, status: 402, errorCode: 4019, errorName: "PerTxCapExceeded" }',
   },
 ];
 
@@ -435,14 +443,14 @@ export const DOC_CHAPTERS: DocChapter[] = [
           },
           {
             type: 'paragraph',
-            text: 'Meridian unifies all five workflows inside a single 0-XLM OpenZeppelin v0.8.0 Smart Account on Stellar Protocol 30 ("Bell"), backed by five focused Soroban contracts and 100% live Stellar Testnet infrastructure — with zero mock data, zero fake balances, and zero simulated transactions.',
+            text: 'Meridian unifies all five workflows inside a single 0-XLM OpenZeppelin v0.8.0 Smart Account on Stellar Protocol 30 ("Bell") — offering instant default onboarding via a Gasless Testnet Ed25519 Smart Account (localStorage) plus optional WebAuthn Passkey hardware-backed Smart Accounts — backed by five focused Soroban contracts and real Stellar Testnet on-chain settlement.',
           },
           {
             type: 'callout',
             callout: {
               tone: 'note',
-              title: 'Zero-Mock Verification Policy',
-              body: 'Every balance, CAP-84 W... invoice event, 3-oracle median, XOXNO supply APY, Soroswap pool quote, x402 settlement, and ML-DSA-65 transfer in this app executes live on Stellar Testnet and resolves to real Stellar Expert transaction hashes.',
+              title: 'Real On-Chain Settlement & Counterparty Disclosure',
+              body: 'Real Stellar Testnet on-chain settlement — simulated/seeded Testnet counterparties (client invoice payer, treasury faucet, supplier keeper, seeded parity AMM pool, localStorage session key) explicitly disclosed. Every balance, CAP-84 W... invoice event, 3-oracle median, XOXNO supply APY, Soroswap pool quote, x402 settlement, and ML-DSA-65 transfer executes live on Stellar Testnet and resolves to real Stellar Expert transaction hashes.',
             },
           },
         ],
@@ -461,19 +469,19 @@ export const DOC_CHAPTERS: DocChapter[] = [
               },
               {
                 lead: 'Protect (3-Oracle Fail-Closed Guard + ML-DSA-65 PQ Recovery):',
-                text: 'OracleGuard enforces a live 3-oracle median & spread consensus across Reflector CEX/FX, RedStone, and Chainlink before any yield supply or FX swap moves funds. For account longevity, MeridianMlDsaVerifier attaches a Protocol 30 CAP-87 FIPS-204 ML-DSA-65 post-quantum recovery signer directly to the Smart Account.',
+                text: 'OracleGuard enforces a live 3-oracle median & spread consensus (USDC/XLM: Reflector CEX + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy) before any yield supply or FX swap moves funds. For account longevity, MeridianMlDsaVerifier attaches a Protocol 30 CAP-87 FIPS-204 ML-DSA-65 post-quantum recovery signer directly to the Smart Account.',
               },
               {
-                lead: 'Grow (Zero-Admin XOXNO Lending Yield Buffer):',
-                text: 'Keep an explicit liquid Circle USDC operating buffer in the Smart Account and sweep only idle surplus into live XOXNO Lending (Hub 1 Core) through MeridianDeFiRouter — with partial or full clean exit directly back to the Smart Account.',
+                lead: 'Grow (Non-Custodial, Zero-Admin XOXNO Lending Yield Buffer):',
+                text: 'Keep an explicit liquid Circle USDC operating buffer in the Smart Account and sweep only idle surplus into live XOXNO Lending (Hub 1 Core) through the Yield Router (CDZUMBFK...) — with partial or full clean exit directly back to the Smart Account.',
               },
               {
                 lead: 'Pay (Oracle-Guarded USDC → EURC Swap-and-Pay):',
-                text: 'Pay European suppliers in Circle EURC directly from a Circle USDC balance in one atomic call. MeridianDeFiRouter checks OracleGuard before and after the Soroswap swap, refusing skewed pools on-chain (#7021 SwapPriceGuardRefused) and delivering EURC straight to the supplier on parity pools.',
+                text: 'Pay European suppliers in Circle EURC directly from a Circle USDC balance in one atomic call. MeridianDeFiRouter checks OracleGuard before and after the Soroswap swap, refusing distorted public pools on-chain (#7021 via Public Skewed Router CDZUMBFK...) and delivering EURC straight to the supplier via Parity Swap Router (CBYJB3D5...).',
               },
               {
-                lead: 'Delegate (x402 Bounded Autonomous Agents):',
-                text: 'Issue an expiring Ed25519 agent session key bound to MeridianAgentPolicy (per-tx cap, rolling 24h budget, merchant allowlist, owner instant revoke). Because enforce() emits ZERO contract events, public @x402/stellar facilitators settle live HTTP 402 API calls directly from the 0-XLM Smart Account.',
+                lead: 'Delegate (x402 Bounded Autonomous Agents — Zero-Secret Browser Signing):',
+                text: 'Issue an expiring Ed25519 agent session key bound to MeridianAgentPolicy (per-tx cap, rolling 24h budget, merchant allowlist, owner instant revoke). The browser signs x402 AuthEntries locally via POST /api/x402/agent/prepare + POST /api/x402/agent/pay so agentSecretKey never leaves the browser, while enforce() emits ZERO contract events for public @x402/stellar facilitator compatibility.',
               },
             ],
           },
@@ -529,17 +537,20 @@ export const DOC_CHAPTERS: DocChapter[] = [
             type: 'ascii',
             title: 'Meridian Full-Stack Protocol 30 Architecture',
             diagram: `+-----------------------------------------------------------------------------+
-|  Web App (React 19 + TypeScript + Tailwind CSS v4)  http://localhost:3000   |
+|  Web App (React 19 + TypeScript + Tailwind CSS v4)                          |
+|  Dev: http://localhost:3000 (Vite proxy -> :4020) | Prod: :4020 (npm start) |
 |  Overview | /tour | /invoices | /grow | /pay | /agents | /recovery | /docs  |
-|  Browser Signing: smart-account-kit, @stellar/stellar-sdk, ML-DSA-65, Varial|
+|  Default: Gasless Testnet Ed25519 (localStorage) + Optional WebAuthn Passkey|
+|  Optional Varial: extension detection / public-key read only (no tx signing)|
 +--------------------------------------+--------------------------------------+
-                                       | /api/* (Vite proxy -> 127.0.0.1:4020)
+                                       | /api/* + Browser AuthEntry Signing
                                        v
 +-----------------------------------------------------------------------------+
-|  Unified Express Backend (server/index.mjs — 16 Live Routes)                |
+|  Unified Express Backend (server/index.mjs — 16 core API routes             |
+|  + 3 /api/relayer/faucet/* aliases + /api/x402/agent/prepare; port :4020)   |
 |  - /api/relayer*   Dual-mode gasless relayer (15-contract allowlist + WASM) |
 |  - /api/faucet*    Zero-CAPTCHA Testnet USDC (Friendbot -> SDEX -> SAC)     |
-|  - /api/x402*      @x402/express paid APIs + Smart Account agent buyer      |
+|  - /api/x402*      @x402/express paid APIs + zero-secret browser x402 flow  |
 |  - /api/*          Live Soroban RPC / Horizon / XOXNO / CAP-84 indexer      |
 +--------------------------------------+--------------------------------------+
                                        | Soroban RPC + Horizon + Live x402
@@ -551,16 +562,19 @@ export const DOC_CHAPTERS: DocChapter[] = [
 |  Context Rules: Default Owner | CAP-87 ML-DSA Recovery | CallContract Agent |
 |      |                   |                   |                    |         |
 |      v                   v                   v                    v         |
-|  MeridianMlDsa      MeridianAgent       InvoiceRouter      MeridianDeFi     |
-|  Verifier           Policy              (CAP-84 W...)      Router           |
-|  (CAP-87 PQ)        (0-event x402)      (Rail 1 & 2)       (Zero-Admin)     |
-|                                                                   |         |
-|                                                                   v         |
-|                                                            OracleGuard      |
-|                                                            (3-Oracle Guard) |
-|                                                                   |         |
-|  Live External Protocols: Circle USDC/EURC SACs | Reflector CEX & FX |      |
-|  RedStone MultiFeed | Chainlink Proxy | XOXNO Lending | Soroswap v1         |
+|  [1] MeridianMlDsa  [2] MeridianAgent   [3] InvoiceRouter    [4] Meridian   |
+|      Verifier           Policy              (CAP-84 W...)        DeFiRouter |
+|      (CAP-87 PQ)        (0-event x402)      (Rail 1 & 2)         CDZUMBFK / |
+|                                                                  CBYJB3D5   |
+|                                                                     |       |
+|                                                                     v       |
+|                                                              [5] OracleGuard|
+|                                                              (3-Oracle Guard|
+|                                                                     |       |
+|  External Live Testnet Protocols (Counterparties Disclosed):        v       |
+|  Circle USDC/EURC SACs | USDC/XLM: Reflector CEX + RedStone + Chainlink     |
+|  Proxy | EURC: Reflector CEX + Reflector FX + Chainlink Proxy |             |
+|  XOXNO Lending | Soroswap v1 Public Skewed & Seeded Parity Pools            |
 +-----------------------------------------------------------------------------+`,
           },
         ],
@@ -595,7 +609,7 @@ export const DOC_CHAPTERS: DocChapter[] = [
               },
               {
                 lead: 'MeridianDeFiRouter (22,349 B):',
-                text: 'Zero-admin, immutable protocol wiring with isolated per-(owner, asset) XOXNO Lending Position accounts. No operator can redirect funds, upgrade the router, or sweep user collateral.',
+                text: 'Non-custodial, zero-admin routing with immutable protocol wiring and isolated per-(owner, asset) XOXNO Lending Position accounts. Two instances share the same WASM hash 73a0d618... (unaudited): Yield & Public Skewed Router (CDZUMBFK...) and Parity Swap Router (CBYJB3D5...).',
               },
             ],
           },
@@ -620,7 +634,7 @@ export const DOC_CHAPTERS: DocChapter[] = [
               ['smart-account-kit', '0.11.1 (pre-1.0)', 'Browser WebAuthn Passkey Smart Account creation & signing'],
               ['@x402/stellar (+ core, express, fetch)', '2.35.0', 'HTTP 402 payment middleware and Stellar exact payment scheme'],
               ['@noble/post-quantum', '0.8.1', 'FIPS-204 ML-DSA-65 keypair generation and signing (browser & Node)'],
-              ['@stellar/varial-sdk', '7.0.0', 'Optional external browser wallet detection & connection'],
+              ['@stellar/varial-sdk', '7.0.0', 'Optional external browser wallet detection & public-key read only (not browser tx signing)'],
               ['Frontend Stack', 'React 19.3 + Vite 7.3 + Tailwind 4.3', 'Strict TypeScript SPA served via Vite dev proxy or Express web/dist'],
             ],
           },
@@ -648,7 +662,7 @@ export const DOC_CHAPTERS: DocChapter[] = [
         blocks: [
           {
             type: 'paragraph',
-            text: 'All five Meridian contracts are deployed on live Stellar Testnet, registered and WASM-published (v0.1.0) on the live Stellar Registry (CDBL7MNO7UI5OAAIC67UIWKQ4P3S6RVQSFCQXUHUW6TOFCXSYRPNHY4S), and verified live against Soroban RPC contract instance ledger entries.',
+            text: 'All five Meridian contracts are deployed on live Stellar Testnet, registered and WASM-published (v0.1.0) under the explicit unverified/ namespace on the live Stellar Registry (CDBL7MNO7UI5OAAIC67UIWKQ4P3S6RVQSFCQXUHUW6TOFCXSYRPNHY4S), and verified live against Soroban RPC contract instance ledger entries.',
           },
           { type: 'contracts' },
         ],
@@ -715,9 +729,13 @@ export const DOC_CHAPTERS: DocChapter[] = [
       },
       {
         id: 'contracts-errors-invoice',
-        title: 'Error Codes — InvoiceRouter (#5001–#5012)',
+        title: 'Error Codes — InvoiceRouter (#5001–#5012, contract-scoped)',
         keywords: ['5001', '5005', '5006', '5010', '5012', 'InvoiceError', 'InvoiceNotOpen', 'TxAlreadySettled'],
         blocks: [
+          {
+            type: 'paragraph',
+            text: 'Soroban contract errors are contract-scoped: InvoiceRouter #5001–#5012 codes are isolated to CDBFKNKN... and never collide with OracleGuard #5001–#5014 codes.',
+          },
           {
             type: 'table',
             headers: ['Code', 'Variant', 'Trigger Condition'],
@@ -741,9 +759,13 @@ export const DOC_CHAPTERS: DocChapter[] = [
       },
       {
         id: 'contracts-errors-oracle',
-        title: 'Error Codes — OracleGuard (#5001–#5014)',
+        title: 'Error Codes — OracleGuard (#5001–#5014, contract-scoped)',
         keywords: ['5001', '5005', '5006', '5009', '5010', '5013', '5014', 'OracleGuardError', 'OracleDivergenceExceeded'],
         blocks: [
+          {
+            type: 'paragraph',
+            text: 'Soroban contract errors are contract-scoped: OracleGuard #5001–#5014 codes are isolated to CASLGWYL... and never collide with InvoiceRouter #5001–#5012 codes.',
+          },
           {
             type: 'table',
             headers: ['Code', 'Variant', 'Trigger Condition'],
@@ -903,17 +925,17 @@ Example (Invoice #1003 on Smart Account CBXIY7BL...):
         blocks: [
           {
             type: 'paragraph',
-            text: 'OracleGuard eliminates single-oracle failure and stale-price exploits by aggregating independent live Stellar Testnet feeds on-chain via try_invoke_contract so one reverting oracle cannot brick consensus while strictly failing closed whenever quorum or divergence bounds fail:',
+            text: 'OracleGuard eliminates single-oracle failure and stale-price exploits by aggregating live Stellar Testnet feeds on-chain via try_invoke_contract so one reverting oracle cannot brick consensus while strictly failing closed whenever quorum or divergence bounds fail. Honest Testnet disclosures: (1) EURC uses Reflector CEX + Reflector FX + Chainlink Proxy (Reflector CEX and FX share the Reflector provider, whereas USDC & XLM combine Reflector CEX + RedStone + Chainlink Proxy); (2) Chainlink on Testnet is a Proxy contract (CBUF6IAD...); (3) push feeds validate within 24h heartbeat freshness windows ("valid within heartbeat").',
           },
           {
             type: 'table',
             caption: 'Live Stellar Testnet Oracle Feeds Consumed by OracleGuard (CASLGWYL...)',
-            headers: ['Asset', 'Live Configured Sources (3/3)', 'Normalization & Rules', 'Verified Testnet Reading'],
+            headers: ['Asset', 'Live Configured Sources (3/3)', 'Normalization & Heartbeat Rules', 'Baseline Snapshot Reading'],
             monoColumns: [0],
             rows: [
-              ['USDC', 'Reflector CEX + RedStone MultiFeed + Chainlink Proxy', '14-dec USD median, min 2/3 fresh, future skew <= 300s', '$0.999700 (3/3 fresh, 0 bps spread)'],
-              ['XLM', 'Reflector CEX + RedStone MultiFeed + Chainlink Proxy', 'RedStone U256 (8 dec, ms->s) & Chainlink I256 normalized to 1e14', '$0.120811 (3/3 fresh, 15 bps spread)'],
-              ['EURC', 'Reflector CEX + Reflector FX + Chainlink Proxy', 'Cross-oracle spread (max-min)*10,000/median <= max_deviation_bps', '$1.069500 (3/3 fresh, 16 bps spread)'],
+              ['USDC', 'Reflector CEX + RedStone + Chainlink Proxy', '14-dec USD median, min 2/3 valid within heartbeat (24h push window), future skew <= 300s', '$0.999700 (3/3 valid within heartbeat, 0 bps spread)'],
+              ['XLM', 'Reflector CEX + RedStone + Chainlink Proxy', 'RedStone U256 (8 dec, ms->s) & Chainlink Proxy I256 normalized to 1e14', '$0.120811 (3/3 valid within heartbeat, 15 bps spread)'],
+              ['EURC', 'Reflector CEX + Reflector FX + Chainlink Proxy', 'Reflector CEX/FX share provider; cross-oracle spread <= max_deviation_bps', '$1.069500 (3/3 valid within heartbeat, 16 bps spread)'],
             ],
           },
           {
@@ -921,7 +943,7 @@ Example (Invoice #1003 on Smart Account CBXIY7BL...):
             callout: {
               tone: 'fail-closed',
               title: 'Why the Public Testnet Soroswap USDC/EURC Pool Fails Closed (#7021)',
-              body: 'Because Testnet lacks profit-seeking arbitrageurs, the public Soroswap Testnet USDC/EURC pool (CDA3ZNR4...) trades far off real FX parity. MeridianDeFiRouter refuses swaps against it on-chain with #7021 SwapPriceGuardRefused BEFORE pulling a single stroop from the payer — proving the guard works in production failure conditions. To also prove passing end-to-end swap_and_pay with real Circle EURC, Meridian deploys an unmodified canonical Soroswap v1 pool (CDAVONSW...) seeded with real Circle USDC + EURC at exact live 3-oracle parity.',
+              body: 'Because Testnet lacks profit-seeking arbitrageurs, the public Soroswap Testnet USDC/EURC pool (CDA3ZNR4...) trades far off real FX parity. MeridianDeFiRouter (Public Skewed Router CDZUMBFK...) refuses swaps against it on-chain with #7021 SwapPriceGuardRefused BEFORE pulling a single stroop from the payer — proving the guard works in production failure conditions. To also prove passing end-to-end swap_and_pay with real Circle EURC, Parity Swap Router (CBYJB3D5..., same WASM hash 73a0d618..., unaudited) routes against an unmodified canonical Soroswap v1 pool (CDAVONSW...) seeded at live 3-oracle parity (maintained within OracleGuard bounds by on-chain AMM rebalance keeper).',
             },
           },
         ],
@@ -933,7 +955,7 @@ Example (Invoice #1003 on Smart Account CBXIY7BL...):
         blocks: [
           {
             type: 'paragraph',
-            text: 'OpenZeppelin v0.8.0 Smart Accounts enforce MAX_EXTERNAL_KEY_SIZE = 256 bytes on stored external signer key_data, whereas a FIPS-204 ML-DSA-65 public key is 1,952 bytes and its signature is 3,309 bytes. MeridianMlDsaVerifier bridges this cleanly without modifying OpenZeppelin\'s audited Smart Account contract:',
+            text: 'OpenZeppelin v0.8.0 Smart Accounts enforce MAX_EXTERNAL_KEY_SIZE = 256 bytes on stored external signer key_data, whereas a FIPS-204 ML-DSA-65 public key is 1,952 bytes and its signature is 3,309 bytes. MeridianMlDsaVerifier bridges this cleanly without modifying OpenZeppelin\'s canonical v0.8.0 Smart Account contract:',
           },
           {
             type: 'bullets',
@@ -966,17 +988,17 @@ Example (Invoice #1003 on Smart Account CBXIY7BL...):
     title: 'Backend & Live x402 API Reference',
     shortTitle: 'Backend & x402 API',
     summary:
-      'Complete specification of all 16 live Express routes, the 15-contract allowlisted gasless relayer security model, and the end-to-end x402 v2 HTTP 402 payment negotiation flow.',
-    keywords: ['api', 'express', 'routes', 'relayer', 'allowlist', 'x402', '402', 'PAYMENT-SIGNATURE', 'PAYMENT-RESPONSE'],
+      'Complete specification of the 16 core API routes (+ 3 /api/relayer/faucet/* aliases + /api/x402/agent/prepare), the 15-contract allowlisted gasless relayer security model, and the zero-secret browser-signed x402 v2 payment negotiation flow.',
+    keywords: ['api', 'express', 'routes', 'relayer', 'allowlist', 'x402', '402', 'prepare', 'PAYMENT-SIGNATURE', 'PAYMENT-RESPONSE'],
     subsections: [
       {
         id: 'api-routes-catalog',
-        title: 'All 16 Express API Routes',
-        keywords: ['health', 'summary', 'invoices', 'oracles', 'agents', 'proof', 'relayer', 'faucet', 'fx-brief', 'yield-brief'],
+        title: '16 Core API Routes (+ 3 /api/relayer/faucet/* Aliases + Browser-Signed x402 Prepare)',
+        keywords: ['health', 'summary', 'invoices', 'oracles', 'agents', 'proof', 'relayer', 'faucet', 'prepare', 'fx-brief', 'yield-brief'],
         blocks: [
           {
             type: 'paragraph',
-            text: 'The Meridian backend (server/index.mjs, default port 4020, proxied at /api from Vite on port 3000) exposes 16 strictly zero-mock HTTP endpoints. Read endpoints return { ok: true, data, fetchedAt, ledger } on success and sanitized { ok: false, error, code } errors with zero secret leakage.',
+            text: 'The Meridian backend (server/index.mjs, default port 4020 — proxied at /api from Vite on http://localhost:3000 in dev, or serving web/dist + API together on http://localhost:4020 via npm start) exposes 16 core API routes (+ 3 /api/relayer/faucet/* compatibility aliases + POST /api/x402/agent/prepare for zero-secret browser AuthEntry signing). Read endpoints return { ok: true, data, fetchedAt, ledger } on success and sanitized { ok: false, error, code } errors with zero secret leakage.',
           },
           { type: 'apiRoutes' },
         ],
@@ -1019,34 +1041,44 @@ Example (Invoice #1003 on Smart Account CBXIY7BL...):
       },
       {
         id: 'api-x402-flow',
-        title: 'Live x402 v2 Negotiation Flow (402 → PAYMENT-SIGNATURE → PAYMENT-RESPONSE)',
-        keywords: ['402', 'PAYMENT-REQUIRED', 'PAYMENT-SIGNATURE', 'PAYMENT-RESPONSE', 'facilitator', 'openzeppelin_channels'],
+        title: 'Zero-Secret Browser-Signed x402 v2 Flow (prepare → Local Sign → pay)',
+        keywords: ['402', 'prepare', 'PAYMENT-REQUIRED', 'PAYMENT-SIGNATURE', 'PAYMENT-RESPONSE', 'facilitator', 'openzeppelin_channels', 'zero-secret'],
         blocks: [
           {
             type: 'ascii',
-            title: 'x402 v2 Smart Account Agent Payment Protocol',
-            diagram: `Agent Client (/api/x402/agent/pay)      Meridian x402 Server           Live Testnet Facilitator
+            title: 'Zero-Secret Browser-Signed x402 v2 Protocol (agentSecretKey Never Leaves Browser)',
+            diagram: `Browser (/agents, /tour)                 Meridian x402 Server           Live Testnet Facilitator
        |                                         |                      (OZ Channels / AgentSmith)
-       |  1. GET /api/x402/paid/fx-brief         |                                  |
+       |  1. POST /api/x402/agent/prepare        |                                  |
+       |     { endpoint, smartAccountId, ruleId }|                                  |
        |---------------------------------------->|                                  |
-       |  2. HTTP 402 Payment Required           |                                  |
-       |     Header: PAYMENT-REQUIRED (base64)   |                                  |
+       |  2. Server runs loopback HTTP 402       |                                  |
+       |     Returns unsigned USDC transfer +    |                                  |
+       |     OZ AuthDigestPreimage payload       |                                  |
        |<----------------------------------------|                                  |
        |                                         |                                  |
-       |  3. Build USDC_SAC.transfer(SA, payTo, $0.01)                              |
-       |     Sign OZ v0.8.0 AuthDigestPreimage ONLY with Agent Ed25519 Session Key  |
-       |     Enforcing sim -> runs MeridianAgentPolicy.enforce() (0 policy events!) |
-       |     (Fails closed here with #4019/#4017/#4009 if over cap / revoked)       |
+       |  3. Browser signs AuthDigestPreimage LOCALLY with Ed25519 Agent Session Key|
+       |     (agentSecretKey NEVER leaves the browser / NEVER sent in HTTP JSON!)   |
        |                                         |                                  |
-       |  4. Retry GET /api/x402/paid/fx-brief   |                                  |
-       |     Header: PAYMENT-SIGNATURE (base64)  |                                  |
+       |  4. POST /api/x402/agent/pay            |                                  |
+       |     { signedTxXdr / paymentSignature }  |                                  |
        |---------------------------------------->|  5. Verify & Settle (0 XLM gas)  |
+       |                                         |     Enforces MeridianAgentPolicy |
+       |                                         |     (0 policy events emitted!)   |
        |                                         |--------------------------------->|
        |                                         |  6. Finalized Stellar Testnet Tx |
        |                                         |<---------------------------------|
-       |  7. HTTP 200 OK + Live 3-Oracle JSON    |                                  |
-       |     Header: PAYMENT-RESPONSE (txHash)   |                                  |
+       |  7. HTTP 200 OK + Live Paid JSON        |                                  |
+       |     or Fail-Closed #4019/#4009 Refusal  |                                  |
        |<----------------------------------------|                                  |`,
+          },
+          {
+            type: 'callout',
+            callout: {
+              tone: 'security',
+              title: 'Legacy CLI-Only Threat Model Disclosure',
+              body: 'The browser UI strictly uses the zero-secret prepare + local browser signing flow above. For local automated CLI tests (npm run e2e:phase3), POST /api/x402/agent/pay retains a legacy loopback-only CLI agentSecretKey option that trusts the local Node process with an ephemeral Testnet key; it is never used by the web app and must not be exposed on a shared remote server.',
+            },
           },
           {
             type: 'code',
@@ -1079,39 +1111,51 @@ curl -i http://127.0.0.1:4020/api/x402/paid/fx-brief`,
     subsections: [
       {
         id: 'quickstart-run',
-        title: 'Clone, Install & Run Locally',
-        keywords: ['git clone', 'npm install', 'npm run dev', 'localhost:3000'],
+        title: 'Minimal 5-Minute Judge Path vs Full Setup',
+        keywords: ['git clone', 'npm install', 'npm run dev', 'localhost:3000', 'localhost:4020', 'troubleshooting'],
         blocks: [
           {
             type: 'code',
             block: {
-              title: 'Full-Stack Local Setup (Node 22+ & Rust Stable)',
+              title: 'Minimal 5-Minute Judge Path (Node 22+ Only — No Rust or Stellar CLI Required)',
               language: 'bash',
-              code: `git clone <repo-url> meridian
-cd meridian
+              code: `git clone https://github.com/jubayir-hub-69/Meridian.git
+cd Meridian
 
 # Copy pre-configured Stellar Testnet template (all 5 deployed contract IDs included)
 cp .env.example .env
 
-# Install root backend/E2E deps + web frontend deps
+# Install root backend + web frontend deps
 npm install
 npm run web:install
 
-# Run all 89 Rust Soroban contract tests + Clippy
-npm run contracts:test
-cargo clippy --workspace --all-targets -- -D warnings
+# Boot Express API (http://127.0.0.1:4020) + Vite React UI (http://localhost:3000)
+npm run dev
 
-# Boot Express backend (port 4020) + Vite React UI (http://localhost:3000)
-npm run dev`,
+# Production single-port mode: built web/dist + API together on http://localhost:4020
+# npm run web:build && npm start`,
             },
           },
           {
             type: 'callout',
             callout: {
               tone: 'note',
-              title: 'OZ_API_KEY Is Optional',
-              body: 'You do NOT need a paid OpenZeppelin Channels API key to run or verify Meridian. Without OZ_API_KEY, x402 falls back cleanly to the keyless Testnet facilitator (https://testnet.agentsmith.xyz/facilitator), and the relayer sponsors gasless Smart Account txs via any Friendbot-funded TESTNET_DEPLOYER_SECRET in your local .env.',
+              title: 'OZ_API_KEY Is Optional (Keyless Fallback Disclosure)',
+              body: 'You do NOT need an OpenZeppelin Channels API key to run or verify Meridian. Without OZ_API_KEY, x402 falls back to the keyless public Testnet facilitator (https://testnet.agentsmith.xyz/facilitator) — note that this differs from the openzeppelin_channels facilitator used in the verified baseline proof tx (26110e58...). For local gasless sponsorship without OZ_API_KEY, set TESTNET_DEPLOYER_SECRET=S... using any Friendbot-funded Testnet keypair.',
             },
+          },
+          {
+            type: 'bullets',
+            items: [
+              {
+                lead: 'Quick Troubleshooting — Step 2 RPC Lag:',
+                text: 'Public Soroban Testnet RPC replicas occasionally lag 1–2 ledgers behind a newly paid invoice. Tour Step 2 polls automatically and is idempotent on retry (zero duplicate paid invoices).',
+              },
+              {
+                lead: 'Quick Troubleshooting — Account Switching & Passkeys:',
+                text: 'Creating a second Ed25519 or Passkey Smart Account (auto-funded with 15 Testnet USDC) never overwrites your previous account — switch anytime in the topbar Account Switcher ("Your Saved Accounts"). Tour Step 1 automatically reuses an existing funded signing account.',
+              },
+            ],
           },
         ],
       },
@@ -1147,18 +1191,22 @@ npm run dev`,
           {
             type: 'code',
             block: {
-              title: 'Automated Live Testnet E2E & SEP-58 Reproducible Source Archive Commands',
+              title: 'Full Setup Verification: Rust Tests, Live Testnet E2E & SEP-58 Archive',
               language: 'bash',
-              code: `# Phase 1 E2E: ML-DSA-65 PQ transfer + Zero-Event MeridianAgentPolicy + #4019/#4017/#4009 proofs
+              code: `# Rust Soroban workspace tests & Clippy (baseline: 89 passed, 0 Clippy warnings)
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+
+# Phase 1 E2E: ML-DSA-65 PQ transfer + Zero-Event MeridianAgentPolicy + #4019/#4017/#4009 proofs
 npm run e2e:phase1
 
 # Phase 2 E2E: CAP-84 W... invoices + Live 3-Oracle Guard + XOXNO yield + Skewed (#7021) & Parity EURC swap
 npm run e2e:phase2
 
-# Phase 3 E2E: 16-route Express server + Relayer 403 check + Live x402 $0.01 settlement + 0 secret leaks
+# Phase 3 E2E: Express server + Relayer 403 check + Live x402 $0.01 settlement + 0 secret leaks
 npm run e2e:phase3
 
-# Production frontend check & standalone server
+# Production frontend check & standalone server (built UI + API together on http://localhost:4020)
 npm run web:typecheck && npm run web:build && npm start
 
 # SEP-58 reproducible source archive check (stellar-cli 30.1.0; excludes .env via .gitignore)
@@ -1209,9 +1257,9 @@ stellar contract build archive --dry-run`,
               ['Smart Account Signers', 'Scoped OZ v0.8.0 Context Rules (Default Owner vs CallContract(USDC_SAC) Agent vs CAP-87 ML-DSA Recovery)', 'Agent key physically cannot call revoke(), InvoiceRouter, DeFiRouter, or any token other than Circle USDC.'],
               ['MeridianMlDsaVerifier', 'Stateless, zero storage, no admin, non-upgradeable, mandatory "meridian-mldsa-v1" context', 'Any length mismatch (#4100/#4101), pk hash mismatch (#4102), or 1-bit signature flip aborts auth.'],
               ['MeridianAgentPolicy', 'Enforces asset, fn=="transfer", from==SA, merchant allowlist, per-tx cap, rolling budget, expiry, revoke', 'Reverts with typed #4001–#4021 error; zero events emitted on enforce().'],
-              ['OracleGuard', '3 independent live feeds (Reflector + RedStone + Chainlink), try_invoke_contract isolation, 256-bit math', 'Aborts on < min_sources (#5005), staleness (#5006), future skew (#5007), out-of-bounds (#5009), or spread (#5010).'],
-              ['MeridianDeFiRouter', 'Immutable constructor wiring, zero admin, no upgrade key, no sweep, isolated XOXNO Position NFTs', 'Refuses yield supply if OracleGuard fails; refuses skewed AMM swaps (#7021) before pulling funds.'],
-              ['Backend Relayer & x402', '15-contract allowlist + live OZ WASM verification, IP rate limit, loopback-only SSRF guard, secret redaction', 'Rogue contracts return 403 UNAUTHORIZED; uninitialized x402 paid routes fail closed 503.'],
+              ['OracleGuard', 'USDC/XLM: Reflector CEX + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy (24h heartbeat windows)', 'Aborts on < min_sources (#5005), staleness (#5006), future skew (#5007), out-of-bounds (#5009), or spread (#5010).'],
+              ['MeridianDeFiRouter', 'Non-custodial, zero-admin routing: immutable constructor wiring, no upgrade key, no sweep, isolated XOXNO Position NFTs', 'Refuses yield supply if OracleGuard fails; refuses skewed AMM swaps (#7021) before pulling funds.'],
+              ['Backend Relayer & x402', '15-contract allowlist + live OZ WASM verification, zero-secret browser x402 AuthEntry signing, IP rate limit, loopback SSRF guard, secret redaction', 'Rogue contracts return 403 UNAUTHORIZED; uninitialized x402 paid routes fail closed 503.'],
             ],
           },
         ],
@@ -1225,39 +1273,44 @@ stellar contract build archive --dry-run`,
             type: 'statusMatrix',
             items: [
               {
-                capability: 'Canonical OZ v0.8.0 Smart Account (0 XLM gasless deploy, WebAuthn Passkey + Testnet Ed25519 tour mode)',
+                capability: 'Canonical OZ v0.8.0 Smart Account (default Gasless Testnet Ed25519 in localStorage + optional WebAuthn Passkey)',
                 status: 'Working on Testnet',
-                notes: 'Verified live via /api/relayer and Stellar Expert.',
+                notes: 'Default 0-XLM Ed25519 onboarding verified live via /api/relayer. Optional hardware WebAuthn Passkey (smart-account-kit@0.11.1, pre-1.0) is non-displacing (Account Switcher) and auto-funded with 15 Testnet USDC.',
               },
               {
                 capability: 'Protocol 30 CAP-87 FIPS-204 ML-DSA-65 Post-Quantum Recovery (MeridianMlDsaVerifier)',
                 status: 'Working on Testnet',
-                notes: 'Live 1 Circle USDC transfer authorized exclusively by ML-DSA-65.',
+                notes: 'Published under unverified/meridian-mldsa-verifier; live 1 Circle USDC transfer authorized exclusively by ML-DSA-65.',
               },
               {
-                capability: 'Zero-Event x402 Agent Policy (MeridianAgentPolicy) + Live @x402/stellar Paid APIs',
+                capability: 'Zero-Event x402 Agent Policy (MeridianAgentPolicy) + Zero-Secret Browser-Signed Paid APIs',
                 status: 'Working on Testnet',
-                notes: 'Live $0.01 fx-brief settled via OZ Channels; #4019 over-cap & #4009 post-revoke refusals verified.',
+                notes: 'Browser signs x402 AuthEntries locally via /api/x402/agent/prepare -> /api/x402/agent/pay (agentSecretKey never leaves browser). Live $0.01 settlement + #4019 & #4009 refusals verified.',
               },
               {
                 capability: 'Protocol 30 CAP-84 W... Muxed Invoices & Live RPC to_muxed_id Reconciliation (InvoiceRouter)',
                 status: 'Working on Testnet',
-                notes: 'Both Rail 1 (direct W... + reconcile) and Rail 2 (atomic pay_invoice) + SEP-7 QR verified.',
+                notes: 'Both Rail 1 (direct W... + reconcile) and Rail 2 (atomic pay_invoice) + SEP-7 QR verified (1-click client payment uses disclosed Testnet counterparty).',
               },
               {
-                capability: 'Fail-Closed 3-Oracle Guard (OracleGuard: Reflector CEX/FX + RedStone + Chainlink)',
+                capability: 'Fail-Closed 3-Oracle Guard (OracleGuard)',
                 status: 'Working on Testnet',
-                notes: 'Live 3/3 fresh medians for USDC, XLM, and EURC.',
+                notes: 'USDC/XLM: Reflector CEX + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy (Reflector CEX/FX share a provider; Chainlink is Testnet proxy; 24h push heartbeat windows).',
               },
               {
-                capability: 'Zero-Admin XOXNO Lending Circle-USDC Yield Buffer (MeridianDeFiRouter)',
+                capability: 'Non-Custodial, Zero-Admin XOXNO Lending Yield Buffer (MeridianDeFiRouter CDZUMBFK...)',
                 status: 'Working on Testnet',
                 notes: 'Live supply_excess and full clean withdraw_yield on XOXNO Hub 1 Core.',
               },
               {
-                capability: 'Oracle-Guarded USDC → EURC Swap-and-Pay (MeridianDeFiRouter → Soroswap v1)',
+                capability: 'Oracle-Guarded USDC → EURC Swap-and-Pay (CDZUMBFK... Skewed vs CBYJB3D5... Parity)',
                 status: 'Working on Testnet',
-                notes: 'Skewed public pool fails closed (#7021); parity canonical Soroswap v1 pool delivers real Circle EURC.',
+                notes: 'Public Skewed Router fails closed (#7021); Parity Swap Router (same WASM hash 73a0d618..., unaudited) delivers real Circle EURC via canonical Soroswap v1 pool seeded at live 3-oracle parity (maintained within OracleGuard bounds by AMM rebalance keeper).',
+              },
+              {
+                capability: 'Optional Varial Wallet Integration (@stellar/varial-sdk)',
+                status: 'Working on Testnet',
+                notes: 'Optional browser extension detection and classic public-key read ONLY (not browser transaction signing).',
               },
               {
                 capability: 'Confidential Tokens / Privacy-Preserving Shielded Balances',
@@ -1293,7 +1346,7 @@ stellar contract build archive --dry-run`,
             callout: {
               tone: 'fail-closed',
               title: 'Explicit Hackathon Prototype Limits',
-              body: 'Meridian is a Stellar Testnet-only, unaudited hackathon prototype — do NOT deploy to Mainnet or use with real funds. OpenZeppelin smart-account-kit@0.11.1 is pre-1.0. The optional Testnet Ed25519 Session/Tour account stores its Testnet keypair in browser localStorage strictly for frictionless Testnet evaluation and headless verification (Passkey WebAuthn is provided for real hardware authenticators).',
+              body: 'Meridian is a Stellar Testnet-only, unaudited hackathon prototype (all 5 contracts published under unverified/ on Stellar Registry; both DeFiRouter instances share WASM hash 73a0d618..., unaudited) — do NOT deploy to Mainnet or use with real funds. Default onboarding stores a Testnet Ed25519 session keypair in browser localStorage strictly for frictionless Testnet evaluation; optional hardware Passkeys use smart-account-kit@0.11.1 (pre-1.0); optional Varial integration is detection/public-key read only.',
             },
           },
           {
@@ -1307,7 +1360,7 @@ stellar contract build archive --dry-run`,
               ['x402 Protocol SDKs', '@x402/* 2.35.0', 'Standard HTTP 402 Express middleware and Stellar exact payment scheme.'],
               ['Noble Post-Quantum', '@noble/post-quantum 0.8.1', 'FIPS-204 ML-DSA-65 client-side keygen and signing in browser & Node.'],
               ['Circle Testnet USDC & EURC', 'CBIELTK6... / CCUUDM43...', 'Official Circle Testnet Stellar Asset Contracts acquired via live Horizon SDEX & Soroswap.'],
-              ['Reflector, RedStone, Chainlink', 'CCYOZJCO / CCSSOHTB / CBIHT4HV / CBUF6IAD', 'Live independent Testnet price oracle contracts queried on-chain by OracleGuard.'],
+              ['Reflector, RedStone, Chainlink Proxy', 'CCYOZJCO / CCSSOHTB / CBIHT4HV / CBUF6IAD', 'Live Testnet price oracle contracts queried on-chain by OracleGuard (USDC/XLM: Reflector CEX + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy).'],
               ['XOXNO Lending & Soroswap v1', 'CCXRWJ6S... / CCJUD55A... / CDE2FCG4...', 'Live Testnet lending market and canonical constant-product AMM pools.'],
             ],
           },

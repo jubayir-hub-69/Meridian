@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
   Ban,
@@ -9,15 +10,11 @@ import {
   Receipt,
   RefreshCw,
   RotateCcw,
-  ShieldAlert,
-  ShieldCheck,
   Terminal,
-  Zap,
 } from "lucide-react";
 import {
   fetchAgentPolicy,
   fetchX402Info,
-  payX402ViaAgent,
   type AgentPolicyData,
   type X402AgentPayResponse,
   type X402InfoData,
@@ -28,6 +25,7 @@ import {
   buildRevokeAgentPolicyCall,
   buildUnrevokeAgentPolicyCall,
   contractExplorerUrl,
+  executeBrowserSignedX402Pay,
   generateAgentSessionKeypair,
   toStroops,
 } from "../lib/stellar";
@@ -451,11 +449,12 @@ export function AgentsPage() {
     setNotice(null);
 
     try {
-      const response = await payX402ViaAgent({
+      const response = await executeBrowserSignedX402Pay({
         endpoint: slug,
         smartAccountId: activeAccount.contractId,
         contextRuleId: ruleIdToUse,
-        agentSecretKey: activeAccount.agentSession.secret,
+        agentSecret: activeAccount.agentSession.secret,
+        contracts,
       });
 
       setLastX402Result({ slug, endpointPath: path, response });
@@ -483,7 +482,9 @@ export function AgentsPage() {
         tone: "error",
         title: `x402 call to ${path} failed`,
         message:
-          err instanceof Error ? err.message : "POST /api/x402/agent/pay failed.",
+          err instanceof Error
+            ? err.message
+            : "Browser-signed x402 payment failed.",
       });
     } finally {
       setRunningSlug(null);
@@ -515,7 +516,7 @@ export function AgentsPage() {
         network: "stellar:testnet",
         maxTimeoutSeconds: 60,
         description:
-          "Live 3-oracle Stellar Testnet FX brief (USDC, EURC, XLM) read directly from Meridian OracleGuard.",
+          "Live 3-oracle Stellar Testnet FX brief from OracleGuard (USDC & XLM: Reflector CEX + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy).",
         payTo: x402Info?.payTo ?? null,
       },
       {
@@ -940,11 +941,12 @@ export function AgentsPage() {
       <div className="space-y-4">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
-            3. Live x402 Paid API Runner (HTTP 402 → Smart Account Auth → Facilitator Settle)
+            3. Live x402 Paid API Runner (HTTP 402 → Local Browser AuthEntry Sign → Facilitator Settle)
           </h2>
           <p className="text-xs text-slate-500">
-            Calls <code className="rounded bg-slate-100 px-1 py-0.5 text-[11px]">POST /api/x402/agent/pay</code>{" "}
-            against our live fail-closed x402 resource endpoints settled on Stellar Testnet in real Circle USDC.
+            Prepares the HTTP 402 challenge, signs the Smart Account AuthEntry locally in your
+            browser (your agent secret key never leaves the browser), and settles live Circle USDC
+            on Stellar Testnet.
           </p>
         </div>
 
@@ -983,7 +985,9 @@ export function AgentsPage() {
                         : "Live XOXNO Testnet Yield Brief"}
                     </h3>
                     <p className="text-xs leading-relaxed text-slate-600">
-                      {ep.description}
+                      {slug === "fx-brief"
+                        ? "Live 3-oracle Stellar Testnet FX brief from OracleGuard (USDC & XLM: Reflector CEX + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy)."
+                        : ep.description}
                     </p>
 
                     {policy?.installed ? (
@@ -1048,7 +1052,7 @@ export function AgentsPage() {
                 </StatusBadge>
                 <span className="text-slate-400">→</span>
                 <StatusBadge variant="indigo">
-                  2. Smart Account Auth Entry Signed
+                  2. Browser-Signed AuthEntry (Zero Secret Sent)
                 </StatusBadge>
                 <span className="text-slate-400">→</span>
                 {lastX402Result.response.ok ? (
@@ -1203,44 +1207,16 @@ export function AgentsPage() {
         )}
       </Card>
 
-      {/* Compact Why Zero-Event Matters Callout */}
-      <div className="grid grid-cols-1 gap-4 text-xs text-slate-600 md:grid-cols-3">
-        <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-4">
-          <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-            <Zap className="h-4 w-4 text-[#1E3A8A]" />
-            <span>Zero Events Inside enforce()</span>
-          </div>
-          <p className="mt-1.5 leading-relaxed">
-            Public x402 facilitators reject transactions emitting any contract
-            event besides the single SAC transfer. MeridianAgentPolicy enforces
-            caps silently in persistent storage.
-          </p>
-        </div>
-        <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-4">
-          <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-            <ShieldCheck className="h-4 w-4 text-emerald-600" />
-            <span>Scoped CallContract Rule</span>
-          </div>
-          <p className="mt-1.5 leading-relaxed">
-            The agent key is restricted strictly to{" "}
-            <code className="text-slate-800">USDC_SAC.transfer</code> toward
-            allowlisted merchants — it can never call{" "}
-            <code className="text-slate-800">add_context_rule</code> or drain
-            treasury funds.
-          </p>
-        </div>
-        <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-4">
-          <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-            <ShieldAlert className="h-4 w-4 text-rose-600" />
-            <span>Instant Revocation</span>
-          </div>
-          <p className="mt-1.5 leading-relaxed">
-            Flipping the kill-switch calls{" "}
-            <code className="text-slate-800">MeridianAgentPolicy.revoke</code>{" "}
-            from your owner rule, immediately blocking the session with{" "}
-            <code className="text-slate-800">#4009 PolicyRevoked</code>.
-          </p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600">
+        <span>
+          Want the full zero-event MeridianAgentPolicy specification, scoped CallContract rules, and browser-signed x402 flow?
+        </span>
+        <Link
+          to="/docs"
+          className="inline-flex shrink-0 items-center font-semibold text-[#1E3A8A] hover:underline"
+        >
+          How zero-event x402 agent policies work in Docs →
+        </Link>
       </div>
     </div>
   );

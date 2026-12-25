@@ -1,13 +1,15 @@
 /**
  * Meridian Phase 4 — Interactive 7-Step Live Testnet Golden Path Tour (`/tour`)
  *
- * STRICT ZERO-MOCK RUNNER:
- * Executes ALL 7 REAL on-chain Protocol 30 proofs sequentially on a fresh gasless
- * OpenZeppelin v0.8.0 Smart Account on live Stellar Testnet, printing real clickable
- * Stellar Expert Tx Hashes and decoded fail-closed refusal proofs (#7021, #4019, #4009).
+ * LIVE ON-CHAIN RUNNER:
+ * Executes ALL 7 REAL on-chain Protocol 30 proofs sequentially on Stellar Testnet,
+ * reusing an active funded Smart Account by default (with an explicit opt-in toggle
+ * to deploy a brand-new account), checkpointing Step 2 idempotently, signing x402
+ * AuthEntries strictly in-browser, and printing real clickable Stellar Expert Tx Hashes
+ * plus decoded fail-closed refusal proofs (#7021, #4019, #4009).
  */
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   CheckCircle2,
@@ -22,6 +24,7 @@ import {
 } from "lucide-react";
 import { useMeridian } from "../context/MeridianContext";
 import {
+  ApiError,
   createSupplierFaucet,
   fetchAccountSummary,
   fetchInvoices,
@@ -29,7 +32,6 @@ import {
   fetchX402Info,
   fundAccountFaucet,
   payInvoiceFaucet,
-  payX402ViaAgent,
 } from "../lib/api";
 import {
   MAX_I128,
@@ -46,6 +48,7 @@ import {
   createRpcServer,
   deploySmartAccountGasless,
   deriveMuxedContractAddress,
+  executeBrowserSignedX402Pay,
   generateAgentSessionKeypair,
   generateMlDsa65Keypair,
   invokeFromSmartAccount,
@@ -92,9 +95,9 @@ const TOUR_STEPS: TourDefinition[] = [
     id: 1,
     title: "Gasless 0-XLM Smart Account + Real Circle Testnet USDC",
     plainSummary:
-      "Deploy a fresh canonical OpenZeppelin v0.8.0 Smart Account with zero XLM via /api/relayer and fund it with 15 real Circle Testnet USDC.",
+      "Verify your active funded Smart Account (or deploy a brand-new 0-XLM Smart Account gaslessly) with at least 15 real Circle Testnet USDC ready.",
     proDetail:
-      "CreateContractV2 (WASM c514d35e...) -> Friendbot XLM -> Horizon SDEX -> Official Circle USDC SAC transfer.",
+      "Reuse active Ed25519 Smart Account (or CreateContractV2 WASM c514d35e...) -> Friendbot XLM -> Horizon SDEX -> Official Circle USDC SAC transfer.",
   },
   {
     id: 2,
@@ -102,13 +105,13 @@ const TOUR_STEPS: TourDefinition[] = [
     plainSummary:
       "Create an on-chain invoice, receive a real remote client payment directly to its Protocol 30 W... muxed address, detect to_muxed_id via RPC, and reconcile.",
     proDetail:
-      "InvoiceRouter.create_invoice -> /api/faucet/pay-invoice to W... -> RPC getEvents to_muxed_id scan -> InvoiceRouter.record_muxed_settlement.",
+      "InvoiceRouter.create_invoice -> idempotent /api/faucet/pay-invoice to W... -> RPC getEvents to_muxed_id scan -> InvoiceRouter.record_muxed_settlement.",
   },
   {
     id: 3,
     title: "Live 3-Oracle Guard + XOXNO Lending Supply & Full Withdraw",
     plainSummary:
-      "Verify Reflector + RedStone + Chainlink consensus live, lock a 10 USDC buffer, sweep excess USDC into XOXNO Lending, and withdraw cleanly back.",
+      "Verify live 3-oracle consensus, lock a 10 USDC operating buffer, sweep excess USDC into XOXNO Lending, and withdraw cleanly back to your account.",
     proDetail:
       "GET /api/oracles (3/3 healthy) -> MeridianDeFiRouter.set_buffer(10 USDC) -> supply_excess (Hub 1) -> withdraw_yield(MAX_I128 full exit).",
   },
@@ -122,11 +125,11 @@ const TOUR_STEPS: TourDefinition[] = [
   },
   {
     id: 5,
-    title: "x402 MeridianAgentPolicy + Live $0.01 Settlement + $0.02 Over-Cap Refusal (#4019)",
+    title: "x402 Agent Policy + Browser-Signed $0.01 Settle + $0.02 Refusal (#4019)",
     plainSummary:
-      "Install an expiring agent session capped at $0.015/tx, settle a live $0.01 x402 API call through the facilitator, and prove $0.02 fails closed (#4019).",
+      "Install an expiring agent session capped at $0.015/tx, sign & settle a live $0.01 x402 API call in-browser without exposing keys, and prove $0.02 fails closed (#4019).",
     proDetail:
-      "add_context_rule(CallContract USDC + MeridianAgentPolicy) -> POST /api/x402/agent/pay fx-brief ($0.01 -> 200 OK) -> yield-brief ($0.02 -> 402 #4019 PerTxCapExceeded).",
+      "add_context_rule(CallContract USDC + MeridianAgentPolicy) -> POST /api/x402/agent/prepare -> browser AuthEntry sign -> POST /api/x402/agent/pay fx-brief ($0.01 -> 200 OK) -> yield-brief ($0.02 -> 402 #4019).",
   },
   {
     id: 6,
@@ -134,13 +137,13 @@ const TOUR_STEPS: TourDefinition[] = [
     plainSummary:
       "Revoke the agent policy in one owner transaction and verify that even a previously allowed $0.01 API request is immediately blocked on-chain (#4009).",
     proDetail:
-      "MeridianAgentPolicy.revoke(ruleId, smartAccount) -> retry POST /api/x402/agent/pay fx-brief -> 402 #4009 PolicyRevoked.",
+      "MeridianAgentPolicy.revoke(ruleId, smartAccount) -> browser-signed retry fx-brief -> 402 #4009 PolicyRevoked.",
   },
   {
     id: 7,
     title: "Protocol 30 CAP-87 ML-DSA-65 PQ Recovery + Post-Quantum Transfer",
     plainSummary:
-      "Generate a real NIST FIPS-204 ML-DSA-65 keypair in-browser, register sha256(pk) on your Smart Account, and execute a live Circle USDC transfer signed ONLY by ML-DSA-65.",
+      "Generate a real NIST FIPS-204 ML-DSA-65 keypair in-browser, register its hash commitment on your Smart Account, and execute a live Circle USDC transfer signed ONLY by ML-DSA-65.",
     proDetail:
       "@noble/post-quantum ml_dsa65.keygen -> add_context_rule(MeridianMlDsaVerifier) -> USDC_SAC.transfer authorized solely by 5,261B ML-DSA-65 proof (context meridian-mldsa-v1).",
   },
@@ -160,6 +163,19 @@ function emptySteps(): Record<number, StepState> {
   return out;
 }
 
+interface Step2Checkpoint {
+  accountId: string;
+  runNonce: string;
+  idempotencyKey: string;
+  invoiceId?: string;
+  createTxHash?: string;
+  createExplorerUrl?: string;
+  muxedW?: string;
+  payTxHash?: string;
+  payExplorerUrl?: string;
+  payClient?: string;
+}
+
 interface TourRunContext {
   smartAccountId?: string;
   ownerSecret?: string;
@@ -171,6 +187,96 @@ interface TourRunContext {
   x402PayTo?: string;
   mldsaKeypair?: MlDsaKeypairHex;
   mldsaRuleId?: number;
+  step2?: Step2Checkpoint;
+}
+
+function isDeterministicContractError(msg: string): boolean {
+  return /Error\(Contract,|#40\d\d|#70\d\d|SwapPriceGuardRefused|PolicyRevoked|PerTxCapExceeded/i.test(
+    msg
+  );
+}
+
+function isTransientNetworkError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return (
+      err.status === 408 ||
+      err.status === 429 ||
+      err.status === 500 ||
+      err.status === 502 ||
+      err.status === 503 ||
+      err.status === 504
+    );
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  if (isDeterministicContractError(msg)) return false;
+  return /failed to fetch|load failed|networkerror|fetch failed|network request failed|timed out|timeout|econnreset|socket|temporarily unavailable|settle_channel_service_failed|channel_service|service_unavailable|rate_limit|transient x402 facilitator|502|503|504/i.test(
+    msg
+  );
+}
+
+function isTransientX402FacilitatorFailure(res: {
+  ok: boolean;
+  errorCode?: number | null;
+  errorName?: string;
+  stage?: string;
+  message?: string;
+}): boolean {
+  if (res.ok || res.errorCode != null) return false;
+  const combined = `${res.errorName || ""} ${res.message || ""} ${res.stage || ""}`;
+  if (isDeterministicContractError(combined)) return false;
+  return /settle_channel_service_failed|channel_service|service_unavailable|temporarily unavailable|rate_limit|timeout|timed out|502|503|504/i.test(
+    combined
+  );
+}
+
+async function withTransientRetry<T>(
+  operation: (attempt: number) => Promise<T>,
+  actionLabel: string,
+  maxRetries = 2,
+  backoffBaseMs = 1200
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxRetries + 1; attempt += 1) {
+    try {
+      return await operation(attempt);
+    } catch (err) {
+      lastError = err;
+      const canRetry = attempt <= maxRetries && isTransientNetworkError(err);
+      if (!canRetry) break;
+      await new Promise((resolve) => setTimeout(resolve, backoffBaseMs * attempt));
+    }
+  }
+
+  if (isTransientNetworkError(lastError)) {
+    throw new Error(
+      `Temporary network or Testnet RPC interruption while ${actionLabel}. Click Retry to continue cleanly — completed sub-steps are checkpointed and will not duplicate.`
+    );
+  }
+  throw lastError;
+}
+
+function formatFriendlyTourError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes("#7021")) {
+    return "On-chain OracleGuard refused this swap (#7021 SwapPriceGuardRefused): the AMM quoted output fell below the live 3-oracle floor. Rebalance/top-up the parity pool liquidity or retry.";
+  }
+  if (/failed to fetch|load failed|networkerror|fetch failed/i.test(raw)) {
+    return "Temporary connection error reaching the Meridian backend or Stellar Testnet RPC. Check your connection and click Retry — completed sub-steps are checkpointed safely.";
+  }
+  return raw.length > 240 ? `${raw.slice(0, 240)}…` : raw;
+}
+
+function extractRuleIdFromReturnValue(val: unknown): number | null {
+  if (typeof val === "number" && Number.isInteger(val) && val >= 0) return val;
+  if (typeof val === "bigint" && val >= 0n) return Number(val);
+  if (val && typeof val === "object" && "id" in val) {
+    const rawId = (val as { id: unknown }).id;
+    if (typeof rawId === "number" && Number.isInteger(rawId) && rawId >= 0) {
+      return rawId;
+    }
+    if (typeof rawId === "bigint" && rawId >= 0n) return Number(rawId);
+  }
+  return null;
 }
 
 export function TourPage() {
@@ -178,6 +284,7 @@ export function TourPage() {
     contracts,
     healthLedger,
     activeAccount,
+    summary,
     setActiveAccount,
     updateActiveAccount,
     recordSessionTx,
@@ -188,6 +295,13 @@ export function TourPage() {
   const [runningAll, setRunningAll] = useState(false);
   const [activeStepId, setActiveStepId] = useState<number | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
+  const [deployFreshForRun, setDeployFreshForRun] = useState<boolean>(false);
+
+  const hasActiveEd25519 = Boolean(
+    activeAccount?.mode === "ed25519" &&
+      activeAccount.contractId &&
+      activeAccount.ownerSecret
+  );
 
   // Ref holds live mutable state across sequential steps in "Run Full Golden Path"
   const runCtxRef = useRef<TourRunContext>({
@@ -205,6 +319,25 @@ export function TourPage() {
     mldsaKeypair: activeAccount?.mldsaKeypair,
     mldsaRuleId: activeAccount?.mldsaRuleId,
   });
+
+  // Sync runCtxRef when the user switches accounts outside an active run
+  useEffect(() => {
+    if (runningAll || activeStepId !== null) return;
+    if (activeAccount?.mode === "ed25519" && activeAccount.ownerSecret) {
+      if (runCtxRef.current.smartAccountId !== activeAccount.contractId) {
+        runCtxRef.current = {
+          smartAccountId: activeAccount.contractId,
+          ownerSecret: activeAccount.ownerSecret,
+          ownerPublicKey: activeAccount.ownerPublicKey,
+          agentRuleId: activeAccount.agentSession?.ruleId,
+          agentSecret: activeAccount.agentSession?.secret,
+          agentPublicKey: activeAccount.agentSession?.publicKey,
+          mldsaKeypair: activeAccount.mldsaKeypair,
+          mldsaRuleId: activeAccount.mldsaRuleId,
+        };
+      }
+    }
+  }, [activeAccount, activeStepId, runningAll]);
 
   const patchStep = (id: number, patch: Partial<StepState>) => {
     setSteps((prev) => ({
@@ -235,7 +368,7 @@ export function TourPage() {
       };
     }
     throw new Error(
-      "Run Step 1 first to deploy and fund a fresh Testnet Smart Account for the tour."
+      "Run Step 1 first to verify or deploy a funded Testnet Smart Account for the tour."
     );
   };
 
@@ -253,20 +386,132 @@ export function TourPage() {
 
     try {
       // ------------------------------------------------------------------
-      // STEP 1: Gasless Smart Account + Friendbot/SDEX 15 Real Circle USDC
+      // STEP 1: Reuse Active Funded Account (default) OR Deploy Brand-New
       // ------------------------------------------------------------------
       if (stepId === 1) {
+        const canReuseActive = Boolean(
+          !deployFreshForRun &&
+            activeAccount?.mode === "ed25519" &&
+            activeAccount.contractId &&
+            activeAccount.ownerSecret
+        );
+
+        if (canReuseActive && activeAccount?.ownerSecret) {
+          patchStep(1, {
+            substatus: `Checking live Circle USDC balance on active Smart Account (${activeAccount.contractId.slice(0, 8)}...)...`,
+          });
+
+          const liveSum = await withTransientRetry(
+            () => fetchAccountSummary(activeAccount.contractId),
+            "reading active Smart Account balance"
+          );
+          const liveUsdc = liveSum.data.balances.USDC.amount;
+
+          // Keep account active and update runCtxRef (clear step2 only if switching accounts)
+          if (runCtxRef.current.smartAccountId !== activeAccount.contractId) {
+            runCtxRef.current = {
+              smartAccountId: activeAccount.contractId,
+              ownerSecret: activeAccount.ownerSecret,
+              ownerPublicKey: activeAccount.ownerPublicKey,
+              agentRuleId: activeAccount.agentSession?.ruleId,
+              agentSecret: activeAccount.agentSession?.secret,
+              agentPublicKey: activeAccount.agentSession?.publicKey,
+              mldsaKeypair: activeAccount.mldsaKeypair,
+              mldsaRuleId: activeAccount.mldsaRuleId,
+            };
+          } else {
+            runCtxRef.current.smartAccountId = activeAccount.contractId;
+            runCtxRef.current.ownerSecret = activeAccount.ownerSecret;
+            runCtxRef.current.ownerPublicKey = activeAccount.ownerPublicKey;
+          }
+
+          let finalUsdcStr = liveUsdc.toFixed(4);
+          const step1Txs: StepTxProof[] = [];
+          if (activeAccount.deployTxHash) {
+            step1Txs.push({
+              label: "Active Account Deploy",
+              hash: activeAccount.deployTxHash,
+            });
+          }
+
+          let toppedUpAmount: string | null = null;
+          if (liveUsdc < 12) {
+            const topUpNeeded = Math.max(5, Math.ceil(15.5 - liveUsdc));
+            const topUpStr = String(topUpNeeded);
+            patchStep(1, {
+              substatus: `Active account holds ${liveUsdc.toFixed(2)} USDC (< 12 USDC) — topping up +${topUpStr} real Circle Testnet USDC...`,
+            });
+            const funded = await withTransientRetry(
+              () => fundAccountFaucet(activeAccount.contractId, topUpStr),
+              "topping up active Smart Account with Circle Testnet USDC"
+            );
+            toppedUpAmount = funded.usdcAmount;
+            finalUsdcStr =
+              funded.balanceUsdc || (liveUsdc + Number(funded.usdcAmount)).toFixed(4);
+            recordSessionTx({
+              hash: funded.transferTx,
+              explorerUrl: funded.explorerUrls.transfer,
+              label: `Tour Step 1: Top up Active Account (+${funded.usdcAmount} Circle USDC)`,
+              category: "faucet",
+              accountId: activeAccount.contractId,
+              step: "Step 1",
+              ledger: funded.ledger,
+            });
+            if (funded.sdexSwapTx) {
+              step1Txs.push({
+                label: "Horizon SDEX Swap",
+                hash: funded.sdexSwapTx,
+                explorerUrl: funded.explorerUrls.sdexSwap ?? undefined,
+              });
+            }
+            step1Txs.push({
+              label: `+${funded.usdcAmount} USDC Top-Up`,
+              hash: funded.transferTx,
+              explorerUrl: funded.explorerUrls.transfer,
+            });
+          }
+
+          await refreshSummary(activeAccount.contractId);
+
+          patchStep(1, {
+            status: "passed",
+            substatus: "",
+            summary: toppedUpAmount
+              ? `Using Active Smart Account (${activeAccount.contractId.slice(0, 8)}...) — topped up +${toppedUpAmount} USDC to ${finalUsdcStr} real Circle Testnet USDC without displacing your account.`
+              : `Using Active Smart Account (${activeAccount.contractId.slice(0, 8)}...) with ${finalUsdcStr} real Circle Testnet USDC already available — zero account displacement.`,
+            txs: step1Txs,
+            addresses: [
+              {
+                label: "Verified Account",
+                address: activeAccount.contractId,
+                explorerUrl: accountExplorerUrl(activeAccount.contractId),
+              },
+            ],
+            badges: [
+              { label: "Using Active Smart Account", variant: "emerald" },
+              {
+                label: `${Number(finalUsdcStr).toFixed(2)} USDC Live`,
+                variant: "indigo",
+              },
+            ],
+          });
+          return true;
+        }
+
+        // Explicit brand-new Smart Account deployment (either toggled on OR no Ed25519 account active)
         patchStep(1, {
-          substatus: "Deploying 0-XLM OpenZeppelin v0.8.0 Smart Account via /api/relayer...",
+          substatus: "Deploying brand-new 0-XLM Smart Account gaslessly via /api/relayer...",
         });
-        // Use createFreshAccount so MeridianContext + localStorage stay in sync!
-        // We deploy & fund explicitly if we want granular substatus updates.
-        const deployed = await deploySmartAccountGasless(contracts);
+        const deployed = await withTransientRetry(
+          () => deploySmartAccountGasless(contracts),
+          "deploying gasless Smart Account"
+        );
         recordSessionTx({
           hash: deployed.txHash,
           explorerUrl: deployed.explorerUrl,
-          label: "Tour Step 1: Deploy Gasless OZ v0.8.0 Smart Account",
+          label: "Tour Step 1: Deploy Gasless Testnet Smart Account",
           category: "account",
+          accountId: deployed.contractId,
           step: "Step 1",
           ledger: deployed.ledger,
           sponsorMode: deployed.sponsorMode,
@@ -274,29 +519,34 @@ export function TourPage() {
 
         patchStep(1, {
           substatus:
-            "Acquiring 15 REAL official Circle Testnet USDC (Friendbot -> Horizon SDEX -> SAC)...",
+            "Funding brand-new Smart Account with 15 real Circle Testnet USDC...",
         });
-        const funded = await fundAccountFaucet(deployed.contractId, "15");
+        const funded = await withTransientRetry(
+          () => fundAccountFaucet(deployed.contractId, "15"),
+          "funding new Smart Account with Circle Testnet USDC"
+        );
         recordSessionTx({
           hash: funded.transferTx,
           explorerUrl: funded.explorerUrls.transfer,
-          label: "Tour Step 1: Fund 15 REAL Circle USDC via Horizon SDEX",
+          label: "Tour Step 1: Fund 15 Circle Testnet USDC",
           category: "faucet",
+          accountId: deployed.contractId,
           step: "Step 1",
           ledger: funded.ledger,
         });
 
-        // Persist fresh tour account directly into MeridianContext + localStorage
+        // Fresh account starts a clean runCtxRef (clears any previous account's step2 checkpoint)
         runCtxRef.current = {
           smartAccountId: deployed.contractId,
           ownerSecret: deployed.ownerSecret,
           ownerPublicKey: deployed.ownerPublicKey,
         };
 
+        // Appends/upserts into savedAccounts so any previously funded account stays 1-click restorable!
         setActiveAccount({
           contractId: deployed.contractId,
           mode: "ed25519",
-          label: "Live Tour Smart Account",
+          label: `Live Tour Account (${deployed.contractId.slice(0, 6)})`,
           ownerSecret: deployed.ownerSecret,
           ownerPublicKey: deployed.ownerPublicKey,
           createdAt: new Date().toISOString(),
@@ -307,7 +557,7 @@ export function TourPage() {
         patchStep(1, {
           status: "passed",
           substatus: "",
-          summary: `Smart Account deployed gaslessly (${deployed.sponsorMode}) with 0 XLM and funded with ${funded.balanceUsdc || funded.usdcAmount} REAL Circle Testnet USDC.`,
+          summary: `Brand-new Smart Account deployed gaslessly (${deployed.sponsorMode}) with 0 XLM and funded with ${funded.balanceUsdc || funded.usdcAmount} real Circle Testnet USDC (any previous accounts remain saved in Account Switcher).`,
           txs: [
             {
               label: "Deploy Smart Account",
@@ -331,7 +581,7 @@ export function TourPage() {
           ],
           addresses: [
             {
-              label: "Smart Account",
+              label: "Verified Account",
               address: deployed.contractId,
               explorerUrl: accountExplorerUrl(deployed.contractId),
             },
@@ -345,121 +595,317 @@ export function TourPage() {
       }
 
       // ------------------------------------------------------------------
-      // STEP 2: CAP-84 W... Invoice + Remote Payment + RPC Reconcile
+      // STEP 2: CAP-84 W... Invoice + Idempotent Payment + RPC Reconcile
       // ------------------------------------------------------------------
       if (stepId === 2) {
         const { smartAccountId, ownerSecret } = ensureAccountReady();
 
-        patchStep(2, {
-          substatus: "Creating CAP-84 invoice (0.20 Circle USDC) via gasless relayer...",
-        });
-        const createSpec = buildInvoiceCreateCall({
-          owner: smartAccountId,
-          label: "Meridian Tour Invoice",
-          expectedAmountStroops: 2_000_000n, // 0.20 USDC
-          memoNote: "Protocol 30 CAP-84 Live Tour",
-          contracts,
-        });
-        const createRes = await invokeFromSmartAccount({
-          smartAccountId,
-          ownerSecret,
-          ...createSpec,
-          contracts,
-        });
-        let invoiceId =
-          createRes.returnValue !== null && createRes.returnValue !== undefined
-            ? BigInt(String(createRes.returnValue)).toString()
-            : "";
-        if (!invoiceId) {
-          const fallbackList = await fetchInvoices(smartAccountId);
-          const newest = fallbackList.data.invoices[fallbackList.data.invoices.length - 1];
-          if (!newest) {
-            throw new Error("Invoice created on-chain but could not resolve invoice ID from RPC.");
-          }
-          invoiceId = newest.id;
+        if (
+          !runCtxRef.current.step2 ||
+          runCtxRef.current.step2.accountId !== smartAccountId
+        ) {
+          const runNonce = `${Date.now().toString(36)}-${Math.random()
+            .toString(36)
+            .slice(2, 7)}`;
+          runCtxRef.current.step2 = {
+            accountId: smartAccountId,
+            runNonce,
+            idempotencyKey: `tour-step2-${smartAccountId}-${runNonce}`,
+          };
         }
-        const muxedW = deriveMuxedContractAddress(smartAccountId, invoiceId);
-        recordSessionTx({
-          hash: createRes.hash,
-          explorerUrl: createRes.explorerUrl,
-          label: `Tour Step 2: Create CAP-84 Invoice #${invoiceId} (0.20 USDC)`,
-          category: "invoice",
-          step: "Step 2",
-          ledger: createRes.ledger,
-          sponsorMode: createRes.sponsorMode,
-        });
+        const cp = runCtxRef.current.step2;
+        const tourMemoNote = `Protocol 30 CAP-84 Live Tour [${cp.runNonce}]`;
 
+        // Sub-stage A: Check checkpoint AND live invoices BEFORE creating a new invoice
         patchStep(2, {
-          substatus: `Remote Testnet client sending 0.20 real Circle USDC to W... address (${muxedW.slice(0, 10)}...)...`,
+          substatus: "Checking live invoices for an active Tour invoice checkpoint...",
         });
-        const remotePay = await payInvoiceFaucet(muxedW, "0.20");
-        recordSessionTx({
-          hash: remotePay.transferTxHash,
-          explorerUrl: remotePay.explorerUrl,
-          label: `Tour Step 2: Remote Client Payment to CAP-84 W... (#${invoiceId})`,
-          category: "invoice",
-          step: "Step 2",
-          ledger: remotePay.ledger,
-        });
+        const initialInvList = await withTransientRetry(
+          () => fetchInvoices(smartAccountId),
+          "checking existing invoices on Stellar Testnet"
+        );
+        let existingInv =
+          (cp.invoiceId
+            ? initialInvList.data.invoices.find((i) => i.id === cp.invoiceId)
+            : undefined) ??
+          initialInvList.data.invoices.find(
+            (i) =>
+              i.label === "Meridian Tour Invoice" &&
+              i.status === "Open" &&
+              (i.memoNote === tourMemoNote || i.readyForReconciliation)
+          );
 
+        if (existingInv) {
+          cp.invoiceId = existingInv.id;
+          cp.muxedW =
+            existingInv.muxedAddress ||
+            deriveMuxedContractAddress(smartAccountId, existingInv.id);
+          cp.idempotencyKey = `tour-step2-${smartAccountId}-${existingInv.id}`;
+          if (existingInv.readyForReconciliation && existingInv.latestMuxedEvent) {
+            cp.payTxHash = cp.payTxHash || existingInv.latestMuxedEvent.txHash;
+            cp.payExplorerUrl =
+              cp.payExplorerUrl || existingInv.latestMuxedEvent.explorerUrl;
+            cp.payClient = cp.payClient || existingInv.latestMuxedEvent.from;
+          }
+        } else if (!cp.invoiceId) {
+          patchStep(2, {
+            substatus: "Creating CAP-84 invoice (0.20 Circle USDC) via gasless relayer...",
+          });
+          const createSpec = buildInvoiceCreateCall({
+            owner: smartAccountId,
+            label: "Meridian Tour Invoice",
+            expectedAmountStroops: 2_000_000n, // 0.20 USDC
+            memoNote: tourMemoNote,
+            contracts,
+          });
+
+          const createOutcome = await withTransientRetry(async (attempt) => {
+            // If retrying after a network drop, check whether the prior submit already landed on-chain
+            if (attempt > 1) {
+              const retryList = await fetchInvoices(smartAccountId);
+              const landed = retryList.data.invoices.find(
+                (i) =>
+                  i.label === "Meridian Tour Invoice" &&
+                  i.memoNote === tourMemoNote
+              );
+              if (landed) {
+                return { existingId: landed.id, createRes: null };
+              }
+            }
+            const res = await invokeFromSmartAccount({
+              smartAccountId,
+              ownerSecret,
+              ...createSpec,
+              contracts,
+            });
+            return { existingId: null, createRes: res };
+          }, "creating CAP-84 invoice");
+
+          let resolvedInvoiceId = createOutcome.existingId ?? "";
+          if (!resolvedInvoiceId && createOutcome.createRes) {
+            const createRes = createOutcome.createRes;
+            cp.createTxHash = createRes.hash;
+            cp.createExplorerUrl = createRes.explorerUrl;
+            resolvedInvoiceId =
+              createRes.returnValue !== null &&
+              createRes.returnValue !== undefined
+                ? BigInt(String(createRes.returnValue)).toString()
+                : "";
+            if (!resolvedInvoiceId) {
+              const fallbackList = await withTransientRetry(
+                () => fetchInvoices(smartAccountId),
+                "resolving created invoice ID"
+              );
+              const matched =
+                fallbackList.data.invoices.find(
+                  (i) => i.memoNote === tourMemoNote
+                ) ??
+                fallbackList.data.invoices[
+                  fallbackList.data.invoices.length - 1
+                ];
+              if (!matched) {
+                throw new Error(
+                  "Invoice created on-chain but could not resolve invoice ID from RPC."
+                );
+              }
+              resolvedInvoiceId = matched.id;
+            }
+            recordSessionTx({
+              hash: createRes.hash,
+              explorerUrl: createRes.explorerUrl,
+              label: `Tour Step 2: Create CAP-84 Invoice #${resolvedInvoiceId} (0.20 USDC)`,
+              category: "invoice",
+              accountId: smartAccountId,
+              step: "Step 2",
+              ledger: createRes.ledger,
+              sponsorMode: createRes.sponsorMode,
+            });
+          }
+
+          cp.invoiceId = resolvedInvoiceId;
+          cp.muxedW = deriveMuxedContractAddress(
+            smartAccountId,
+            resolvedInvoiceId
+          );
+          cp.idempotencyKey = `tour-step2-${smartAccountId}-${resolvedInvoiceId}`;
+        }
+
+        const invoiceId = cp.invoiceId!;
+        const muxedW =
+          cp.muxedW || deriveMuxedContractAddress(smartAccountId, invoiceId);
+        cp.muxedW = muxedW;
+        cp.idempotencyKey = `tour-step2-${smartAccountId}-${invoiceId}`;
+
+        // Sub-stage B: Idempotent Remote Client Payment to W... (skip if already paid or readyForReconciliation!)
+        const alreadyReconciled = Boolean(
+          existingInv?.reconciledOnChain || existingInv?.status === "Paid"
+        );
+
+        if (!alreadyReconciled && !cp.payTxHash) {
+          // Double-check live invoice state right before sending faucet payment
+          if (!existingInv) {
+            try {
+              const prePayList = await fetchInvoices(smartAccountId);
+              existingInv = prePayList.data.invoices.find(
+                (i) => i.id === invoiceId
+              );
+              if (
+                existingInv?.readyForReconciliation &&
+                existingInv.latestMuxedEvent
+              ) {
+                cp.payTxHash = existingInv.latestMuxedEvent.txHash;
+                cp.payExplorerUrl = existingInv.latestMuxedEvent.explorerUrl;
+                cp.payClient = existingInv.latestMuxedEvent.from;
+              }
+            } catch {
+              // Proceed to idempotent faucet endpoint below
+            }
+          }
+
+          if (!cp.payTxHash) {
+            patchStep(2, {
+              substatus: `Remote Testnet client sending 0.20 real Circle USDC to W... address (${muxedW.slice(0, 10)}...)...`,
+            });
+            const remotePay = await withTransientRetry(
+              () => payInvoiceFaucet(muxedW, "0.20", cp.idempotencyKey),
+              "sending remote Testnet client payment to CAP-84 invoice"
+            );
+            cp.payTxHash = remotePay.transferTxHash;
+            cp.payExplorerUrl = remotePay.explorerUrl;
+            cp.payClient = remotePay.clientPublicKey;
+            recordSessionTx({
+              hash: remotePay.transferTxHash,
+              explorerUrl: remotePay.explorerUrl,
+              label: `Tour Step 2: Remote Client Payment to CAP-84 W... (#${invoiceId})`,
+              category: "invoice",
+              accountId: smartAccountId,
+              step: "Step 2",
+              ledger: remotePay.ledger,
+            });
+          }
+        }
+
+        // Sub-stage C: Scan RPC getEvents for to_muxed_id & Reconcile On-Chain
         patchStep(2, {
           substatus: `Scanning Stellar Testnet RPC getEvents for to_muxed_id=${invoiceId}...`,
         });
-        let detectedHash = remotePay.transferTxHash;
-        let detectedPayer = remotePay.clientPublicKey;
+        let detectedHash = cp.payTxHash || "";
+        let detectedPayer = cp.payClient || "";
         let rpcMatched = false;
+        let isAlreadyPaid = alreadyReconciled;
+
         for (let attempt = 1; attempt <= 8; attempt += 1) {
-          const invList = await fetchInvoices(smartAccountId);
-          const match = invList.data.invoices.find((i) => i.id === invoiceId);
-          if (match?.readyForReconciliation && match.latestMuxedEvent) {
-            detectedHash = match.latestMuxedEvent.txHash;
-            detectedPayer = match.latestMuxedEvent.from;
-            rpcMatched = true;
-            break;
+          try {
+            const invList = await fetchInvoices(smartAccountId);
+            const match = invList.data.invoices.find((i) => i.id === invoiceId);
+            if (match?.reconciledOnChain || match?.status === "Paid") {
+              isAlreadyPaid = true;
+              rpcMatched = true;
+              if (match.latestMuxedEvent) {
+                detectedHash = match.latestMuxedEvent.txHash;
+                detectedPayer = match.latestMuxedEvent.from;
+              }
+              break;
+            }
+            if (match?.readyForReconciliation && match.latestMuxedEvent) {
+              detectedHash = match.latestMuxedEvent.txHash;
+              detectedPayer = match.latestMuxedEvent.from;
+              cp.payTxHash = cp.payTxHash || detectedHash;
+              cp.payExplorerUrl =
+                cp.payExplorerUrl || match.latestMuxedEvent.explorerUrl;
+              cp.payClient = cp.payClient || detectedPayer;
+              rpcMatched = true;
+              break;
+            }
+          } catch {
+            // Absorb transient RPC/network blips during polling loop
           }
           if (attempt < 8) {
             await new Promise((r) => setTimeout(r, 1800));
           }
         }
 
-        patchStep(2, {
-          substatus: "Reconciling CAP-84 payment on-chain via InvoiceRouter.record_muxed_settlement...",
-        });
-        const reconcileSpec = buildInvoiceReconcileCall({
-          owner: smartAccountId,
-          invoiceId,
-          payer: detectedPayer,
-          paidAmountStroops: 2_000_000n,
-          txHashHex: detectedHash,
-          contracts,
-        });
-        const reconcileRes = await invokeFromSmartAccount({
-          smartAccountId,
-          ownerSecret,
-          ...reconcileSpec,
-          contracts,
-        });
-        recordSessionTx({
-          hash: reconcileRes.hash,
-          explorerUrl: reconcileRes.explorerUrl,
-          label: `Tour Step 2: Reconcile Invoice #${invoiceId} On-Chain`,
-          category: "invoice",
-          step: "Step 2",
-          ledger: reconcileRes.ledger,
-          sponsorMode: reconcileRes.sponsorMode,
-        });
+        let reconcileTxHash: string | undefined;
+        let reconcileExplorerUrl: string | undefined;
+
+        if (!isAlreadyPaid) {
+          patchStep(2, {
+            substatus:
+              "Reconciling CAP-84 payment on-chain via InvoiceRouter.record_muxed_settlement...",
+          });
+          const reconcileSpec = buildInvoiceReconcileCall({
+            owner: smartAccountId,
+            invoiceId,
+            payer: detectedPayer,
+            paidAmountStroops: 2_000_000n,
+            txHashHex: detectedHash,
+            contracts,
+          });
+          const reconcileOutcome = await withTransientRetry(async (attempt) => {
+            if (attempt > 1) {
+              const checkList = await fetchInvoices(smartAccountId);
+              const inv = checkList.data.invoices.find(
+                (i) => i.id === invoiceId
+              );
+              if (inv?.reconciledOnChain || inv?.status === "Paid") {
+                return null;
+              }
+            }
+            return invokeFromSmartAccount({
+              smartAccountId,
+              ownerSecret,
+              ...reconcileSpec,
+              contracts,
+            });
+          }, "reconciling CAP-84 invoice on-chain");
+
+          if (reconcileOutcome) {
+            reconcileTxHash = reconcileOutcome.hash;
+            reconcileExplorerUrl = reconcileOutcome.explorerUrl;
+            recordSessionTx({
+              hash: reconcileOutcome.hash,
+              explorerUrl: reconcileOutcome.explorerUrl,
+              label: `Tour Step 2: Reconcile Invoice #${invoiceId} On-Chain`,
+              category: "invoice",
+              accountId: smartAccountId,
+              step: "Step 2",
+              ledger: reconcileOutcome.ledger,
+              sponsorMode: reconcileOutcome.sponsorMode,
+            });
+          }
+        }
+
         await refreshSummary(smartAccountId);
         window.setTimeout(() => void refreshSummary(smartAccountId), 2000);
+
+        const step2Txs: StepTxProof[] = [];
+        if (cp.createTxHash) {
+          step2Txs.push({
+            label: `Create Invoice #${invoiceId}`,
+            hash: cp.createTxHash,
+            explorerUrl: cp.createExplorerUrl,
+          });
+        }
+        if (cp.payTxHash) {
+          step2Txs.push({
+            label: "Direct W... Transfer",
+            hash: cp.payTxHash,
+            explorerUrl: cp.payExplorerUrl,
+          });
+        }
+        if (reconcileTxHash) {
+          step2Txs.push({
+            label: "On-Chain Reconcile",
+            hash: reconcileTxHash,
+            explorerUrl: reconcileExplorerUrl,
+          });
+        }
 
         patchStep(2, {
           status: "passed",
           substatus: "",
-          summary: `Invoice #${invoiceId} created, paid directly to Protocol 30 CAP-84 W... address (${rpcMatched ? "detected via live RPC getEvents to_muxed_id" : "confirmed on-chain"}), and reconciled to Paid.`,
-          txs: [
-            { label: `Create Invoice #${invoiceId}`, hash: createRes.hash, explorerUrl: createRes.explorerUrl },
-            { label: "Direct W... Transfer", hash: remotePay.transferTxHash, explorerUrl: remotePay.explorerUrl },
-            { label: "On-Chain Reconcile", hash: reconcileRes.hash, explorerUrl: reconcileRes.explorerUrl },
-          ],
+          summary: `Invoice #${invoiceId} created, paid directly to Protocol 30 CAP-84 W... address (${rpcMatched ? "detected via live RPC getEvents to_muxed_id" : "confirmed on-chain"}), and reconciled to Paid with zero duplicates.`,
+          txs: step2Txs,
           addresses: [{ label: `CAP-84 W... (#${invoiceId})`, address: muxedW }],
           badges: [
             { label: `to_muxed_id=${invoiceId}`, variant: "indigo" },
@@ -476,11 +922,16 @@ export function TourPage() {
         const { smartAccountId, ownerSecret } = ensureAccountReady();
 
         patchStep(3, {
-          substatus: "Inspecting live 3-Oracle consensus (Reflector + RedStone + Chainlink)...",
+          substatus: "Inspecting live 3-Oracle consensus on Stellar Testnet...",
         });
-        const oracleRes = await fetchOracles();
+        const oracleRes = await withTransientRetry(
+          () => fetchOracles(),
+          "checking live 3-oracle feeds"
+        );
         if (!oracleRes.data.allHealthy) {
-          throw new Error("Live 3-Oracle Guard reported an unhealthy feed — refusing fail-closed.");
+          throw new Error(
+            "Live 3-Oracle Guard reported an unhealthy feed — refusing fail-closed."
+          );
         }
         const usdcPx = oracleRes.data.assets.USDC.medianPriceUsd;
         const eurcPx = oracleRes.data.assets.EURC.medianPriceUsd;
@@ -493,17 +944,22 @@ export function TourPage() {
           bufferStroops: 100_000_000n, // 10.00 USDC
           contracts,
         });
-        const bufRes = await invokeFromSmartAccount({
-          smartAccountId,
-          ownerSecret,
-          ...bufSpec,
-          contracts,
-        });
+        const bufRes = await withTransientRetry(
+          () =>
+            invokeFromSmartAccount({
+              smartAccountId,
+              ownerSecret,
+              ...bufSpec,
+              contracts,
+            }),
+          "setting 10 USDC liquid buffer"
+        );
         recordSessionTx({
           hash: bufRes.hash,
           explorerUrl: bufRes.explorerUrl,
           label: "Tour Step 3: Set Liquid USDC Buffer = 10.00 USDC",
           category: "yield",
+          accountId: smartAccountId,
           step: "Step 3",
           ledger: bufRes.ledger,
           sponsorMode: bufRes.sponsorMode,
@@ -513,17 +969,22 @@ export function TourPage() {
           substatus: "Supplying idle excess Circle USDC into LIVE XOXNO Lending (Hub 1 Core)...",
         });
         const supSpec = buildSupplyExcessCall({ smartAccountId, contracts });
-        const supRes = await invokeFromSmartAccount({
-          smartAccountId,
-          ownerSecret,
-          ...supSpec,
-          contracts,
-        });
+        const supRes = await withTransientRetry(
+          () =>
+            invokeFromSmartAccount({
+              smartAccountId,
+              ownerSecret,
+              ...supSpec,
+              contracts,
+            }),
+          "supplying excess USDC to XOXNO Lending"
+        );
         recordSessionTx({
           hash: supRes.hash,
           explorerUrl: supRes.explorerUrl,
           label: "Tour Step 3: Supply Excess Circle USDC to Live XOXNO Lending",
           category: "yield",
+          accountId: smartAccountId,
           step: "Step 3",
           ledger: supRes.ledger,
           sponsorMode: supRes.sponsorMode,
@@ -537,17 +998,22 @@ export function TourPage() {
           amountStroops: MAX_I128,
           contracts,
         });
-        const wdRes = await invokeFromSmartAccount({
-          smartAccountId,
-          ownerSecret,
-          ...wdSpec,
-          contracts,
-        });
+        const wdRes = await withTransientRetry(
+          () =>
+            invokeFromSmartAccount({
+              smartAccountId,
+              ownerSecret,
+              ...wdSpec,
+              contracts,
+            }),
+          "withdrawing XOXNO yield position"
+        );
         recordSessionTx({
           hash: wdRes.hash,
           explorerUrl: wdRes.explorerUrl,
           label: "Tour Step 3: Full XOXNO Yield Exit -> Smart Account",
           category: "yield",
+          accountId: smartAccountId,
           step: "Step 3",
           ledger: wdRes.ledger,
           sponsorMode: wdRes.sponsorMode,
@@ -581,7 +1047,10 @@ export function TourPage() {
         patchStep(4, {
           substatus: "Creating a real Testnet European Supplier G-account (USDC + EURC trustlines)...",
         });
-        const supplier = await createSupplierFaucet(true);
+        const supplier = await withTransientRetry(
+          () => createSupplierFaucet(true),
+          "creating Testnet EURC supplier account"
+        );
         runCtxRef.current.supplierPublicKey = supplier.publicKey;
 
         patchStep(4, {
@@ -595,14 +1064,18 @@ export function TourPage() {
           useParityRouter: false,
           contracts,
         });
-        const skewedSim = await invokeFromSmartAccount({
-          smartAccountId,
-          ownerSecret,
-          ...skewedSpec,
-          contracts,
-          simulateOnly: true,
-          cpuLeeway: 2_000_000,
-        });
+        const skewedSim = await withTransientRetry(
+          () =>
+            invokeFromSmartAccount({
+              smartAccountId,
+              ownerSecret,
+              ...skewedSpec,
+              contracts,
+              simulateOnly: true,
+              cpuLeeway: 2_000_000,
+            }),
+          "simulating skewed pool fail-closed guard"
+        );
         if (skewedSim.ok || skewedSim.contractErrorCode !== 7021) {
           throw new Error(
             `Expected fail-closed #7021 SwapPriceGuardRefused on skewed pool, got ok=${skewedSim.ok} code=${skewedSim.contractErrorCode}`
@@ -612,7 +1085,10 @@ export function TourPage() {
         patchStep(4, {
           substatus: "Executing REAL Oracle-Guarded USDC -> EURC Swap-and-Pay on parity pool...",
         });
-        const oracleCheck = await fetchOracles();
+        const oracleCheck = await withTransientRetry(
+          () => fetchOracles(),
+          "reading parity pool oracle quote"
+        );
         const paritySlippageBps = oracleCheck.data.pools.paritySeeded.quotes.for001Usdc.passesAt250Bps
           ? 250
           : 500;
@@ -625,17 +1101,22 @@ export function TourPage() {
           useParityRouter: true,
           contracts,
         });
-        const swapRes = await invokeFromSmartAccount({
-          smartAccountId,
-          ownerSecret,
-          ...paritySpec,
-          contracts,
-        });
+        const swapRes = await withTransientRetry(
+          () =>
+            invokeFromSmartAccount({
+              smartAccountId,
+              ownerSecret,
+              ...paritySpec,
+              contracts,
+            }),
+          "executing parity USDC -> EURC swap-and-pay"
+        );
         recordSessionTx({
           hash: swapRes.hash,
           explorerUrl: swapRes.explorerUrl,
           label: "Tour Step 4: Oracle-Guarded USDC -> EURC Swap-and-Pay",
           category: "swap",
+          accountId: smartAccountId,
           step: "Step 4",
           ledger: swapRes.ledger,
           sponsorMode: swapRes.sponsorMode,
@@ -646,7 +1127,7 @@ export function TourPage() {
         patchStep(4, {
           status: "passed",
           substatus: "",
-          summary: `Skewed public pool refused fail-closed on-chain (#7021 SwapPriceGuardRefused). Parity pool approved by 3-Oracle Guard (${paritySlippageBps} bps ceiling) and delivered REAL Circle EURC directly to supplier.`,
+          summary: `Skewed public pool refused fail-closed on-chain (#7021 SwapPriceGuardRefused). Parity pool approved by 3-Oracle Guard (${paritySlippageBps} bps ceiling) and delivered real Circle EURC directly to supplier.`,
           txs: [
             { label: "USDC -> EURC Swap-and-Pay", hash: swapRes.hash, explorerUrl: swapRes.explorerUrl },
           ],
@@ -666,7 +1147,7 @@ export function TourPage() {
       }
 
       // ------------------------------------------------------------------
-      // STEP 5: MeridianAgentPolicy + Live x402 $0.01 Settlement + $0.02 #4019 Refusal
+      // STEP 5: MeridianAgentPolicy + Browser-Signed x402 $0.01 + $0.02 #4019
       // ------------------------------------------------------------------
       if (stepId === 5) {
         const { smartAccountId, ownerSecret } = ensureAccountReady();
@@ -674,7 +1155,10 @@ export function TourPage() {
         patchStep(5, {
           substatus: "Fetching live x402 merchant payTo & facilitator status...",
         });
-        const x402InfoRes = await fetchX402Info();
+        const x402InfoRes = await withTransientRetry(
+          () => fetchX402Info(),
+          "loading live x402 facilitator status"
+        );
         if (!x402InfoRes.ok || !x402InfoRes.data.payTo) {
           throw new Error(
             x402InfoRes.data.error || "x402 facilitator is currently unavailable"
@@ -704,21 +1188,30 @@ export function TourPage() {
           periodLedgers: 17_280,
           contracts,
         });
-        const addRuleRes = await invokeFromSmartAccount({
-          smartAccountId,
-          ownerSecret,
-          ...addRuleSpec,
-          contracts,
-        });
-        const returnedRule = addRuleRes.returnValue as { id?: number | bigint } | null;
-        let agentRuleId =
-          returnedRule?.id !== undefined ? Number(returnedRule.id) : NaN;
-        if (!Number.isInteger(agentRuleId)) {
-          const sumRes = await fetchAccountSummary(smartAccountId);
-          const agentRule = sumRes.data.smartAccount.rules.find(
+        const addRuleRes = await withTransientRetry(
+          () =>
+            invokeFromSmartAccount({
+              smartAccountId,
+              ownerSecret,
+              ...addRuleSpec,
+              contracts,
+            }),
+          "installing x402 Agent Policy rule"
+        );
+
+        let agentRuleId = extractRuleIdFromReturnValue(addRuleRes.returnValue);
+        if (agentRuleId === null) {
+          const sumRes = await withTransientRetry(
+            () => fetchAccountSummary(smartAccountId),
+            "resolving installed Agent Policy rule ID"
+          );
+          const agentRules = sumRes.data.smartAccount.rules.filter(
             (r) => r.category === "agent_session"
           );
-          agentRuleId = agentRule ? agentRule.id : 1;
+          agentRuleId =
+            agentRules.length > 0
+              ? agentRules.reduce((max, r) => (r.id > max ? r.id : max), agentRules[0].id)
+              : 1;
         }
         runCtxRef.current.agentRuleId = agentRuleId;
         runCtxRef.current.agentSecret = agentKeys.secret;
@@ -741,6 +1234,7 @@ export function TourPage() {
           explorerUrl: addRuleRes.explorerUrl,
           label: `Tour Step 5: Install x402 Agent Policy (Rule #${agentRuleId})`,
           category: "agent",
+          accountId: smartAccountId,
           step: "Step 5",
           ledger: addRuleRes.ledger,
           sponsorMode: addRuleRes.sponsorMode,
@@ -748,17 +1242,37 @@ export function TourPage() {
 
         patchStep(5, {
           substatus:
-            "Agent negotiating live HTTP 402 -> $0.01 fx-brief settlement via live x402 facilitator...",
+            "Signing x402 AuthEntry in-browser & settling live $0.01 fx-brief via facilitator...",
         });
-        const fxPay = await payX402ViaAgent({
-          endpoint: "fx-brief",
-          smartAccountId,
-          contextRuleId: agentRuleId,
-          agentSecretKey: agentKeys.secret,
-        });
+        const fxPay = await withTransientRetry(
+          async (attempt) => {
+            if (attempt > 1) {
+              patchStep(5, {
+                substatus: `Retrying browser-signed $0.01 fx-brief settlement after transient facilitator channel error (attempt ${attempt}/3)...`,
+              });
+            }
+            const res = await executeBrowserSignedX402Pay({
+              endpoint: "fx-brief",
+              smartAccountId,
+              contextRuleId: agentRuleId,
+              agentSecret: agentKeys.secret,
+              contracts,
+            });
+            if (isTransientX402FacilitatorFailure(res)) {
+              throw new Error(
+                `Transient x402 facilitator failure (${res.errorName || res.stage || "channel_service"}): ${res.message || "channel service temporarily unavailable"}`
+              );
+            }
+            return res;
+          },
+          "settling browser-signed $0.01 x402 fx-brief",
+          2,
+          2000
+        );
         if (!fxPay.ok || !fxPay.txHash) {
           throw new Error(
-            fxPay.message || `Expected live $0.01 x402 settlement to pass, got stage=${fxPay.stage}`
+            fxPay.message ||
+              `Expected live $0.01 x402 settlement to pass, got stage=${fxPay.stage}`
           );
         }
         recordSessionTx({
@@ -766,20 +1280,26 @@ export function TourPage() {
           explorerUrl: fxPay.explorerUrl,
           label: `Tour Step 5: Live x402 $0.01 fx-brief (${fxPay.facilitatorMode || "facilitator"})`,
           category: "x402",
+          accountId: smartAccountId,
           step: "Step 5",
           sponsorMode: fxPay.facilitatorMode,
         });
 
         patchStep(5, {
           substatus:
-            "Proving over-cap refusal: Agent requesting $0.02 yield-brief (> $0.015 max_per_tx)...",
+            "Proving over-cap refusal: signing $0.02 yield-brief in-browser (> $0.015 max_per_tx)...",
         });
-        const overCapPay = await payX402ViaAgent({
-          endpoint: "yield-brief",
-          smartAccountId,
-          contextRuleId: agentRuleId,
-          agentSecretKey: agentKeys.secret,
-        });
+        const overCapPay = await withTransientRetry(
+          () =>
+            executeBrowserSignedX402Pay({
+              endpoint: "yield-brief",
+              smartAccountId,
+              contextRuleId: agentRuleId,
+              agentSecret: agentKeys.secret,
+              contracts,
+            }),
+          "verifying over-cap #4019 refusal"
+        );
         if (overCapPay.ok || overCapPay.errorCode !== 4019) {
           throw new Error(
             `Expected #4019 PerTxCapExceeded refusal for $0.02 request, got ok=${overCapPay.ok} code=${overCapPay.errorCode}`
@@ -791,7 +1311,7 @@ export function TourPage() {
         patchStep(5, {
           status: "passed",
           substatus: "",
-          summary: `Agent Rule #${agentRuleId} settled live $0.01 x402 fx-brief via ${fxPay.facilitatorMode || "x402 facilitator"} (1 SAC event, 0 policy events) and failed closed on $0.02 yield-brief (#4019 PerTxCapExceeded).`,
+          summary: `Agent Rule #${agentRuleId} signed in-browser (zero secret transmitted) to settle live $0.01 x402 fx-brief via ${fxPay.facilitatorMode || "x402 facilitator"} and failed closed on $0.02 yield-brief (#4019 PerTxCapExceeded).`,
           txs: [
             { label: `Install Agent Rule #${agentRuleId}`, hash: addRuleRes.hash, explorerUrl: addRuleRes.explorerUrl },
             { label: "Live x402 $0.01 Settle", hash: fxPay.txHash, explorerUrl: fxPay.explorerUrl },
@@ -814,7 +1334,9 @@ export function TourPage() {
         const agentSecret =
           runCtxRef.current.agentSecret ?? activeAccount?.agentSession?.secret;
         if (agentRuleId === undefined || !agentSecret) {
-          throw new Error("Run Step 5 first to install the x402 Agent Policy before revoking it.");
+          throw new Error(
+            "Run Step 5 first to install the x402 Agent Policy before revoking it."
+          );
         }
 
         patchStep(6, {
@@ -825,32 +1347,43 @@ export function TourPage() {
           ruleId: agentRuleId,
           contracts,
         });
-        const revokeRes = await invokeFromSmartAccount({
-          smartAccountId,
-          ownerSecret,
-          ...revokeSpec,
-          ruleId: 0, // Owner Default rule
-          contracts,
-        });
+        const revokeRes = await withTransientRetry(
+          () =>
+            invokeFromSmartAccount({
+              smartAccountId,
+              ownerSecret,
+              ...revokeSpec,
+              ruleId: 0, // Owner Default rule
+              contracts,
+            }),
+          "revoking Agent Policy on-chain"
+        );
         recordSessionTx({
           hash: revokeRes.hash,
           explorerUrl: revokeRes.explorerUrl,
           label: `Tour Step 6: Owner Kill-Switch revoke(Rule #${agentRuleId})`,
           category: "agent",
+          accountId: smartAccountId,
           step: "Step 6",
           ledger: revokeRes.ledger,
           sponsorMode: revokeRes.sponsorMode,
         });
 
         patchStep(6, {
-          substatus: "Verifying post-revoke refusal: Agent retrying $0.01 fx-brief...",
+          substatus:
+            "Verifying post-revoke refusal: browser-signed retry of $0.01 fx-brief...",
         });
-        const postRevoke = await payX402ViaAgent({
-          endpoint: "fx-brief",
-          smartAccountId,
-          contextRuleId: agentRuleId,
-          agentSecretKey: agentSecret,
-        });
+        const postRevoke = await withTransientRetry(
+          () =>
+            executeBrowserSignedX402Pay({
+              endpoint: "fx-brief",
+              smartAccountId,
+              contextRuleId: agentRuleId,
+              agentSecret,
+              contracts,
+            }),
+          "verifying post-revoke #4009 refusal"
+        );
         if (postRevoke.ok || postRevoke.errorCode !== 4009) {
           throw new Error(
             `Expected #4009 PolicyRevoked refusal after revoke(), got ok=${postRevoke.ok} code=${postRevoke.errorCode}`
@@ -862,7 +1395,7 @@ export function TourPage() {
         patchStep(6, {
           status: "passed",
           substatus: "",
-          summary: `Owner kill-switch confirmed on-chain. Subsequent $0.01 fx-brief request by the agent session key was immediately rejected with #4009 PolicyRevoked.`,
+          summary: `Owner kill-switch confirmed on-chain. Subsequent browser-signed $0.01 fx-brief request by the agent session key was immediately rejected with #4009 PolicyRevoked.`,
           txs: [
             { label: "Policy revoke()", hash: revokeRes.hash, explorerUrl: revokeRes.explorerUrl },
           ],
@@ -888,7 +1421,7 @@ export function TourPage() {
 
         patchStep(7, {
           substatus:
-            "Registering Signer::External(MeridianMlDsaVerifier, sha256(pk)) via add_context_rule...",
+            "Registering post-quantum ML-DSA-65 signer commitment on your Smart Account...",
         });
         const addPqSpec = buildAddContextRuleTx({
           mode: "mldsa",
@@ -897,22 +1430,43 @@ export function TourPage() {
           ruleName: "pq-recovery",
           contracts,
         });
-        const addPqRes = await invokeFromSmartAccount({
-          smartAccountId,
-          ownerSecret,
-          ...addPqSpec,
-          ruleId: 0,
-          contracts,
-        });
-        const pqReturned = addPqRes.returnValue as { id?: number | bigint } | null;
-        let mldsaRuleId =
-          pqReturned?.id !== undefined ? Number(pqReturned.id) : NaN;
-        if (!Number.isInteger(mldsaRuleId)) {
-          const sumRes = await fetchAccountSummary(smartAccountId);
-          const pqRule = sumRes.data.smartAccount.rules.find(
-            (r) => r.category === "pq_recovery"
+        const addPqRes = await withTransientRetry(
+          () =>
+            invokeFromSmartAccount({
+              smartAccountId,
+              ownerSecret,
+              ...addPqSpec,
+              ruleId: 0,
+              contracts,
+            }),
+          "registering ML-DSA-65 post-quantum recovery rule"
+        );
+
+        let mldsaRuleId = extractRuleIdFromReturnValue(addPqRes.returnValue);
+        if (mldsaRuleId === null) {
+          const sumRes = await withTransientRetry(
+            () => fetchAccountSummary(smartAccountId),
+            "resolving ML-DSA-65 rule ID"
           );
-          mldsaRuleId = pqRule ? pqRule.id : 2;
+          const expectedHash = mldsaKeypair.keyHashHex.toLowerCase();
+          const matchedRule = sumRes.data.smartAccount.rules.find((r) =>
+            r.signers.some(
+              (s) =>
+                s.role === "pq_recovery" &&
+                s.keyDataHex?.toLowerCase() === expectedHash
+            )
+          );
+          if (matchedRule) {
+            mldsaRuleId = matchedRule.id;
+          } else {
+            const pqRules = sumRes.data.smartAccount.rules.filter(
+              (r) => r.category === "pq_recovery"
+            );
+            mldsaRuleId =
+              pqRules.length > 0
+                ? pqRules.reduce((max, r) => (r.id > max ? r.id : max), pqRules[0].id)
+                : 2;
+          }
         }
         runCtxRef.current.mldsaRuleId = mldsaRuleId;
 
@@ -922,6 +1476,7 @@ export function TourPage() {
           explorerUrl: addPqRes.explorerUrl,
           label: `Tour Step 7: Register ML-DSA-65 PQ Recovery Rule (#${mldsaRuleId})`,
           category: "recovery",
+          accountId: smartAccountId,
           step: "Step 7",
           ledger: addPqRes.ledger,
           sponsorMode: addPqRes.sponsorMode,
@@ -932,7 +1487,10 @@ export function TourPage() {
           patchStep(7, {
             substatus: "Provisioning a Testnet recipient with Circle USDC trustline...",
           });
-          const s = await createSupplierFaucet(false);
+          const s = await withTransientRetry(
+            () => createSupplierFaucet(false),
+            "provisioning Testnet USDC recipient"
+          );
           recipient = s.publicKey;
           runCtxRef.current.supplierPublicKey = recipient;
         }
@@ -947,19 +1505,24 @@ export function TourPage() {
           amountStroops: 5_000_000n, // 0.50 USDC
           contracts,
         });
-        const pqTransferRes = await invokeFromSmartAccount({
-          smartAccountId,
-          ...transferSpec,
-          ruleId: mldsaRuleId,
-          signerType: "mldsa",
-          mldsaKeypair,
-          contracts,
-        });
+        const pqTransferRes = await withTransientRetry(
+          () =>
+            invokeFromSmartAccount({
+              smartAccountId,
+              ...transferSpec,
+              ruleId: mldsaRuleId,
+              signerType: "mldsa",
+              mldsaKeypair,
+              contracts,
+            }),
+          "executing ML-DSA-65 authorized Circle USDC transfer"
+        );
         recordSessionTx({
           hash: pqTransferRes.hash,
           explorerUrl: pqTransferRes.explorerUrl,
           label: "Tour Step 7: 0.50 Circle USDC Transfer Signed ONLY by ML-DSA-65",
           category: "recovery",
+          accountId: smartAccountId,
           step: "Step 7",
           ledger: pqTransferRes.ledger,
           sponsorMode: pqTransferRes.sponsorMode,
@@ -970,7 +1533,7 @@ export function TourPage() {
         patchStep(7, {
           status: "passed",
           substatus: "",
-          summary: `FIPS-204 ML-DSA-65 signer registered (Rule #${mldsaRuleId}, sha256(pk)=${mldsaKeypair.keyHashHex.slice(0, 12)}...) and verified on-chain via Protocol 30 CAP-87 (5,261B proof, context "meridian-mldsa-v1") to move 0.50 REAL Circle USDC.`,
+          summary: `FIPS-204 ML-DSA-65 signer registered (Rule #${mldsaRuleId}, sha256(pk)=${mldsaKeypair.keyHashHex.slice(0, 12)}...) and verified on-chain via Protocol 30 CAP-87 (5,261B proof, context "meridian-mldsa-v1") to move 0.50 real Circle USDC.`,
           txs: [
             { label: `Register ML-DSA-65 Rule #${mldsaRuleId}`, hash: addPqRes.hash, explorerUrl: addPqRes.explorerUrl },
             { label: "ML-DSA-65 USDC Transfer", hash: pqTransferRes.hash, explorerUrl: pqTransferRes.explorerUrl },
@@ -985,12 +1548,7 @@ export function TourPage() {
 
       return false;
     } catch (err) {
-      const raw = err instanceof Error ? err.message : String(err);
-      const cleanMsg = raw.includes("#7021")
-        ? "On-chain OracleGuard refused this swap (#7021 SwapPriceGuardRefused): the AMM quoted output fell below the live 3-oracle floor. Rebalance/top-up the parity pool liquidity or retry."
-        : raw.length > 220
-          ? `${raw.slice(0, 220)}…`
-          : raw;
+      const cleanMsg = formatFriendlyTourError(err);
       patchStep(stepId, {
         status: "failed",
         substatus: "",
@@ -1030,7 +1588,15 @@ export function TourPage() {
     if (runningAll || activeStepId !== null) return;
     setSteps(emptySteps());
     setBannerError(null);
-    runCtxRef.current = {};
+    // Clear Step 2 checkpoints and run context so the next run creates a fresh invoice cleanly
+    runCtxRef.current =
+      activeAccount?.mode === "ed25519" && activeAccount.ownerSecret
+        ? {
+            smartAccountId: activeAccount.contractId,
+            ownerSecret: activeAccount.ownerSecret,
+            ownerPublicKey: activeAccount.ownerPublicKey,
+          }
+        : {};
   };
 
   const passedCount = TOUR_STEPS.filter((s) => steps[s.id].status === "passed").length;
@@ -1040,13 +1606,17 @@ export function TourPage() {
   const activeTourAccountId =
     runCtxRef.current.smartAccountId ||
     (activeAccount?.mode === "ed25519" ? activeAccount.contractId : undefined);
+  const activeUsdcBalance =
+    summary && activeTourAccountId && summary.address === activeTourAccountId
+      ? summary.balances.USDC.amount
+      : null;
 
   return (
     <div className="space-y-6">
       <PageHeader
         eyebrow="Verify in 5 Minutes · Interactive Golden Path"
         title="Live Stellar Testnet Tour"
-        subtitle="Execute all 7 Protocol 30 proofs end-to-end on a brand-new 0-XLM Smart Account — every balance, CAP-84 invoice, XOXNO position, x402 settlement, fail-closed refusal, and ML-DSA-65 recovery transfer is 100% live on Testnet."
+        subtitle="Execute all 7 Protocol 30 proofs end-to-end on live Stellar Testnet — every balance, CAP-84 invoice, XOXNO position, browser-signed x402 settlement, fail-closed refusal, and ML-DSA-65 recovery transfer executes on-chain."
         actions={
           <>
             <Button
@@ -1110,21 +1680,51 @@ export function TourPage() {
               >
                 {passedCount} / {TOUR_STEPS.length} Verified On-Chain
               </StatusBadge>
+              {hasActiveEd25519 && !deployFreshForRun ? (
+                <StatusBadge variant="emerald">
+                  Using Active Smart Account
+                </StatusBadge>
+              ) : null}
             </div>
             <p className="text-xs text-slate-500">
-              {activeTourAccountId
-                ? "Running against fresh 0-XLM Smart Account on live Stellar Testnet."
-                : "Click 'Run Full Golden Path' or 'Run Step 1' to deploy a fresh 0-XLM Smart Account and begin."}
+              {hasActiveEd25519 && !deployFreshForRun
+                ? `Verifying against your active Smart Account${activeUsdcBalance !== null ? ` (${activeUsdcBalance.toFixed(2)} USDC live)` : ""} — Step 1 reuses it directly without displacing your balance.`
+                : hasActiveEd25519 && deployFreshForRun
+                  ? "Step 1 will deploy and fund a brand-new 0-XLM Smart Account for this run (your current account remains saved in Account Switcher)."
+                  : "Click 'Run Full Golden Path' or 'Run Step 1' to deploy a fresh 0-XLM Smart Account and begin."}
             </p>
           </div>
 
-          {activeTourAccountId ? (
+          {activeTourAccountId && !(hasActiveEd25519 && deployFreshForRun && steps[1].status !== "passed") ? (
             <AddressPill
               address={activeTourAccountId}
-              label="Tour Account"
+              label="Account"
               explorerUrl={accountExplorerUrl(activeTourAccountId)}
             />
           ) : null}
+        </div>
+
+        {/* Explicit Opt-In Toggle for Fresh Account Deployment */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs text-slate-600">
+          <label className="flex cursor-pointer items-center gap-2 select-none">
+            <input
+              type="checkbox"
+              checked={hasActiveEd25519 ? deployFreshForRun : true}
+              disabled={!hasActiveEd25519 || isBusy || steps[1].status === "passed"}
+              onChange={(e) => setDeployFreshForRun(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-slate-300 text-[#1E3A8A] focus:ring-[#1E3A8A]"
+            />
+            <span className="font-medium text-slate-700">
+              Deploy brand-new Smart Account for this run
+            </span>
+          </label>
+          <span className="text-[11px] text-slate-500">
+            {!hasActiveEd25519
+              ? "Automatic when no Ed25519 session account is connected"
+              : deployFreshForRun
+                ? "New account will be appended to Your Saved Accounts"
+                : "Reuses active account (tops up only if below 12 USDC)"}
+          </span>
         </div>
 
         <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-slate-100">
@@ -1206,9 +1806,14 @@ export function TourPage() {
                     <p className="text-xs leading-relaxed text-slate-600 sm:text-sm">
                       {def.plainSummary}
                     </p>
-                    <p className="font-mono text-[11px] leading-relaxed text-slate-400">
-                      {def.proDetail}
-                    </p>
+                    <details className="pt-0.5 text-xs">
+                      <summary className="cursor-pointer select-none font-medium text-slate-400 hover:text-slate-600">
+                        Technical call path
+                      </summary>
+                      <p className="mt-1.5 rounded-md border border-slate-200/80 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-slate-500">
+                        {def.proDetail}
+                      </p>
+                    </details>
 
                     {isStepRunning && st.substatus ? (
                       <div className="mt-2.5 flex items-center gap-2 rounded-lg bg-indigo-50/70 px-3 py-2 text-xs font-medium text-[#1E3A8A]">

@@ -320,6 +320,8 @@ export interface InvoiceRecord {
   expiresAt: number;
   payer: string | null;
   paidLedger: number | null;
+  paymentLedger: number | null;
+  reconciledLedger: number | null;
   muxedAddress: string;
   sep7Uri: string | null;
   receipt: InvoiceReceipt | null;
@@ -343,8 +345,10 @@ export interface InvoicesResponseData {
   invoiceRouterExplorerUrl: string;
   totalInvoices: number;
   openCount: number;
+  awaitingPaymentCount: number;
   paidCount: number;
   readyToReconcileCount: number;
+  cancelledCount?: number;
   invoices: InvoiceRecord[];
   detectedMuxedEventsCount: number;
   unmatchedMuxedEvents: MuxedTransferEvent[];
@@ -614,6 +618,8 @@ export interface FaucetFundAccountResponse {
     sdexSwap: string | null;
     transfer: string;
   };
+  idempotentReplay?: boolean;
+  idempotencyKey?: string;
 }
 
 export interface FaucetPayInvoiceResponse {
@@ -637,6 +643,8 @@ export interface FaucetPayInvoiceResponse {
     sdexSwap: string | null;
     transfer: string;
   };
+  idempotentReplay?: boolean;
+  idempotencyKey?: string;
 }
 
 export interface FaucetCreateSupplierResponse {
@@ -706,11 +714,56 @@ export interface X402InfoData {
   endpoints: X402EndpointSpec[];
 }
 
-export interface X402AgentPayRequest {
+export interface X402AgentPrepareRequest {
   endpoint: "fx-brief" | "yield-brief" | string;
   smartAccountId: string;
   contextRuleId: number;
-  agentSecretKey: string;
+  agentPublicKey?: string;
+  maxAmountUsdc?: string | number;
+  bypassClientSimCheck?: boolean;
+}
+
+export interface X402AgentPrepareResponse {
+  ok: boolean;
+  status: number;
+  paymentRequiredHeader?: string;
+  preparedTxXdr?: string;
+  authEntryXdr?: string;
+  signatureExpirationLedger?: number;
+  currentLedger?: number;
+  networkPassphrase?: string;
+  amountStroops?: string;
+  amountUsdc?: string;
+  asset?: string;
+  payTo?: string;
+  endpointUrl?: string;
+  ed25519VerifierId?: string;
+  smartAccountId?: string;
+  contextRuleId?: number;
+  maxTimeoutSeconds?: number;
+  paymentRequirements?: Record<string, unknown>;
+  stage?: string;
+  payer?: string;
+  errorCode?: number | null;
+  errorName?: string;
+  message?: string;
+  rawError?: string;
+  diagnostics?: string[];
+  requirements?: Record<string, unknown>;
+  trace?: Array<Record<string, unknown>>;
+}
+
+export interface X402AgentPayRequest {
+  endpoint: "fx-brief" | "yield-brief" | string;
+  smartAccountId?: string;
+  contextRuleId?: number;
+  /** Mode A (preferred, zero-secret browser mode): browser-signed Soroban tx XDR */
+  signedTxXdr?: string;
+  paymentRequiredHeader?: string;
+  /** Mode B (zero-secret): pre-encoded x402 v2 PAYMENT-SIGNATURE header */
+  paymentSignatureHeader?: string;
+  /** Mode C (legacy CLI fallback — NEVER sent from browser UI) */
+  agentSecretKey?: string;
   maxAmountUsdc?: string | number;
   bypassClientSimCheck?: boolean;
 }
@@ -856,11 +909,17 @@ export function fundAccountFaucet(
 
 export function payInvoiceFaucet(
   targetAddress: string,
-  amountUsdc = "1"
+  amountUsdc = "1",
+  idempotencyKey?: string
 ): Promise<FaucetPayInvoiceResponse> {
   return fetchJson<FaucetPayInvoiceResponse>("/api/faucet/pay-invoice", {
     method: "POST",
-    body: JSON.stringify({ targetAddress, amountUsdc }),
+    headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined,
+    body: JSON.stringify({
+      targetAddress,
+      amountUsdc,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+    }),
   });
 }
 
@@ -901,9 +960,28 @@ export async function probeUnpaidX402Endpoint(
 }
 
 /**
- * Executes a real Smart Account x402 payment negotiation (`402` -> signed AuthPayload ->
- * live facilitator settle -> `200 OK` + real Tx Hash OR decoded on-chain `MeridianAgentPolicy` refusal).
- * Returns structured JSON even on HTTP 402 fail-closed policy refusals (`#4019`, `#4009`, etc.).
+ * Prepares an unsigned x402 Smart Account payment transaction (`USDC_SAC.transfer`)
+ * without transmitting any private key to the backend.
+ * Returns HTTP 200 with `{ preparedTxXdr, authEntryXdr, signatureExpirationLedger, ... }`
+ * or HTTP 402 with decoded fail-closed refusal metadata.
+ */
+export function prepareX402ViaAgent(
+  params: X402AgentPrepareRequest
+): Promise<X402AgentPrepareResponse> {
+  return fetchJson<X402AgentPrepareResponse>(
+    "/api/x402/agent/prepare",
+    {
+      method: "POST",
+      body: JSON.stringify(params),
+    },
+    { acceptStatuses: [402] }
+  );
+}
+
+/**
+ * Submits a browser-signed x402 Smart Account payment (`signedTxXdr` or `paymentSignatureHeader`)
+ * for live facilitator settlement (`200 OK` + real Tx Hash OR `402` decoded on-chain
+ * `MeridianAgentPolicy` refusal `#4019`, `#4009`, etc.).
  */
 export function payX402ViaAgent(
   params: X402AgentPayRequest

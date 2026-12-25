@@ -28,12 +28,160 @@ const DUMMY_READ_ACCOUNT = new Account(
 
 const MAX_FAUCET_USDC = 50;
 const STROOPS_SCALE = 10_000_000n;
+const PAY_INVOICE_IDEMPOTENCY_TTL_MS = 15 * 60 * 1000; // 15-minute TTL
+const MAX_IDEMPOTENCY_KEY_LEN = 256;
 
 const rpcServer = new rpc.Server(config.sorobanRpcUrl);
 const horizonServer = new Horizon.Server(config.horizonUrl);
 
 const USDC_ASSET = new Asset("USDC", config.usdcIssuer);
 const EURC_ASSET = new Asset("EURC", config.eurcIssuer);
+
+// In-memory idempotency cache + in-flight promise deduplication for POST /api/faucet/pay-invoice
+const payInvoiceResultCache = new Map();
+const payInvoiceInFlight = new Map();
+
+const payInvoiceCacheCleanupTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [key, entry] of payInvoiceResultCache.entries()) {
+    if (now >= entry.expiresAt) {
+      payInvoiceResultCache.delete(key);
+    }
+  }
+}, 60_000);
+if (typeof payInvoiceCacheCleanupTimer.unref === "function") {
+  payInvoiceCacheCleanupTimer.unref();
+}
+
+function isTransientNetworkError(err, { retryOnBadSeq = false } = {}) {
+  if (!err) return false;
+  if (err instanceof FaucetError && err.status >= 400 && err.status < 500) {
+    return false;
+  }
+  const status = err?.response?.status ?? err?.status;
+  if (status === 408 || status === 429 || (typeof status === "number" && status >= 500 && status <= 599)) {
+    return true;
+  }
+  const code = String(err?.code || err?.cause?.code || "").toUpperCase();
+  if (
+    [
+      "ECONNRESET",
+      "ETIMEDOUT",
+      "ENOTFOUND",
+      "EAI_AGAIN",
+      "ECONNREFUSED",
+      "EPIPE",
+      "ABORT_ERR",
+      "UND_ERR_CONNECT_TIMEOUT",
+      "UND_ERR_HEADERS_TIMEOUT",
+      "UND_ERR_BODY_TIMEOUT",
+      "UND_ERR_SOCKET",
+    ].includes(code)
+  ) {
+    return true;
+  }
+  const msg = String(err?.message || err?.cause?.message || err || "");
+  if (
+    /fetch failed|network|timeout|timed out|socket hang up|econnreset|etimedout|enotfound|try_again_later|temporarily unavailable|rate limit|too many requests|service unavailable|bad gateway|gateway timeout|aborted/i.test(
+      msg
+    )
+  ) {
+    return true;
+  }
+  if (retryOnBadSeq) {
+    const resultCodes = err?.response?.data?.extras?.result_codes;
+    if (resultCodes?.transaction === "tx_bad_seq" || /tx_bad_seq/i.test(msg)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function retryTransientOp(
+  fn,
+  {
+    attempts = 3,
+    baseDelayMs = 600,
+    maxDelayMs = 4_000,
+    treat404AsFinal = false,
+    retryOnBadSeq = false,
+    label = "Stellar network request",
+  } = {}
+) {
+  let lastErr;
+  for (let i = 1; i <= attempts; i += 1) {
+    try {
+      return await fn(i);
+    } catch (err) {
+      lastErr = err;
+      const status = err?.response?.status ?? err?.status;
+      if (treat404AsFinal && status === 404) {
+        throw err;
+      }
+      const canRetry = i < attempts && isTransientNetworkError(err, { retryOnBadSeq });
+      if (!canRetry) {
+        throw err;
+      }
+      const jitter = Math.floor(Math.random() * 150);
+      const delay = Math.min(maxDelayMs, baseDelayMs * 2 ** (i - 1)) + jitter;
+      await sleep(delay);
+    }
+  }
+  throw new FaucetError(
+    502,
+    `${label} failed after ${attempts} attempts: ${redactSecrets(lastErr?.message || "transient network error")}`
+  );
+}
+
+async function fetchWithRetry(url, options = {}, { attempts = 3, timeoutMs = 30_000, label = "HTTP request" } = {}) {
+  return retryTransientOp(
+    async () => {
+      const res = await fetch(url, {
+        ...options,
+        signal: options.signal ?? AbortSignal.timeout(timeoutMs),
+      });
+      if (res.status === 429 || res.status >= 500) {
+        const text = await res.text().catch(() => "");
+        const err = new Error(`${label} HTTP ${res.status}: ${text.slice(0, 200)}`);
+        err.status = res.status;
+        throw err;
+      }
+      return res;
+    },
+    { attempts, baseDelayMs: 650, label }
+  );
+}
+
+async function pollSorobanTransaction(txHash, { maxAttempts = 30, intervalMs = 1_500 } = {}) {
+  let consecutiveErrors = 0;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const txRes = await rpcServer.getTransaction(txHash);
+      consecutiveErrors = 0;
+      if (
+        txRes.status === rpc.Api.GetTransactionStatus.SUCCESS ||
+        txRes.status === rpc.Api.GetTransactionStatus.FAILED
+      ) {
+        return txRes;
+      }
+    } catch (err) {
+      consecutiveErrors += 1;
+      if (!isTransientNetworkError(err) || consecutiveErrors >= 6) {
+        throw new FaucetError(
+          502,
+          `Soroban RPC polling failed for ${txHash}: ${redactSecrets(err?.message || "network error")}`
+        );
+      }
+    }
+    if (attempt < maxAttempts) {
+      await sleep(intervalMs);
+    }
+  }
+  throw new FaucetError(
+    504,
+    `Timed out waiting for Stellar Testnet transaction confirmation (${txHash})`
+  );
+}
 
 // Per-account transaction mutex so concurrent judge/user calls NEVER hit tx_bad_seq
 const accountMutexes = new Map();
@@ -170,7 +318,10 @@ export async function rebalanceParityPoolIfNeeded({ force = false } = {}) {
         Address.fromString(config.usdcSac).toScVal(),
       ]);
 
-      const sourceAccount = await rpcServer.getAccount(pub);
+      const sourceAccount = await retryTransientOp(() => rpcServer.getAccount(pub), {
+        attempts: 3,
+        label: "Soroban getAccount (parity rebalance)",
+      });
       const tx = new TransactionBuilder(sourceAccount, {
         fee: "10000",
         networkPassphrase: config.networkPassphrase,
@@ -191,13 +342,19 @@ export async function rebalanceParityPoolIfNeeded({ force = false } = {}) {
         .setTimeout(120)
         .build();
 
-      const prepared = await rpcServer.prepareTransaction(tx);
+      const prepared = await retryTransientOp(() => rpcServer.prepareTransaction(tx), {
+        attempts: 3,
+        label: "Soroban prepareTransaction (parity rebalance)",
+      });
       prepared.sign(keeperKp);
-      const sendRes = await rpcServer.sendTransaction(prepared);
+      const sendRes = await retryTransientOp(() => rpcServer.sendTransaction(prepared), {
+        attempts: 3,
+        label: "Soroban sendTransaction (parity rebalance)",
+      });
       if (sendRes.status !== "PENDING") {
         throw new Error(`Parity rebalance submit failed (${sendRes.status})`);
       }
-      const poll = await rpcServer.pollTransaction(sendRes.hash, { attempts: 30 });
+      const poll = await pollSorobanTransaction(sendRes.hash, { maxAttempts: 30 });
       if (poll.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
         throw new Error(`Parity rebalance failed on-chain (${poll.status}) hash=${sendRes.hash}`);
       }
@@ -283,7 +440,11 @@ async function fundAccountViaFriendbot(publicKey, retries = 3) {
   let lastErr = null;
   for (let attempt = 1; attempt <= retries; attempt += 1) {
     try {
-      const res = await fetch(`${FRIENDBOT_URL}?addr=${encodeURIComponent(publicKey)}`);
+      const res = await fetchWithRetry(
+        `${FRIENDBOT_URL}?addr=${encodeURIComponent(publicKey)}`,
+        {},
+        { attempts: 2, timeoutMs: 30_000, label: "Friendbot funding" }
+      );
       if (res.ok) {
         const data = await res.json();
         if (!data?.hash) {
@@ -310,18 +471,26 @@ async function fundAccountViaFriendbot(publicKey, retries = 3) {
 }
 
 async function submitTrustlinesTx(keypair, assets) {
-  const account = await horizonServer.loadAccount(keypair.publicKey());
-  const builder = new TransactionBuilder(account, {
-    fee: BASE_FEE,
-    networkPassphrase: config.networkPassphrase,
-  });
-  for (const asset of assets) {
-    builder.addOperation(Operation.changeTrust({ asset }));
-  }
-  const tx = builder.setTimeout(120).build();
-  tx.sign(keypair);
-  const res = await horizonServer.submitTransaction(tx);
-  return res.hash;
+  return retryTransientOp(
+    async () => {
+      const account = await retryTransientOp(
+        () => horizonServer.loadAccount(keypair.publicKey()),
+        { attempts: 3, label: "Horizon loadAccount (trustline)" }
+      );
+      const builder = new TransactionBuilder(account, {
+        fee: BASE_FEE,
+        networkPassphrase: config.networkPassphrase,
+      });
+      for (const asset of assets) {
+        builder.addOperation(Operation.changeTrust({ asset }));
+      }
+      const tx = builder.setTimeout(120).build();
+      tx.sign(keypair);
+      const res = await horizonServer.submitTransaction(tx);
+      return res.hash;
+    },
+    { attempts: 3, baseDelayMs: 700, retryOnBadSeq: true, label: "Horizon submitTransaction (trustline)" }
+  );
 }
 
 async function acquireCircleUsdcViaHorizonSdex(keypair, destUsdcAmountStr) {
@@ -333,7 +502,11 @@ async function acquireCircleUsdcViaHorizonSdex(keypair, destUsdcAmountStr) {
     `&destination_asset_issuer=${encodeURIComponent(config.usdcIssuer)}` +
     `&destination_amount=${encodeURIComponent(destUsdcAmountStr)}`;
 
-  const pathRes = await fetch(pathUrl);
+  const pathRes = await fetchWithRetry(
+    pathUrl,
+    { headers: { Accept: "application/json" } },
+    { attempts: 3, timeoutMs: 25_000, label: "Horizon SDEX path lookup" }
+  );
   if (!pathRes.ok) {
     throw new FaucetError(
       502,
@@ -357,26 +530,34 @@ async function acquireCircleUsdcViaHorizonSdex(keypair, destUsdcAmountStr) {
     Math.ceil(Number(bestPath.source_amount) * 1.6 + 50)
   ).toString();
 
-  const account = await horizonServer.loadAccount(keypair.publicKey());
-  const tx = new TransactionBuilder(account, {
-    fee: BASE_FEE,
-    networkPassphrase: config.networkPassphrase,
-  })
-    .addOperation(
-      Operation.pathPaymentStrictReceive({
-        sendAsset: Asset.native(),
-        sendMax: sendMaxXlm,
-        destination: keypair.publicKey(),
-        destAsset: USDC_ASSET,
-        destAmount: destUsdcAmountStr,
-        path: sdexPathAssets,
+  const res = await retryTransientOp(
+    async () => {
+      const account = await retryTransientOp(
+        () => horizonServer.loadAccount(keypair.publicKey()),
+        { attempts: 3, label: "Horizon loadAccount (SDEX swap)" }
+      );
+      const tx = new TransactionBuilder(account, {
+        fee: BASE_FEE,
+        networkPassphrase: config.networkPassphrase,
       })
-    )
-    .setTimeout(120)
-    .build();
-  tx.sign(keypair);
+        .addOperation(
+          Operation.pathPaymentStrictReceive({
+            sendAsset: Asset.native(),
+            sendMax: sendMaxXlm,
+            destination: keypair.publicKey(),
+            destAsset: USDC_ASSET,
+            destAmount: destUsdcAmountStr,
+            path: sdexPathAssets,
+          })
+        )
+        .setTimeout(120)
+        .build();
+      tx.sign(keypair);
+      return horizonServer.submitTransaction(tx);
+    },
+    { attempts: 3, baseDelayMs: 700, retryOnBadSeq: true, label: "Horizon SDEX path payment" }
+  );
 
-  const res = await horizonServer.submitTransaction(tx);
   return {
     hash: res.hash,
     quotedSourceXlm: bestPath.source_amount,
@@ -385,47 +566,108 @@ async function acquireCircleUsdcViaHorizonSdex(keypair, destUsdcAmountStr) {
 }
 
 async function transferUsdcSac(senderKp, destinationAddress, amountStroops) {
-  const sourceAccount = await rpcServer.getAccount(senderKp.publicKey());
-  const tx = new TransactionBuilder(sourceAccount, {
-    fee: "1000",
-    networkPassphrase: config.networkPassphrase,
-  })
-    .addOperation(
-      Operation.invokeContractFunction({
-        contract: config.usdcSac,
-        function: "transfer",
-        args: [
-          Address.fromString(senderKp.publicKey()).toScVal(),
-          Address.fromString(destinationAddress).toScVal(),
-          nativeToScVal(amountStroops, { type: "i128" }),
-        ],
+  let submittedHash = null;
+  let lastErr = null;
+
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const sourceAccount = await retryTransientOp(
+        () => rpcServer.getAccount(senderKp.publicKey()),
+        { attempts: 3, label: "Soroban getAccount (USDC transfer)" }
+      );
+      const tx = new TransactionBuilder(sourceAccount, {
+        fee: "1000",
+        networkPassphrase: config.networkPassphrase,
       })
-    )
-    .setTimeout(120)
-    .build();
+        .addOperation(
+          Operation.invokeContractFunction({
+            contract: config.usdcSac,
+            function: "transfer",
+            args: [
+              Address.fromString(senderKp.publicKey()).toScVal(),
+              Address.fromString(destinationAddress).toScVal(),
+              nativeToScVal(amountStroops, { type: "i128" }),
+            ],
+          })
+        )
+        .setTimeout(120)
+        .build();
 
-  const prepared = await rpcServer.prepareTransaction(tx);
-  prepared.sign(senderKp);
+      const prepared = await retryTransientOp(
+        () => rpcServer.prepareTransaction(tx),
+        { attempts: 3, label: "Soroban prepareTransaction (USDC transfer)" }
+      );
+      prepared.sign(senderKp);
+      const deterministicHash = prepared.hash().toString("hex");
 
-  const sendRes = await rpcServer.sendTransaction(prepared);
-  if (sendRes.status !== "PENDING") {
-    const errXdr = sendRes.errorResult?.toXdr?.("base64");
+      let sendRes;
+      try {
+        sendRes = await rpcServer.sendTransaction(prepared);
+      } catch (sendErr) {
+        if (isTransientNetworkError(sendErr)) {
+          // Check if the transaction actually reached Testnet before retrying with a new sequence
+          try {
+            const maybeConfirmed = await rpcServer.getTransaction(deterministicHash);
+            if (maybeConfirmed?.status && maybeConfirmed.status !== rpc.Api.GetTransactionStatus.NOT_FOUND) {
+              submittedHash = deterministicHash;
+              break;
+            }
+          } catch {
+            // Fall through to retry
+          }
+        }
+        throw sendErr;
+      }
+
+      if (sendRes.status === "PENDING") {
+        submittedHash = sendRes.hash;
+        break;
+      }
+      if (sendRes.status === "DUPLICATE") {
+        submittedHash = sendRes.hash || deterministicHash;
+        break;
+      }
+      if (sendRes.status === "TRY_AGAIN_LATER" && attempt < 3) {
+        await sleep(800 * attempt);
+        continue;
+      }
+
+      const errXdr = sendRes.errorResult?.toXdr?.("base64");
+      throw new FaucetError(
+        502,
+        `USDC SAC transfer submission failed (${sendRes.status})${errXdr ? `: ${errXdr}` : ""}`
+      );
+    } catch (err) {
+      lastErr = err;
+      if (attempt < 3 && isTransientNetworkError(err, { retryOnBadSeq: true })) {
+        await sleep(750 * attempt);
+        continue;
+      }
+      if (err instanceof FaucetError) throw err;
+      throw new FaucetError(
+        502,
+        `Stellar Testnet RPC error during USDC transfer: ${redactSecrets(err?.message || "unknown error")}`
+      );
+    }
+  }
+
+  if (!submittedHash) {
     throw new FaucetError(
       502,
-      `USDC SAC transfer submission failed (${sendRes.status})${errXdr ? `: ${errXdr}` : ""}`
+      `USDC SAC transfer failed after retries: ${redactSecrets(lastErr?.message || "unknown error")}`
     );
   }
 
-  const txRes = await rpcServer.pollTransaction(sendRes.hash, { attempts: 30 });
+  const txRes = await pollSorobanTransaction(submittedHash, { maxAttempts: 30, intervalMs: 1_500 });
   if (txRes.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
     throw new FaucetError(
       502,
-      `USDC SAC transfer failed on-chain (${txRes.status}) hash=${sendRes.hash}`
+      `USDC SAC transfer failed on-chain (${txRes.status}) hash=${submittedHash}`
     );
   }
 
   return {
-    hash: sendRes.hash,
+    hash: submittedHash,
     ledger: txRes.ledger,
   };
 }
@@ -445,7 +687,10 @@ async function readSacBalance(sacContractId, address) {
       )
       .setTimeout(30)
       .build();
-    const sim = await rpcServer.simulateTransaction(tx);
+    const sim = await retryTransientOp(
+      () => rpcServer.simulateTransaction(tx),
+      { attempts: 2, baseDelayMs: 400, label: "Soroban balance read" }
+    );
     if (rpc.Api.isSimulationSuccess(sim) && sim.result?.retval) {
       return BigInt(scValToNative(sim.result.retval));
     }
@@ -572,43 +817,28 @@ export async function fundSmartAccountWithUsdc(smartAccountId, usdcAmount = "15"
   };
 }
 
-/**
- * Simulate a REAL remote Testnet client paying a CAP-84 muxed `W...` (or `C...` / `G...`) invoice:
- * - Fast Primary Path: pays directly from the dedicated, pre-funded Remote Client G-account
- *   (2,000+ REAL Circle USDC, serialized via per-account mutex, auto-refilling below 250 USDC).
- * - Automatic Fallback: creates a fresh Friendbot + Horizon SDEX client G-account if needed.
- */
-export async function simulateRemoteClientInvoicePayment({ targetAddress, amountUsdc = "1" }) {
-  if (typeof targetAddress !== "string" || !targetAddress.trim()) {
-    throw new FaucetError(400, "targetAddress is required");
+function normalizeIdempotencyKey(rawKey) {
+  if (rawKey === undefined || rawKey === null || rawKey === "") return null;
+  if (typeof rawKey !== "string") {
+    throw new FaucetError(400, "idempotencyKey must be a non-empty string");
   }
-  const target = targetAddress.trim();
-  const isMuxedContract = StrKey.isValidMuxedContract(target);
-  const isValidTarget =
-    isMuxedContract ||
-    StrKey.isValidContract(target) ||
-    StrKey.isValidEd25519PublicKey(target) ||
-    StrKey.isValidMed25519PublicKey(target);
-
-  if (!isValidTarget) {
+  const trimmed = rawKey.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > MAX_IDEMPOTENCY_KEY_LEN) {
     throw new FaucetError(
       400,
-      "targetAddress must be a valid CAP-84 muxed contract (W...), contract (C...), or account (G.../M...) address"
+      `idempotencyKey must be at most ${MAX_IDEMPOTENCY_KEY_LEN} characters`
     );
   }
+  return trimmed;
+}
 
-  // Validate Address.fromString can parse it before sending on Testnet
-  try {
-    Address.fromString(target);
-  } catch (err) {
-    throw new FaucetError(
-      400,
-      `Invalid Stellar address "${target}": ${redactSecrets(err?.message || "unparseable")}`
-    );
-  }
-
-  const { stroops, normalizedStr } = parseUsdcAmount(amountUsdc, "1");
-
+async function executeRemoteClientInvoicePayment({
+  target,
+  isMuxedContract,
+  stroops,
+  normalizedStr,
+}) {
   // Primary fast path: dedicated pre-funded Remote Client Treasury G-account (separate from deployer)
   const remoteClientKp = getRemoteClientKeypair();
   if (remoteClientKp) {
@@ -682,6 +912,170 @@ export async function simulateRemoteClientInvoicePayment({ targetAddress, amount
       transfer: `${EXPLORER_TX_BASE}/${transfer.hash}`,
     },
   };
+}
+
+/**
+ * Simulate a REAL remote Testnet client paying a CAP-84 muxed `W...` (or `C...` / `G...`) invoice:
+ * - Server-side idempotency (15-min TTL + in-flight promise deduplication!) keyed by explicit
+ *   `idempotencyKey` OR fallback `(targetAddress, amountStroops)`. Retrying a timed-out or
+ *   interrupted call returns the exact same settled payment result without sending a duplicate!
+ * - Fast Primary Path: pays directly from the dedicated, pre-funded Remote Client G-account
+ *   (2,000+ REAL Circle USDC, serialized via per-account mutex, auto-refilling below 250 USDC).
+ * - Automatic Fallback: creates a fresh Friendbot + Horizon SDEX client G-account if needed.
+ */
+export async function simulateRemoteClientInvoicePayment({
+  targetAddress,
+  amountUsdc = "1",
+  idempotencyKey = undefined,
+}) {
+  if (typeof targetAddress !== "string" || !targetAddress.trim()) {
+    throw new FaucetError(400, "targetAddress is required");
+  }
+  const target = targetAddress.trim();
+  const isMuxedContract = StrKey.isValidMuxedContract(target);
+  const isValidTarget =
+    isMuxedContract ||
+    StrKey.isValidContract(target) ||
+    StrKey.isValidEd25519PublicKey(target) ||
+    StrKey.isValidMed25519PublicKey(target);
+
+  if (!isValidTarget) {
+    throw new FaucetError(
+      400,
+      "targetAddress must be a valid CAP-84 muxed contract (W...), contract (C...), or account (G.../M...) address"
+    );
+  }
+
+  // Validate Address.fromString can parse it before sending on Testnet
+  try {
+    Address.fromString(target);
+  } catch (err) {
+    throw new FaucetError(
+      400,
+      `Invalid Stellar address "${target}": ${redactSecrets(err?.message || "unparseable")}`
+    );
+  }
+
+  const { stroops, normalizedStr } = parseUsdcAmount(amountUsdc, "1");
+  const stroopsStr = stroops.toString();
+  const explicitKeyStr = normalizeIdempotencyKey(idempotencyKey);
+
+  const fallbackCacheKey = `target:${target}:${stroopsStr}`;
+  const explicitCacheKey = explicitKeyStr ? `key:${explicitKeyStr}` : null;
+  const canonicalIdempotencyKey = explicitKeyStr || fallbackCacheKey;
+
+  const now = Date.now();
+
+  // 1. Check explicit idempotency key first (settled cache & in-flight)
+  if (explicitCacheKey) {
+    const cached = payInvoiceResultCache.get(explicitCacheKey);
+    if (cached) {
+      if (now < cached.expiresAt) {
+        if (cached.targetAddress !== target || cached.amountStroops !== stroopsStr) {
+          throw new FaucetError(
+            409,
+            "idempotencyKey was already used for a different targetAddress or amountUsdc"
+          );
+        }
+        return {
+          ...cached.result,
+          idempotentReplay: true,
+          idempotencyKey: canonicalIdempotencyKey,
+        };
+      }
+      payInvoiceResultCache.delete(explicitCacheKey);
+    }
+
+    const inFlight = payInvoiceInFlight.get(explicitCacheKey);
+    if (inFlight) {
+      if (inFlight.targetAddress !== target || inFlight.amountStroops !== stroopsStr) {
+        throw new FaucetError(
+          409,
+          "idempotencyKey is already in-flight for a different targetAddress or amountUsdc"
+        );
+      }
+      const settled = await inFlight.promise;
+      return {
+        ...settled,
+        idempotentReplay: true,
+        idempotencyKey: canonicalIdempotencyKey,
+      };
+    }
+  }
+
+  // 2. Fallback check by (targetAddress, amountStroops):
+  //    Always checked when no explicit key is supplied, AND always checked for CAP-84 muxed
+  //    W... invoice addresses (each W... encodes a unique invoice ID) to prevent duplicate pay!
+  if (!explicitCacheKey || isMuxedContract) {
+    const cached = payInvoiceResultCache.get(fallbackCacheKey);
+    if (cached) {
+      if (now < cached.expiresAt) {
+        return {
+          ...cached.result,
+          idempotentReplay: true,
+          idempotencyKey: canonicalIdempotencyKey,
+        };
+      }
+      payInvoiceResultCache.delete(fallbackCacheKey);
+    }
+
+    const inFlight = payInvoiceInFlight.get(fallbackCacheKey);
+    if (inFlight) {
+      const settled = await inFlight.promise;
+      return {
+        ...settled,
+        idempotentReplay: true,
+        idempotencyKey: canonicalIdempotencyKey,
+      };
+    }
+  }
+
+  // 3. Execute once and deduplicate concurrent/retried callers via payInvoiceInFlight + 15-min cache
+  const keysToTrack =
+    explicitCacheKey && isMuxedContract
+      ? [explicitCacheKey, fallbackCacheKey]
+      : [explicitCacheKey || fallbackCacheKey];
+
+  const execPromise = executeRemoteClientInvoicePayment({
+    target,
+    isMuxedContract,
+    stroops,
+    normalizedStr,
+  });
+
+  const inFlightEntry = {
+    promise: execPromise,
+    targetAddress: target,
+    amountStroops: stroopsStr,
+  };
+  for (const key of keysToTrack) {
+    payInvoiceInFlight.set(key, inFlightEntry);
+  }
+
+  try {
+    const settled = await execPromise;
+    const expiresAt = Date.now() + PAY_INVOICE_IDEMPOTENCY_TTL_MS;
+    const cacheEntry = {
+      result: settled,
+      expiresAt,
+      targetAddress: target,
+      amountStroops: stroopsStr,
+    };
+    for (const key of keysToTrack) {
+      payInvoiceResultCache.set(key, cacheEntry);
+    }
+    return {
+      ...settled,
+      idempotentReplay: false,
+      idempotencyKey: canonicalIdempotencyKey,
+    };
+  } finally {
+    for (const key of keysToTrack) {
+      if (payInvoiceInFlight.get(key) === inFlightEntry) {
+        payInvoiceInFlight.delete(key);
+      }
+    }
+  }
 }
 
 /**

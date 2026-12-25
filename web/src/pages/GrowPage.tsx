@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   Activity,
   ArrowDownToLine,
@@ -319,7 +320,7 @@ export function GrowPage() {
         tone: "success",
         title: `Liquid Buffer Updated to ${fromStroops(stroops)} USDC`,
         message:
-          "MeridianDeFiRouter.set_buffer updated your on-chain operating reserve. Only USDC strictly above this buffer can be supplied to XOXNO Lending.",
+          "Updated your on-chain operating reserve. Only Circle USDC strictly above this buffer can be supplied to XOXNO Lending.",
         txHash: res.hash,
         explorerUrl: res.explorerUrl,
       });
@@ -622,8 +623,8 @@ export function GrowPage() {
                       1. Update Liquid Operating Buffer
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Calls <code className="text-slate-700">MeridianDeFiRouter.set_buffer</code>.
-                      Surplus above this floor is eligible for XOXNO yield.
+                      Keep a minimum Circle USDC reserve liquid in your Smart Account. Only idle
+                      surplus above this floor is eligible for XOXNO Lending yield.
                     </p>
                   </div>
                 </div>
@@ -681,8 +682,8 @@ export function GrowPage() {
                       2. Supply Idle Excess to XOXNO Lending
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Calls <code className="text-slate-700">MeridianDeFiRouter.supply_excess</code>{" "}
-                      (Hub 1, Spoke 1). Aborts fail-closed if 3-oracle consensus fails.
+                      Route idle Circle USDC above your liquid buffer into live XOXNO Lending (Hub 1
+                      Core). Fails closed if 3-oracle consensus fails.
                     </p>
                   </div>
                   <span className="mono-num rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-[#1E3A8A]">
@@ -713,7 +714,7 @@ export function GrowPage() {
                       {oraclesLoading
                         ? "Checking live Testnet oracles..."
                         : usdcOracleHealthy
-                          ? `APPROVED — USDC $${usdcOracle?.medianPriceUsd.toFixed(6)} (${usdcOracle?.validSources}/${usdcOracle?.totalSources} fresh, ${usdcOracle?.spreadBps} bps spread)`
+                          ? `APPROVED — USDC $${usdcOracle?.medianPriceUsd.toFixed(6)} (${usdcOracle?.validSources}/${usdcOracle?.totalSources} valid within heartbeat, ${usdcOracle?.spreadBps} bps spread)`
                           : `FAIL-CLOSED — ${usdcOracle?.failureReason ?? "Oracle unavailable"}`}
                     </p>
                     <p className="opacity-85">
@@ -747,9 +748,8 @@ export function GrowPage() {
                     3. Withdraw to Smart Account
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Calls <code className="text-slate-700">MeridianDeFiRouter.withdraw_yield</code>.
-                    Circle USDC returns directly from XOXNO Pool to your Smart Account — never
-                    custodied by the router.
+                    Withdraw partial or 100% of supplied Circle USDC directly from XOXNO Pool to
+                    your Smart Account via non-custodial, zero-admin routing.
                   </p>
                 </div>
 
@@ -802,7 +802,7 @@ export function GrowPage() {
         <div className="min-w-0 space-y-5 lg:col-span-5">
           <Card
             title="Live XOXNO Position Telemetry"
-            subtitle="Read directly from MeridianDeFiRouter.get_yield_position & live XOXNO API."
+            subtitle="Live on-chain XOXNO Lending position balance and market APY on Stellar Testnet."
           >
             <dl className="divide-y divide-slate-100 text-xs">
               <div className="flex items-center justify-between gap-3 py-2.5">
@@ -857,13 +857,21 @@ export function GrowPage() {
           </Card>
 
           <Card
-            title="Zero-Admin On-Chain Wiring"
-            subtitle="Immutable protocol addresses locked at deployment — no admin key, no sweep function."
+            title="Non-Custodial On-Chain Wiring"
+            subtitle="Immutable, zero-admin routing addresses locked at deployment — distinct from the Parity Swap Router (CBYJB3...) used on /pay."
+            headerAction={
+              <StatusBadge variant="indigo">
+                Yield Router ({contracts.defiRouterId.slice(0, 6)}...)
+              </StatusBadge>
+            }
           >
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-slate-500">MeridianDeFiRouter</span>
+                <span className="text-xs text-slate-500">
+                  Yield Router ({contracts.defiRouterId.slice(0, 6)}...)
+                </span>
                 <AddressPill
+                  label="Yield Router"
                   address={contracts.defiRouterId}
                   explorerUrl={contractExplorerUrl(contracts.defiRouterId)}
                 />
@@ -898,8 +906,8 @@ export function GrowPage() {
 
       {/* Live 3-Oracle Consensus Health Card */}
       <Card
-        title="Live 3-Oracle Consensus Health (Reflector CEX/FX + RedStone + Chainlink)"
-        subtitle="Queried directly via OracleGuard.inspect_asset on Stellar Testnet RPC. Any stale feed, divergence breach, or sub-quorum condition fails closed."
+        title="Live 3-Oracle Consensus Health"
+        subtitle="USDC & XLM use Reflector CEX + RedStone + Chainlink Proxy; EURC uses Reflector CEX + Reflector FX + Chainlink Proxy (Reflector CEX/FX share a provider and Chainlink is a proxy on Testnet). Any stale feed, divergence breach, or sub-quorum condition fails closed."
         headerAction={
           <div className="flex flex-wrap items-center gap-2">
             {oraclesLedger ? (
@@ -921,7 +929,7 @@ export function GrowPage() {
         {oraclesLoading && !oracles ? (
           <div className="flex items-center justify-center gap-3 py-10 text-sm text-slate-500">
             <Spinner size="md" />
-            <span>Reading live Reflector, RedStone, and Chainlink feeds on-chain...</span>
+            <span>Reading live Testnet oracle feeds on-chain...</span>
           </div>
         ) : oracles ? (
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
@@ -936,6 +944,18 @@ export function GrowPage() {
           </div>
         )}
       </Card>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600">
+        <span>
+          Inspect full 3-oracle quorum rules, 24h push heartbeat windows, and XOXNO yield router specs.
+        </span>
+        <Link
+          to="/docs"
+          className="inline-flex shrink-0 items-center font-semibold text-[#1E3A8A] hover:underline"
+        >
+          Learn how 3-Oracle Yield Protection works in Docs →
+        </Link>
+      </div>
     </div>
   );
 }

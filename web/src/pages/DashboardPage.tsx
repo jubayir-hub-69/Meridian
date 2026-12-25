@@ -7,14 +7,12 @@ import {
   CheckCircle2,
   Coins,
   Eye,
-  ExternalLink,
   Fingerprint,
   PlayCircle,
   PlusCircle,
   Receipt,
   RefreshCw,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
   TrendingUp,
 } from "lucide-react";
@@ -44,7 +42,7 @@ const QUICK_ACTIONS = [
     verb: "Receive",
     title: "CAP-84 Invoices",
     description:
-      "Generate Protocol 30 W... muxed addresses, SEP-7 QR codes, and auto-reconcile incoming USDC.",
+      "Generate invoice payment addresses, QR codes, and auto-reconcile incoming USDC.",
     icon: Receipt,
   },
   {
@@ -52,7 +50,7 @@ const QUICK_ACTIONS = [
     verb: "Grow",
     title: "XOXNO Yield Buffer",
     description:
-      "Keep an operating buffer liquid and supply idle Circle USDC into live XOXNO Lending under 3-oracle guard.",
+      "Keep an operating buffer liquid and supply idle Circle USDC into live XOXNO Lending under oracle protection.",
     icon: TrendingUp,
   },
   {
@@ -76,13 +74,12 @@ const QUICK_ACTIONS = [
 export function DashboardPage() {
   const {
     health,
-    proof,
     activeAccount,
     canSign,
     summary,
     summaryLoading,
     summaryError,
-    sessionTxs,
+    accountTxs,
     accountActionBusy,
     refreshSummary,
     createFreshAccount,
@@ -100,7 +97,7 @@ export function DashboardPage() {
     try {
       const res = await createFreshAccount({ fundUsdc: "15" });
       setActionSuccess(
-        `Deployed gasless Smart Account ${res.account.contractId.slice(0, 8)}... and funded 15.00 real Circle Testnet USDC.`
+        `Created Smart Account ${res.account.contractId.slice(0, 8)}... and funded 15.00 real Circle Testnet USDC.`
       );
     } catch (err) {
       setActionError(
@@ -114,9 +111,15 @@ export function DashboardPage() {
     setActionSuccess(null);
     try {
       const res = await createPasskeyAccount("meridian-passkey");
-      setActionSuccess(
-        `Deployed WebAuthn Passkey Smart Account ${res.account.contractId.slice(0, 8)}... gaslessly on Stellar Testnet.`
-      );
+      if (res.fundWarning) {
+        setActionSuccess(
+          `Created Passkey Smart Account ${res.account.contractId.slice(0, 8)}... (${res.fundWarning})`
+        );
+      } else {
+        setActionSuccess(
+          `Created Passkey Smart Account ${res.account.contractId.slice(0, 8)}... and funded ${res.fundResult?.usdcAmount ?? "15"} Circle Testnet USDC.`
+        );
+      }
     } catch (err) {
       setActionError(
         err instanceof Error
@@ -141,15 +144,6 @@ export function DashboardPage() {
     }
   };
 
-  const baselineProofTxs = proof
-    ? Object.values(proof.verifiedProofs).flatMap((group) =>
-        group.transactions.slice(0, 3).map((tx) => ({
-          ...tx,
-          groupLabel: group.label,
-        }))
-      )
-    : [];
-
   const usdcBalance = summary?.balances.USDC;
   const eurcBalance = summary?.balances.EURC;
   const xlmBalance = summary?.balances.XLM;
@@ -160,9 +154,9 @@ export function DashboardPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Overview · Stellar Testnet (Protocol 30)"
+        eyebrow="Overview · Stellar Testnet"
         title="Meridian Money Account"
-        subtitle="One programmable Smart Account for cross-border USDC invoicing, oracle-guarded XOXNO yield, fail-closed EURC supplier payments, x402 agent spending policies, and ML-DSA-65 post-quantum recovery."
+        subtitle="One programmable Smart Account for cross-border USDC invoicing, oracle-guarded XOXNO yield, fail-closed EURC supplier payments, x402 agent spending policies, and post-quantum recovery."
         actions={
           <>
             <Link
@@ -208,7 +202,7 @@ export function DashboardPage() {
       ) : null}
 
       {summaryError ? (
-        <AlertBanner tone="warning" title="Live RPC Balance Sync Issue">
+        <AlertBanner tone="warning" title="Live Balance Sync Issue">
           {summaryError}
         </AlertBanner>
       ) : null}
@@ -220,17 +214,17 @@ export function DashboardPage() {
             <div className="min-w-0 max-w-2xl space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge variant="indigo" dot>
-                  Zero Mocks · Live Stellar Testnet
+                  Live Stellar Testnet
                 </StatusBadge>
-                <StatusBadge variant="emerald">0 XLM Gasless Relayer</StatusBadge>
+                <StatusBadge variant="emerald">0 XLM Gasless Account</StatusBadge>
               </div>
               <h2 className="text-lg font-semibold tracking-tight text-slate-900">
-                Verify every Protocol 30 feature live in under 5 minutes
+                Verify every Meridian flow live in under 5 minutes
               </h2>
               <p className="text-sm leading-relaxed text-slate-600">
-                Create a real canonical OpenZeppelin v0.8.0 Smart Account gaslessly,
-                acquire real Circle Testnet USDC via Horizon SDEX, or inspect a
-                verified baseline account directly on Stellar Testnet RPC.
+                Create a gasless Smart Account in-app funded with real Circle
+                Testnet USDC, set up an optional hardware Passkey, or inspect an
+                existing verified Testnet account.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2.5 lg:shrink-0">
@@ -287,12 +281,12 @@ export function DashboardPage() {
                 {activeAccount.mode === "inspect"
                   ? "Read-Only Baseline"
                   : activeAccount.mode === "passkey"
-                    ? "WebAuthn Passkey"
-                    : "Active Testnet Smart Account"}
+                    ? "Passkey Account"
+                    : "Active Smart Account"}
               </StatusBadge>
               <AddressPill
                 address={activeAccount.contractId}
-                label="C-Account"
+                label="Account"
                 explorerUrl={accountExplorerUrl(activeAccount.contractId)}
               />
               {activeAccount.deployTxHash ? (
@@ -348,7 +342,7 @@ export function DashboardPage() {
           subvalue={
             usdcBalance ? (
               <span className="flex flex-wrap items-center gap-1.5">
-                <span>Official Circle Testnet SAC</span>
+                <span>Circle Testnet USDC</span>
                 <a
                   href={contractExplorerUrl(usdcBalance.sac)}
                   target="_blank"
@@ -359,7 +353,7 @@ export function DashboardPage() {
                 </a>
               </span>
             ) : (
-              "Create or inspect a Testnet Smart Account to load live RPC balance"
+              "Create or select an account to view live Testnet balance"
             )
           }
           icon={<Coins className="h-4 w-4" />}
@@ -375,7 +369,7 @@ export function DashboardPage() {
           subvalue={
             eurcBalance ? (
               <span className="flex flex-wrap items-center gap-1.5">
-                <span>Official Circle Testnet SAC</span>
+                <span>Circle Testnet EURC</span>
                 <a
                   href={contractExplorerUrl(eurcBalance.sac)}
                   target="_blank"
@@ -386,7 +380,7 @@ export function DashboardPage() {
                 </a>
               </span>
             ) : (
-              "Live EURC balance read directly from Soroban RPC"
+              "Live EURC balance read directly on-chain"
             )
           }
           icon={<ArrowLeftRight className="h-4 w-4" />}
@@ -401,8 +395,8 @@ export function DashboardPage() {
           }
           subvalue={
             xlmBalance
-              ? "0 XLM required — Meridian Relayer sponsors Soroban network fees"
-              : "Gasless fee sponsorship active via /api/relayer"
+              ? "0 XLM required — network fees are sponsored automatically"
+              : "Gasless fee sponsorship active on Testnet"
           }
           icon={<Sparkles className="h-4 w-4" />}
           tone="emerald"
@@ -412,8 +406,8 @@ export function DashboardPage() {
       {/* Protection Posture & Live XOXNO Yield Position */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card
-          title="Account Security & Protection Posture"
-          subtitle="Introspected live from OpenZeppelin v0.8.0 context rules on Stellar Testnet"
+          title="Account Security Posture"
+          subtitle="Live signer rules and spending guardrails read from your Smart Account"
           headerAction={
             <Link
               to="/recovery"
@@ -427,12 +421,12 @@ export function DashboardPage() {
             <div className="flex items-center justify-between gap-3 py-3 first:pt-0">
               <div className="min-w-0">
                 <p className="text-sm font-medium text-slate-900">
-                  OpenZeppelin v0.8.0 Smart Account
+                  Programmable Smart Account
                 </p>
                 <p className="text-xs text-slate-500">
                   {smartAccount?.isSmartAccount
-                    ? `${smartAccount.contextRulesCount} active context rule${smartAccount.contextRulesCount === 1 ? "" : "s"} verified on-chain`
-                    : "Deploy or inspect a canonical C... Smart Account"}
+                    ? `${smartAccount.contextRulesCount} active access rule${smartAccount.contextRulesCount === 1 ? "" : "s"} verified on-chain`
+                    : "Create or inspect a Testnet Smart Account"}
                 </p>
               </div>
               <StatusBadge
@@ -446,10 +440,10 @@ export function DashboardPage() {
             <div className="flex items-center justify-between gap-3 py-3">
               <div className="min-w-0">
                 <p className="text-sm font-medium text-slate-900">
-                  Protocol 30 ML-DSA-65 PQ Recovery
+                  Post-Quantum Recovery (ML-DSA-65)
                 </p>
                 <p className="text-xs text-slate-500">
-                  FIPS-204 quantum-resistant recovery signer (CAP-87)
+                  Quantum-resistant recovery signer backed by Stellar Protocol 30
                 </p>
               </div>
               {smartAccount?.hasPqRecoverySigner ? (
@@ -470,10 +464,10 @@ export function DashboardPage() {
             <div className="flex items-center justify-between gap-3 py-3">
               <div className="min-w-0">
                 <p className="text-sm font-medium text-slate-900">
-                  x402 Autonomous Agent Policy
+                  AI Agent Spending Policy (x402)
                 </p>
                 <p className="text-xs text-slate-500">
-                  Zero-event MeridianAgentPolicy with per-tx cap & kill-switch
+                  Per-tx cap, merchant allowlist & instant owner kill-switch
                 </p>
               </div>
               {smartAccount?.hasAgentSessionRule ? (
@@ -507,13 +501,13 @@ export function DashboardPage() {
             <div className="flex items-center justify-between gap-3 py-3 last:pb-0">
               <div className="min-w-0">
                 <p className="text-sm font-medium text-slate-900">
-                  Gasless Relayer & 3-Oracle Guard
+                  Fee Sponsorship & 3-Oracle Guard
                 </p>
                 <p className="text-xs text-slate-500">
                   {health?.relayer.ozChannelsConfigured
-                    ? "OZ Channels + Server Sponsor fallback ready"
+                    ? "Sponsored relayer with fallback ready"
                     : health?.relayer.sponsorConfigured
-                      ? "Server-side Testnet fee sponsor active"
+                      ? "Testnet fee sponsorship active"
                       : "Checking live relayer status"}
                 </p>
               </div>
@@ -537,7 +531,7 @@ export function DashboardPage() {
 
         <Card
           title="Live XOXNO Yield Position"
-          subtitle="Real Circle USDC lending on XOXNO Testnet (Hub 1 Core), protected by 3-Oracle Guard"
+          subtitle="Real Circle USDC lending on XOXNO Testnet, protected by 3-Oracle Guard"
           headerAction={
             <Link
               to="/grow"
@@ -559,7 +553,7 @@ export function DashboardPage() {
               </p>
               <p className="mt-1 text-[11px] text-slate-500">
                 {yieldInfo?.activePosition?.active
-                  ? `XOXNO Position NFT #${yieldInfo.activePosition.xoxnoAccountId}`
+                  ? `XOXNO Position #${yieldInfo.activePosition.xoxnoAccountId}`
                   : "No active lending balance"}
               </p>
             </div>
@@ -575,7 +569,7 @@ export function DashboardPage() {
               </p>
               <p className="mt-1 text-[11px] text-slate-500">
                 {xoxnoMarket
-                  ? `Live from testnet-api.xoxno.com (${xoxnoMarket.hubName})`
+                  ? `Live XOXNO Testnet (${xoxnoMarket.hubName})`
                   : "Select or create account to view live market"}
               </p>
             </div>
@@ -592,8 +586,8 @@ export function DashboardPage() {
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-slate-500">
-              Zero-admin custody: funds return directly from XOXNO to your Smart
-              Account.
+              Non-custodial, zero-admin routing: funds return directly from
+              XOXNO to your Smart Account.
             </p>
             <Link
               to="/grow"
@@ -613,7 +607,7 @@ export function DashboardPage() {
             Core Account Flows
           </h2>
           <span className="text-xs text-slate-500">
-            Every button submits real Stellar Testnet transactions
+            Every action settles on live Stellar Testnet
           </span>
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -651,32 +645,31 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {/* Live Session & Verified On-Chain Activity Feed */}
+      {/* Account-Scoped Recent Activity */}
       <Card
         title={
-          sessionTxs.length > 0
-            ? `Your Live Session Transactions (${sessionTxs.length})`
-            : "Verified On-Chain Baseline Proofs (Stellar Testnet)"
+          accountTxs.length > 0
+            ? `Recent Account Activity (${accountTxs.length})`
+            : "Recent Account Activity"
         }
         subtitle={
-          sessionTxs.length > 0
-            ? "Every real transaction executed from this browser session on Stellar Testnet"
-            : "No transactions executed in this browser yet — showing live verified baseline proofs loaded from /api/proof"
+          activeAccount
+            ? "Live Stellar Testnet transactions recorded for the currently selected Smart Account"
+            : "Select or create a Smart Account to track its live Stellar Testnet transactions"
         }
         headerAction={
           <Link
             to="/proof"
             className="inline-flex items-center gap-1 text-xs font-medium text-[#1E3A8A] hover:underline"
           >
-            <span>Full Proof Manifest</span>
-            <ExternalLink className="h-3.5 w-3.5" />
+            <span>View on-chain proofs →</span>
           </Link>
         }
         padding="none"
       >
-        {sessionTxs.length > 0 ? (
+        {accountTxs.length > 0 ? (
           <ul className="divide-y divide-slate-100">
-            {sessionTxs.slice(0, 12).map((tx) => (
+            {accountTxs.slice(0, 12).map((tx) => (
               <li
                 key={tx.id}
                 className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
@@ -701,33 +694,25 @@ export function DashboardPage() {
               </li>
             ))}
           </ul>
-        ) : baselineProofTxs.length > 0 ? (
-          <ul className="divide-y divide-slate-100">
-            {baselineProofTxs.map((tx) => (
-              <li
-                key={tx.txHash}
-                className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />
-                    <span className="text-sm font-medium text-slate-900">
-                      {tx.proof}
-                    </span>
-                  </div>
-                  <p className="truncate text-xs text-slate-500">
-                    {tx.groupLabel}
-                  </p>
-                </div>
-                <div className="shrink-0">
-                  <TxHashLink hash={tx.txHash} explorerUrl={tx.explorerUrl} />
-                </div>
-              </li>
-            ))}
-          </ul>
         ) : (
-          <div className="px-5 py-8 text-center text-sm text-slate-500">
-            Loading live verified Stellar Testnet proofs...
+          <div className="flex flex-col items-center justify-between gap-3 px-5 py-7 text-center sm:flex-row sm:text-left">
+            <div className="space-y-0.5">
+              <p className="text-sm font-medium text-slate-700">
+                {activeAccount
+                  ? "No transactions recorded for this account yet"
+                  : "No active Smart Account selected"}
+              </p>
+              <p className="text-xs text-slate-500">
+                Run the 5-Min Live Tour or send an invoice, yield deposit, or
+                supplier payment to populate live receipts here.
+              </p>
+            </div>
+            <Link
+              to="/proof"
+              className="shrink-0 text-xs font-semibold text-[#1E3A8A] hover:underline"
+            >
+              View on-chain proofs →
+            </Link>
           </div>
         )}
       </Card>
