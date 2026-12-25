@@ -2,13 +2,11 @@
 
 > **Zero-XLM Smart Account on Stellar Protocol 30 ("Bell") for cross-border freelancers & small businesses (instant Gasless Testnet Ed25519 Smart Account default onboarding in `localStorage` + optional WebAuthn Passkey hardware-backed Smart Account): Receive via CAP-84 `W...` invoices, Protect with FIPS-204 ML-DSA-65 post-quantum recovery & fail-closed 3-oracle guards, Grow idle Circle USDC on live XOXNO Lending, Pay suppliers in Circle EURC, and delegate bounded x402 autonomous AI agents via zero-secret browser AuthEntry signing. Real Stellar Testnet on-chain settlement — simulated/seeded Testnet counterparties (client invoice payer, treasury faucet, supplier keeper, seeded parity AMM pool, `localStorage` session key) explicitly disclosed.**
 
-[![Stellar Protocol 30](https://img.shields.io/badge/Stellar-Protocol%2030%20%22Bell%22-1E3A8A)](https://stellar.org)
-[![Network](https://img.shields.io/badge/Network-Stellar%20Testnet%20(Live)-059669)](https://stellar.expert/explorer/testnet)
-[![Soroban SDK](https://img.shields.io/badge/soroban--sdk-30.0.0-0F172A)](https://github.com/stellar/rs-soroban-sdk)
 [![Meridian CI](https://github.com/jubayir-hub-69/Meridian/actions/workflows/ci.yml/badge.svg)](https://github.com/jubayir-hub-69/Meridian/actions/workflows/ci.yml)
-[![On-Chain Settlement](https://img.shields.io/badge/Settlement-Real%20Stellar%20Testnet%20(Counterparties%20Disclosed)-1E3A8A)](#verified-live-stellar-testnet-proofs)
-[![Security Policy](https://img.shields.io/badge/Security-SECURITY.md-0F172A)](./SECURITY.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-059669)](./LICENSE)
+[![Security Policy](https://img.shields.io/badge/Security-SECURITY.md-0F172A)](./SECURITY.md)
+
+*Target network: **Stellar Testnet only** (`Protocol 30 "Bell"`, `soroban-sdk 30.0.0`, unaudited hackathon prototype). Live CI status above; all quantitative claims below include reproducible verification commands.*
 
 **Quick Links:** [5-Minute Judge Runbook (`JUDGE.md`)](./JUDGE.md) · [Live In-App Docs (local app `/docs` · source)](./web/src/pages/DocsPage.tsx) · [Security Policy (`SECURITY.md`)](./SECURITY.md) · [MIT License (`LICENSE`)](./LICENSE) · [CI Workflow](.github/workflows/ci.yml)
 
@@ -35,7 +33,7 @@ Meridian unifies all of this behind **one canonical OpenZeppelin v0.8.0 Smart Ac
 | **Working Product** | **30%** | Full-stack live Stellar Testnet product: 5 deployed & Stellar Registry-published (`unverified/`) Protocol 30 contracts, Express backend with 16 core API routes (+ 3 `/api/relayer/faucet/*` aliases + `/api/x402/agent/prepare` for browser-signed x402), dual-mode gasless relayer, live RPC/Horizon/XOXNO indexer, live x402 paid API server, zero-CAPTCHA Friendbot→SDEX Circle USDC faucet, and responsive React 19 UI with a 1-click **5-Minute Live Testnet Tour (`/tour`)** executing all 7 on-chain proofs live. |
 | **Innovation** | **25%** | Four Protocol 30 engineering breakthroughs: (1) **Zero-event `MeridianAgentPolicy`** solving `@x402/stellar`'s strict single-event facilitator rejection of stock OZ `SpendingLimitPolicy` & CAP-71; (2) **Protocol 30 CAP-84 `W...` muxed contracts** constructed on-chain via XDR + live RPC `to_muxed_id` reconciliation; (3) **3-Oracle Fail-Closed Guard** (`USDC/XLM`: Reflector CEX + RedStone + Chainlink Proxy; `EURC`: Reflector CEX + Reflector FX + Chainlink Proxy) refusing skewed Testnet AMM pools (`#7021`); (4) **Protocol 30 CAP-87 FIPS-204 ML-DSA-65** Smart Account recovery via 32-byte `sha256(pk)` commitment (`#4100–4102`). |
 | **Market Fit** | **25%** | Built for real cross-border freelancers and internet-native SMBs billing in Circle USDC and paying suppliers in Circle EURC: zero XLM gas required, instant Gasless Testnet Ed25519 onboarding + optional WebAuthn Passkey Smart Account (non-displacing via Account Switcher), clean 4-verb UX (`Receive / Grow / Pay / Agents`), scannable SEP-7 invoices, and plain-language screens paired with verifiable on-chain proofs. |
-| **Code Quality** | **20%** | Clean 5-crate Rust workspace on `soroban-sdk 30.0.0` (verify locally via `cargo test --workspace` — baseline `89/89` passing — and `cargo clippy --workspace --all-targets -- -D warnings` — `0` warnings), immutable non-custodial, zero-admin routing in `MeridianDeFiRouter`, 15-contract allowlist + WASM verification in the relayer, zero-secret browser x402 signing, `0` leaked secrets audited across HTTP responses, SEP-58 reproducible source archive, live GitHub Actions CI, and comprehensive in-app `/docs`. |
+| **Code Quality** | **20%** | Clean 5-crate Rust workspace on `soroban-sdk 30.0.0` (verify locally via `cargo test --workspace` — self-reported baseline `89/89` passing, also enforced on every push by GitHub Actions CI — and `cargo clippy --workspace --all-targets -- -D warnings` with `0` warnings), immutable non-custodial, zero-admin routing in `MeridianDeFiRouter`, 15-contract allowlist + WASM verification in the relayer, zero-secret browser x402 signing (reproducible grep check below), SEP-58 reproducible source archive, live GitHub Actions CI, and comprehensive in-app `/docs`. |
 
 ---
 
@@ -172,25 +170,25 @@ Baseline 0-XLM OZ v0.8.0 Smart Account: [`CACWE7T4N2BC65IZJWWDFBPSZOI5QZW3K5LDLZ
 | Over-cap x402 `$0.02 yield-brief` (exceeds `$0.015` cap) | Refused (402) | Refused `#4019 PerTxCapExceeded` (zero paidData); also rejected remotely by live `openzeppelin_channels` facilitator when `bypassClientSimCheck: true` |
 | Gasless owner kill-switch `MeridianAgentPolicy.revoke()` + post-revoke refusal | Finalized | [`16457eca...29d3`](https://stellar.expert/explorer/testnet/tx/16457eca9531dbaff9e3e8c0ba7098c75ee787132e9a9d76edd50ede9f7629d3) · Post-revoke `$0.01 fx-brief` refused `#4009 PolicyRevoked` |
 | Create CAP-84 Invoice `#1006` + Remote Client direct `W...` payment matched via RPC `getEvents` | Finalized | Invoice [`e746d086...2d3a`](https://stellar.expert/explorer/testnet/tx/e746d086094c436b04735ea7fb860430cd7fc6331cf368c4f1b576bdc3e22d3a) · Payment [`ac7fd83f...4311`](https://stellar.expert/explorer/testnet/tx/ac7fd83f02561e35c3ff968ba4c29fdc1a421d72a00f5ff5d237982128b44311) |
-| Relayer rogue-contract defense & secret leak scan | Passed | Rogue contract `CAOGINIU...` blocked HTTP `403 UNAUTHORIZED`; `0` secret leaks audited across live HTTP responses |
+| Relayer rogue-contract defense & secret leak scan | Passed | Rogue contract `CAOGINIU...` blocked HTTP `403 UNAUTHORIZED`; `0` secret leaks observed across live HTTP responses (reproducible via `npm run e2e:phase3`) |
 
 ---
 
 ## Honest Feature Status Matrix
 
-Meridian follows a strict zero-overclaim policy. Every feature is explicitly classified as **Working on Testnet** or **Roadmap (Not Shipped in MVP)**:
+Meridian follows a strict zero-overclaim policy. Every feature is explicitly classified as **Working on Testnet**, **Detection / Read-Only**, or **Roadmap (Not Shipped in MVP)**:
 
 | Capability | Status | Details & Qualifications |
 |---|---|---|
-| **Canonical OZ v0.8.0 Smart Account** (default Gasless Testnet Ed25519 in `localStorage` + optional WebAuthn Passkey) | **Working on Testnet** | Instant default onboarding deploys a 0-XLM Ed25519 Smart Account (`localStorage`, Testnet-only). Optional hardware-backed WebAuthn Passkey Smart Account (`smart-account-kit@0.11.1`, pre-1.0) is non-displacing (saved alongside existing accounts in topbar Account Switcher) and auto-funded with 15 Testnet USDC. |
-| **Protocol 30 CAP-87 FIPS-204 ML-DSA-65 Post-Quantum Recovery (`MeridianMlDsaVerifier`)** | **Working on Testnet** | Deployed `CBJI2UDU...` (`unverified/meridian-mldsa-verifier`); live 1 USDC ML-DSA-only transfer finalized. |
+| **Canonical OZ v0.8.0 Smart Account** (default Gasless Testnet Ed25519 in `localStorage` + optional WebAuthn Passkey) | **Working on Testnet** | Instant default onboarding deploys a 0-XLM Ed25519 Smart Account (`localStorage`, Testnet-only). Optional hardware-backed WebAuthn Passkey Smart Account (`smart-account-kit@0.11.1`, pre-1.0) is non-displacing (saved alongside existing accounts in topbar Account Switcher) and auto-funded with 15 Testnet USDC. Any external or prior `C...` Smart Account can be inspected read-only by pasting its address in Account Switcher. |
+| **Protocol 30 CAP-87 FIPS-204 ML-DSA-65 Post-Quantum Recovery (`MeridianMlDsaVerifier`)** | **Working on Testnet** | Deployed `CBJI2UDU...` (`unverified/meridian-mldsa-verifier`); verified via 1 Circle USDC Phase 1 baseline transfer (`fdd03545...bd90`), `0.50` Circle USDC in the 5-Min Live Tour Step 7, and customizable transfers on `/recovery` — all authorized exclusively by ML-DSA-65. |
 | **x402-Compatible Zero-Event Agent Spending Policy (`MeridianAgentPolicy`)** | **Working on Testnet** | Deployed `CB36H7NE...` (`unverified/meridian-agent-policy`); live `$0.01` x402 settlement + `#4019` / `#4017` / `#4009` refusals verified. |
 | **Live x402 Paid API Server & Zero-Secret Browser-Signed Buyer (`@x402/express` + `@x402/stellar`)** | **Working on Testnet** | `/api/x402/paid/fx-brief` (`$0.01`) & `/yield-brief` (`$0.02`). Browser signs Ed25519 AuthEntry locally (`POST /api/x402/agent/prepare` → browser sign → `POST /api/x402/agent/pay`) so `agentSecretKey` never leaves the browser. Legacy CLI `agentSecretKey` path is loopback-only for local scripts. |
 | **Protocol 30 CAP-84 `W...` Muxed Invoices & RPC `to_muxed_id` Reconciliation (`InvoiceRouter`)** | **Working on Testnet** | Deployed `CDBFKNKN...` (`unverified/meridian-invoice-router`); both Rail 1 (direct `W...` + reconcile) & Rail 2 (atomic `pay_invoice`), SEP-7 QR. One-click "Simulate Real Testnet Client Payment" uses a server-funded Testnet counterparty account. |
 | **Fail-Closed 3-Oracle Price & Swap Guard (`OracleGuard`)** | **Working on Testnet** | Deployed `CASLGWYL...` (`unverified/meridian-oracle-guard`). `USDC/XLM`: Reflector CEX + RedStone + Chainlink Proxy; `EURC`: Reflector CEX + Reflector FX + Chainlink Proxy. Reflector CEX/FX share a provider, Chainlink is a Testnet proxy, and push feeds validate within 24h heartbeat windows (`valid within heartbeat`). |
 | **Non-Custodial, Zero-Admin XOXNO Lending Circle-USDC Yield Buffer (`MeridianDeFiRouter`)** | **Working on Testnet** | Yield Router `CDZUMBFK...` (`unverified/meridian-defi-router`); live supply & full clean withdraw on XOXNO Hub 1 Core. |
 | **Oracle-Guarded `USDC → EURC` Swap-and-Pay (`MeridianDeFiRouter` → Soroswap v1)** | **Working on Testnet** | Public Skewed Router `CDZUMBFK...` refuses skewed public pool (`#7021`); Parity Swap Router `CBYJB3D5...` (same WASM hash `73a0d618...`, unaudited) executes live EURC payout via a canonical Soroswap v1 pool seeded at live 3-oracle parity (maintained within `OracleGuard` bounds by an on-chain AMM rebalance keeper). |
-| **Optional Varial Wallet Browser Detection (`@stellar/varial-sdk`)** | **Working on Testnet (Read-Only)** | Optional browser extension detection & classic public-key read **only** — does **not** perform browser transaction signing. |
+| **Optional Varial Wallet Browser Detection (`@stellar/varial-sdk`)** | **Detection / Read-Only** | Optional browser extension detection & classic public-key read **only** — does **not** perform browser transaction signing. |
 | **Responsive Fintech UI & Theme System** | **Working on Testnet** | 9 routes (`/`, `/tour`, `/invoices`, `/grow`, `/pay`, `/agents`, `/recovery`, `/proof`, `/docs`), Light / Dark / System theme switcher with FOUC prevention & forced-light QR codes, 0px overflow across Mobile (`390px`), Tablet (`768px`), and Desktop (`1440px`). |
 | **Confidential Tokens / Privacy-Preserving Balances** | **Roadmap (Not Shipped)** | Explicitly excluded from Testnet MVP; planned once Protocol-level confidential token primitives stabilize on Stellar. |
 | **Circle CCTP Cross-Chain USDC Bridging** | **Roadmap (Not Shipped)** | Planned for multi-chain freelancer settlement inflows; not built in MVP. |
@@ -299,12 +297,36 @@ npm run pool:topup
 
 - **Testnet-Only, Unaudited Hackathon Prototype:** Meridian is deployed exclusively on **Stellar Testnet** and all 5 contracts (and both `MeridianDeFiRouter` instances sharing WASM hash `73a0d618...`) are **unaudited** and published under `unverified/` on Stellar Registry. Do not deploy to Mainnet or use with real funds.
 - **Least-Privilege On-Chain Architecture:**
-  - `MeridianMlDsaVerifier` is 100% stateless, zero-storage, and non-upgradeable.
+  - `MeridianMlDsaVerifier` is stateless, zero-storage, and non-upgradeable.
   - `MeridianDeFiRouter` uses **non-custodial, zero-admin routing**: protocol dependencies are bound immutably in `__constructor`, and XOXNO withdrawals return underlying tokens directly from XOXNO Pool to `owner`.
   - `MeridianAgentPolicy` isolates AI agents to `ContextRuleType::CallContract(USDC_SAC)` with strict `transfer(from == smart_account)` validation, per-tx caps, rolling window budgets, merchant allowlists, and owner-only instant `revoke()`.
   - **Zero-Secret Browser x402 Signing:** In the web UI (`/agents` and `/tour`), `POST /api/x402/agent/prepare` builds the unsigned challenge/AuthEntry payload, the browser signs the Ed25519 `AuthDigestPreimage` locally, and `POST /api/x402/agent/pay` submits only the signed transaction/signature — `agentSecretKey` never leaves the browser. The legacy CLI-only `agentSecretKey` parameter on `POST /api/x402/agent/pay` is strictly for local loopback E2E test scripts (`npm run e2e:phase3`) and is not used by the browser UI.
   - The Express gasless relayer enforces a strict **15-contract static allowlist + on-chain OZ Smart Account WASM check**, anti-spoofing, IP rate limiting, SSRF loopback protection on `/api/x402/agent/*`, and secret redaction.
-- **Pre-1.0 Ecosystem Dependency & Default Onboarding Trade-off:** Default onboarding uses a Gasless Testnet Ed25519 Smart Account whose Testnet session keypair is stored in browser `localStorage` (explicitly Testnet-only, never suitable for Mainnet). Optional hardware-backed WebAuthn Passkey accounts use `smart-account-kit@0.11.1` (pre-1.0).
+- **Pre-1.0 Ecosystem Dependency & Default Onboarding Trade-off:** Default onboarding uses a Gasless Testnet Ed25519 Smart Account whose Testnet session keypair is stored in browser `localStorage` (`meridian_testnet_accounts_v2`, explicitly Testnet-only, never suitable for Mainnet). Previously cleared or pre-v2 browser session keys cannot be recovered in the UI, though any `C...` Smart Account address can be inspected read-only via Account Switcher. Optional hardware-backed WebAuthn Passkey accounts use `smart-account-kit@0.11.1` (pre-1.0).
+
+### Reproducible Code & Security Verification Commands
+
+Reviewers can independently verify every code-level claim locally without trusting self-reported metrics:
+
+```bash
+# 1. Verify all 5 Soroban Rust contract test suites & lint cleanliness (baseline: 89 tests, 0 warnings)
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+
+# 2. Verify web TypeScript strict build & backend JS syntax
+npm run web:typecheck
+npm run web:build
+
+# 3. Verify browser runtime code never references or sends agentSecretKey over HTTP (expected: 0 matches)
+git grep -n "agentSecretKey" -- web/src/lib/ web/src/pages/ web/src/context/ web/src/components/
+
+# 4. Verify .env is not tracked and no Stellar S... secret keys are committed in tracked code
+git ls-files .env
+git grep -nE "S[A-Z2-7]{55}" -- contracts/ server/ web/src/
+
+# 5. Verify SEP-58 deterministic source archive (requires stellar-cli 30.1.0)
+stellar contract build archive --dry-run
+```
 - **Public Testnet AMM Skew & Disclosed Counterparties:** Public Testnet Soroswap `USDC/EURC` (`CDA3ZNR4...`) has severely skewed reserves because Testnet arbitrageurs are absent. Meridian treats this honestly as a **live fail-closed proof** (`#7021 SwapPriceGuardRefused`) via `CDZUMBFK...` and demonstrates passing `swap_and_pay` via `CBYJB3D5...` against an unmodified canonical Soroswap v1 pool seeded at live 3-oracle parity (`CDAVONSW...`, maintained within `OracleGuard` bounds by an on-chain AMM rebalance keeper).
 - **Confidential Tokens:** Explicitly **not implemented** in this MVP and listed under Roadmap.
 

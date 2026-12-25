@@ -49,7 +49,7 @@ export interface DocApiRoute {
 
 export interface DocStatusItem {
   capability: string;
-  status: 'Working on Testnet' | 'Roadmap';
+  status: 'Working on Testnet' | 'Detection / Read-Only' | 'Roadmap';
   notes: string;
 }
 
@@ -1029,7 +1029,7 @@ Example (Invoice #1003 on Smart Account CBXIY7BL...):
               },
               {
                 lead: 'DeFi CPU Instruction Leeway (+2,000,000):',
-                text: 'Simulations touching MeridianDeFiRouter / XOXNO automatically attach instructionLeeway: { cpuInstructions: 2_000_000 } so live compound-interest accrual between simulation and ledger inclusion never fails resource bounds.',
+                text: 'Simulations touching MeridianDeFiRouter / XOXNO automatically attach instructionLeeway: { cpuInstructions: 2_000_000 } to help avoid resource-bound failures when compound interest accrues between simulation and ledger inclusion.',
               },
               {
                 lead: 'Sponsor Anti-Spoofing, Rate Limits & Secret Scrubbing:',
@@ -1280,7 +1280,7 @@ stellar contract build archive --dry-run`,
               {
                 capability: 'Protocol 30 CAP-87 FIPS-204 ML-DSA-65 Post-Quantum Recovery (MeridianMlDsaVerifier)',
                 status: 'Working on Testnet',
-                notes: 'Published under unverified/meridian-mldsa-verifier; live 1 Circle USDC transfer authorized exclusively by ML-DSA-65.',
+                notes: 'Published under unverified/meridian-mldsa-verifier; verified via 1 Circle USDC Phase 1 baseline transfer (fdd03545...bd90), 0.50 Circle USDC in the 5-Min Live Tour Step 7, and customizable transfers on /recovery — all authorized exclusively by ML-DSA-65.',
               },
               {
                 capability: 'Zero-Event x402 Agent Policy (MeridianAgentPolicy) + Zero-Secret Browser-Signed Paid APIs',
@@ -1309,7 +1309,7 @@ stellar contract build archive --dry-run`,
               },
               {
                 capability: 'Optional Varial Wallet Integration (@stellar/varial-sdk)',
-                status: 'Working on Testnet',
+                status: 'Detection / Read-Only',
                 notes: 'Optional browser extension detection and classic public-key read ONLY (not browser transaction signing).',
               },
               {
@@ -1346,7 +1346,7 @@ stellar contract build archive --dry-run`,
             callout: {
               tone: 'fail-closed',
               title: 'Explicit Hackathon Prototype Limits',
-              body: 'Meridian is a Stellar Testnet-only, unaudited hackathon prototype (all 5 contracts published under unverified/ on Stellar Registry; both DeFiRouter instances share WASM hash 73a0d618..., unaudited) — do NOT deploy to Mainnet or use with real funds. Default onboarding stores a Testnet Ed25519 session keypair in browser localStorage strictly for frictionless Testnet evaluation; optional hardware Passkeys use smart-account-kit@0.11.1 (pre-1.0); optional Varial integration is detection/public-key read only.',
+              body: 'Meridian is a Stellar Testnet-only, unaudited hackathon prototype (all 5 contracts published under unverified/ on Stellar Registry; both DeFiRouter instances share WASM hash 73a0d618..., unaudited) — do NOT deploy to Mainnet or use with real funds. Default onboarding stores a Testnet Ed25519 session keypair in browser localStorage (meridian_testnet_accounts_v2) strictly for Testnet evaluation; any prior or external C... Smart Account can be inspected read-only in Account Switcher, though session keys from cleared or pre-v2 browser storage cannot be recovered. Optional hardware Passkeys use smart-account-kit@0.11.1 (pre-1.0); optional Varial integration is detection/public-key read only.',
             },
           },
           {

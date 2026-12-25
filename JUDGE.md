@@ -43,11 +43,11 @@ Open **`http://localhost:3000/tour`** and click **"Run Full Golden Path"** (or a
 | **4. Fail-Closed Skewed Pool + Parity `USDC → EURC` Swap-and-Pay** | Tests `MeridianDeFiRouter.swap_and_pay` via Public Skewed Router (`CDZUMBFK...`, fails closed `#7021`), then executes via Parity Swap Router (`CBYJB3D5...`, same WASM hash `73a0d618...`, unaudited) on the seeded parity canonical Soroswap v1 pool delivering real Circle EURC to a Testnet supplier. | Public pool refused `#7021 SwapPriceGuardRefused`; parity pool delivers real Circle EURC. |
 | **5. x402 Agent Policy + Zero-Secret Browser-Signed `$0.01` Settlement + `$0.02` Refusal** | Installs expiring Ed25519 agent rule + `MeridianAgentPolicy` (`max_per_tx=$0.015`, `daily=$0.05`), prepares & signs `$0.01` `/api/x402/paid/fx-brief` locally in-browser (`POST /api/x402/agent/prepare` → local Ed25519 AuthEntry signing → `POST /api/x402/agent/pay`, zero secrets over HTTP), and attempts `$0.02` `/yield-brief`. | `$0.01` settles on-chain (`200 OK` + live 3-oracle FX data, 0 policy events, zero secret in request body); `$0.02` refused `#4019 PerTxCapExceeded` (`402`, zero paidData). |
 | **6. Owner Instant Kill-Switch (`revoke`)** | Owner invokes `MeridianAgentPolicy.revoke()` gaslessly, then agent retries `$0.01 fx-brief`. | Revoke Tx finalized; subsequent `$0.01` payment refused `#4009 PolicyRevoked`. |
-| **7. Protocol 30 ML-DSA-65 Post-Quantum Recovery** | Generates real FIPS-204 ML-DSA-65 keypair in browser (`@noble/post-quantum`), registers `sha256(pk)` commitment on Smart Account, and executes a real Circle USDC transfer signed **exclusively** by ML-DSA-65 (`meridian-mldsa-v1`). | On-chain `ml_dsa_65_verify` succeeds; finalized Circle USDC transfer Tx link displayed. |
+| **7. Protocol 30 ML-DSA-65 Post-Quantum Recovery** | Generates real FIPS-204 ML-DSA-65 keypair in browser (`@noble/post-quantum`), registers `sha256(pk)` commitment on Smart Account, and executes a real `0.50` Circle USDC transfer signed **exclusively** by ML-DSA-65 (`meridian-mldsa-v1`; Phase 1 baseline proof tx `fdd03545...bd90` transferred `1.00` Circle USDC). | On-chain `ml_dsa_65_verify` succeeds; finalized `0.50` Circle USDC transfer Tx link displayed. |
 
 ### 3. Quick Troubleshooting
 - **Step 2 RPC lag / retry:** Public Soroban Testnet RPC replicas can lag 1–2 ledgers behind a confirmed transfer. Step 2 automatically polls and is idempotent — clicking retry reuses the open invoice without creating duplicate paid invoices.
-- **Account Switching & Passkeys:** Creating a second Ed25519 or optional WebAuthn Passkey Smart Account (auto-funded with 15 Testnet USDC) never overwrites or strands your previous account — switch freely via the topbar **Account Switcher** (`Your Saved Accounts`).
+- **Account Switching, Passkeys & Inspect by Address:** Creating a second Ed25519 or optional WebAuthn Passkey Smart Account (auto-funded with 15 Testnet USDC) never overwrites or strands your previous account — switch freely via the topbar **Account Switcher** (`Your Saved Accounts`). Any external or prior Testnet `C...` Smart Account can also be inspected read-only by pasting its address into Account Switcher (lost session keys from cleared/pre-v2 browser storage cannot be recovered).
 
 ### 4. Inspect Proof & Live Technical Docs
 
@@ -75,7 +75,12 @@ npm run web:build
 # Pre-Phase 4 baseline snapshot: 123 files
 stellar contract build archive --dry-run
 
-# 5. Live Stellar Testnet End-to-End Suites (requires funded TESTNET_DEPLOYER_SECRET in .env)
+# 5. Independently verify zero-secret browser runtime x402 code & repo secret hygiene
+git grep -n "agentSecretKey" -- web/src/lib/ web/src/pages/ web/src/context/ web/src/components/  # expected: 0 matches
+git ls-files .env                                                                                # expected: empty
+git grep -nE "S[A-Z2-7]{55}" -- contracts/ server/ web/src/                                      # expected: 0 matches
+
+# 6. Live Stellar Testnet End-to-End Suites (requires funded TESTNET_DEPLOYER_SECRET in .env)
 npm run e2e:phase1   # ML-DSA-65 PQ Recovery + Zero-Event Agent Policy + negative proofs
 npm run e2e:phase2   # CAP-84 W... Invoices + 3-Oracle Guard + XOXNO Yield + Guarded Swap-and-Pay
 npm run e2e:phase3   # Full Express server + Relayer 403 check + Live x402 settlement + 0 secret leaks

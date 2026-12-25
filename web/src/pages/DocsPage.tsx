@@ -615,6 +615,10 @@ function StatusMatrixList({ items }: { items: DocStatusItem[] }) {
                     <StatusBadge variant="emerald" dot>
                       Working on Testnet
                     </StatusBadge>
+                  ) : item.status === "Detection / Read-Only" ? (
+                    <StatusBadge variant="indigo" dot>
+                      Detection / Read-Only
+                    </StatusBadge>
                   ) : (
                     <StatusBadge variant="amber">
                       Roadmap (Not Shipped)
