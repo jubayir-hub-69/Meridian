@@ -1,0 +1,611 @@
+import { useEffect, useRef, useState } from "react";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
+import {
+  ArrowLeftRight,
+  BookOpen,
+  Bot,
+  ChevronDown,
+  Eye,
+  FileCheck2,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  PlayCircle,
+  PlusCircle,
+  Receipt,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  TrendingUp,
+  Wallet,
+  X,
+} from "lucide-react";
+import {
+  VERIFIED_BASELINE_ACCOUNTS,
+  useMeridian,
+} from "../context/MeridianContext";
+import {
+  AddressPill,
+  Button,
+  Spinner,
+  StatusBadge,
+  truncateMiddle,
+} from "./UiPrimitives";
+import { accountExplorerUrl } from "../lib/stellar";
+
+interface NavItem {
+  to: string;
+  label: string;
+  icon: typeof LayoutDashboard;
+  highlight?: boolean;
+}
+
+interface NavGroup {
+  title: string;
+  items: NavItem[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    title: "Start",
+    items: [
+      { to: "/", label: "Overview", icon: LayoutDashboard },
+      {
+        to: "/tour",
+        label: "Verify in 5 Min",
+        icon: PlayCircle,
+        highlight: true,
+      },
+    ],
+  },
+  {
+    title: "Money Account",
+    items: [
+      { to: "/invoices", label: "Receive", icon: Receipt },
+      { to: "/grow", label: "Grow", icon: TrendingUp },
+      { to: "/pay", label: "Pay", icon: ArrowLeftRight },
+      { to: "/agents", label: "Agents (x402)", icon: Bot },
+    ],
+  },
+  {
+    title: "Security & Proof",
+    items: [
+      { to: "/recovery", label: "PQ Recovery", icon: ShieldCheck },
+      { to: "/proof", label: "Proof & Status", icon: FileCheck2 },
+      { to: "/docs", label: "Docs", icon: BookOpen },
+    ],
+  },
+];
+
+function MeridianLogo({ compact = false }: { compact?: boolean }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1E3A8A] text-white shadow-xs">
+        <svg
+          viewBox="0 0 24 24"
+          className="h-4.5 w-4.5"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18" />
+          <path d="M3 12h18" />
+        </svg>
+      </div>
+      <div className="min-w-0">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate text-sm font-semibold tracking-tight text-slate-900">
+            Meridian
+          </span>
+          {!compact ? (
+            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-slate-600">
+              P30
+            </span>
+          ) : null}
+        </div>
+        {!compact ? (
+          <p className="truncate text-[11px] text-slate-500">
+            Stellar Money Account
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function Layout() {
+  const location = useLocation();
+  const {
+    health,
+    healthLedger,
+    healthLoading,
+    activeAccount,
+    canSign,
+    summary,
+    summaryLoading,
+    accountActionBusy,
+    refreshSummary,
+    createFreshAccount,
+    fundActiveAccount,
+    inspectAccount,
+    resetAccount,
+  } = useMeridian();
+
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [menuError, setMenuError] = useState<string | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  // Close mobile drawer and dropdown on route changes
+  useEffect(() => {
+    setMobileOpen(false);
+    setAccountMenuOpen(false);
+  }, [location.pathname]);
+
+  // Close account dropdown on outside click
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const handleClick = (ev: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(ev.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClick);
+    return () => document.removeEventListener("mousedown", handleClick);
+  }, [accountMenuOpen]);
+
+  const handleQuickCreateAndFund = async () => {
+    setMenuError(null);
+    try {
+      await createFreshAccount({ fundUsdc: "15" });
+      setAccountMenuOpen(false);
+    } catch (err) {
+      setMenuError(
+        err instanceof Error ? err.message : "Failed to deploy Smart Account"
+      );
+    }
+  };
+
+  const handleQuickFund = async () => {
+    setMenuError(null);
+    try {
+      await fundActiveAccount("15");
+    } catch (err) {
+      setMenuError(
+        err instanceof Error ? err.message : "Failed to fund Circle USDC"
+      );
+    }
+  };
+
+  const renderSidebarNav = () => (
+    <div className="flex h-full flex-col">
+      {/* Brand Header */}
+      <div className="flex h-16 shrink-0 items-center justify-between border-b border-slate-200 px-5">
+        <NavLink to="/" className="min-w-0 focus:outline-none">
+          <MeridianLogo />
+        </NavLink>
+        <button
+          type="button"
+          onClick={() => setMobileOpen(false)}
+          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 lg:hidden"
+          aria-label="Close navigation menu"
+        >
+          <X className="h-4.5 w-4.5" />
+        </button>
+      </div>
+
+      {/* Navigation Groups */}
+      <nav
+        aria-label="Primary navigation"
+        className="meridian-scroll flex-1 space-y-6 overflow-y-auto px-3 py-5"
+      >
+        {NAV_GROUPS.map((group) => (
+          <div key={group.title}>
+            <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              {group.title}
+            </p>
+            <ul className="space-y-1">
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <li key={item.to}>
+                    <NavLink
+                      to={item.to}
+                      end={item.to === "/"}
+                      className={({ isActive }) =>
+                        `group flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                          isActive
+                            ? "bg-indigo-50 text-[#1E3A8A]"
+                            : "text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
+                        }`
+                      }
+                    >
+                      {({ isActive }) => (
+                        <>
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            <Icon
+                              className={`h-4 w-4 shrink-0 ${
+                                isActive
+                                  ? "text-[#1E3A8A]"
+                                  : "text-slate-400 group-hover:text-slate-600"
+                              }`}
+                            />
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                          {item.highlight ? (
+                            <span className="shrink-0 rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-[#1E3A8A]">
+                              Live
+                            </span>
+                          ) : null}
+                        </>
+                      )}
+                    </NavLink>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))}
+      </nav>
+
+      {/* Sidebar Network Footer */}
+      <div className="shrink-0 border-t border-slate-200 p-4">
+        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-medium text-slate-700">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  health?.rpcStatus === "healthy"
+                    ? "bg-emerald-500"
+                    : healthLoading
+                      ? "bg-amber-400"
+                      : "bg-rose-500"
+                }`}
+              />
+              Stellar Testnet
+            </span>
+            <span className="mono-num text-[11px] font-medium text-slate-500">
+              {health?.protocolVersion ? `v${health.protocolVersion}` : "P30"}
+            </span>
+          </div>
+          <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
+            <span>Latest ledger</span>
+            <span className="mono-num font-medium text-slate-700">
+              {healthLedger ? `#${healthLedger.toLocaleString()}` : "Syncing..."}
+            </span>
+          </div>
+        </div>
+        <div className="mt-2.5 flex items-center justify-between px-1 text-[11px] text-slate-500">
+          <a
+            href="https://github.com/jubayir-hub-69/Meridian/blob/main/SECURITY.md"
+            target="_blank"
+            rel="noreferrer"
+            className="hover:text-[#1E3A8A] hover:underline"
+          >
+            Security Policy
+          </a>
+          <span className="text-slate-300" aria-hidden="true">·</span>
+          <a
+            href="https://github.com/jubayir-hub-69/Meridian/blob/main/LICENSE"
+            target="_blank"
+            rel="noreferrer"
+            className="hover:text-[#1E3A8A] hover:underline"
+          >
+            MIT License
+          </a>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
+      {/* Desktop Fixed Sidebar (244px) */}
+      <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:flex lg:w-[244px] lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white">
+        {renderSidebarNav()}
+      </aside>
+
+      {/* Mobile & Tablet Slide-Over Drawer */}
+      {mobileOpen ? (
+        <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true">
+          <div
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]"
+            onClick={() => setMobileOpen(false)}
+          />
+          <aside className="fixed inset-y-0 left-0 z-50 flex w-[264px] max-w-[85vw] flex-col border-r border-slate-200 bg-white shadow-xl">
+            {renderSidebarNav()}
+          </aside>
+        </div>
+      ) : null}
+
+      {/* Main Column */}
+      <div className="flex min-h-screen flex-col lg:pl-[244px]">
+        {/* Top Bar */}
+        <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-4 backdrop-blur sm:px-6 lg:px-8">
+          {/* Left: Hamburger (mobile/tablet) or Live Ledger Pill (desktop) */}
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 lg:hidden"
+              aria-label="Open navigation menu"
+            >
+              <Menu className="h-4.5 w-4.5" />
+            </button>
+            <div className="min-w-0 lg:hidden">
+              <NavLink to="/" className="focus:outline-none">
+                <MeridianLogo compact />
+              </NavLink>
+            </div>
+            <div className="hidden min-w-0 items-center gap-2.5 lg:flex">
+              <StatusBadge
+                variant={health?.rpcStatus === "healthy" ? "emerald" : "amber"}
+                dot
+              >
+                {health?.rpcStatus === "healthy"
+                  ? "Live Stellar Testnet"
+                  : "Connecting Testnet"}
+              </StatusBadge>
+              {healthLedger ? (
+                <span className="mono-num text-xs text-slate-500">
+                  Ledger #{healthLedger.toLocaleString()}
+                </span>
+              ) : null}
+              {health?.protocolVersion ? (
+                <span className="text-xs text-slate-400">
+                  · Protocol {health.protocolVersion}
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Right: Active Account Status & Switcher */}
+          <div className="relative flex shrink-0 items-center gap-2" ref={menuRef}>
+            {activeAccount ? (
+              <button
+                type="button"
+                onClick={() => setAccountMenuOpen((prev) => !prev)}
+                className="inline-flex max-w-[210px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 shadow-2xs transition-colors hover:bg-slate-50 sm:max-w-none sm:px-3"
+                aria-expanded={accountMenuOpen}
+                aria-haspopup="menu"
+              >
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    activeAccount.mode === "inspect"
+                      ? "bg-amber-500"
+                      : "bg-emerald-500"
+                  }`}
+                />
+                <span className="mono-num truncate font-semibold text-slate-900">
+                  {truncateMiddle(activeAccount.contractId, 4, 4)}
+                </span>
+                {summary ? (
+                  <span className="mono-num hidden rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 sm:inline">
+                    {Number(summary.balances.USDC.amount).toFixed(2)} USDC
+                  </span>
+                ) : summaryLoading ? (
+                  <Spinner size="xs" className="hidden text-slate-400 sm:inline" />
+                ) : null}
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              </button>
+            ) : (
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={accountActionBusy}
+                  icon={<Wallet className="h-3.5 w-3.5" />}
+                  onClick={() => setAccountMenuOpen((prev) => !prev)}
+                >
+                  <span className="hidden sm:inline">Connect Account</span>
+                  <span className="sm:hidden">Account</span>
+                </Button>
+              </div>
+            )}
+
+            {/* Account Popover Menu */}
+            {accountMenuOpen ? (
+              <div
+                role="menu"
+                className="absolute top-12 right-0 z-40 w-[320px] max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 bg-white p-4 shadow-lg"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                      Testnet Smart Account
+                    </p>
+                    <p className="truncate text-sm font-semibold text-slate-900">
+                      {activeAccount ? activeAccount.label : "No Account Active"}
+                    </p>
+                  </div>
+                  {activeAccount ? (
+                    <StatusBadge
+                      variant={
+                        activeAccount.mode === "inspect"
+                          ? "amber"
+                          : activeAccount.mode === "passkey"
+                            ? "indigo"
+                            : "emerald"
+                      }
+                    >
+                      {activeAccount.mode === "inspect"
+                        ? "Read-Only"
+                        : activeAccount.mode === "passkey"
+                          ? "Passkey"
+                          : "Testnet Key"}
+                    </StatusBadge>
+                  ) : null}
+                </div>
+
+                {activeAccount ? (
+                  <div className="mt-3 space-y-3">
+                    <AddressPill
+                      address={activeAccount.contractId}
+                      label="Account"
+                      explorerUrl={accountExplorerUrl(activeAccount.contractId)}
+                      className="w-full justify-between"
+                    />
+
+                    {summary ? (
+                      <div className="grid grid-cols-3 gap-2 rounded-lg bg-slate-50 p-2.5 text-center">
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-medium text-slate-500">
+                            USDC
+                          </p>
+                          <p className="mono-num truncate text-xs font-semibold text-slate-900">
+                            {summary.balances.USDC.amount.toFixed(2)}
+                          </p>
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-medium text-slate-500">
+                            EURC
+                          </p>
+                          <p className="mono-num truncate text-xs font-semibold text-slate-900">
+                            {summary.balances.EURC.amount.toFixed(2)}
+                          </p>
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-medium text-slate-500">
+                            XLM
+                          </p>
+                          <p className="mono-num truncate text-xs font-semibold text-slate-900">
+                            {summary.balances.XLM.amount.toFixed(2)}
+                          </p>
+                        </div>
+                      </div>
+                    ) : null}
+
+                    <div className="flex flex-col gap-2">
+                      {canSign ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          fullWidth
+                          loading={accountActionBusy}
+                          icon={<Sparkles className="h-3.5 w-3.5" />}
+                          onClick={handleQuickFund}
+                        >
+                          Fund +15 Real Circle USDC
+                        </Button>
+                      ) : null}
+                      <div className="grid grid-cols-2 gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          icon={<RefreshCw className="h-3.5 w-3.5" />}
+                          loading={summaryLoading}
+                          onClick={() => void refreshSummary()}
+                        >
+                          Refresh
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          icon={<LogOut className="h-3.5 w-3.5" />}
+                          onClick={() => {
+                            resetAccount(false);
+                            setAccountMenuOpen(false);
+                          }}
+                        >
+                          Switch
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-3 space-y-2.5">
+                    <p className="text-xs leading-relaxed text-slate-600">
+                      Deploy a fresh 0-XLM OpenZeppelin v0.8.0 Smart Account
+                      gaslessly on Stellar Testnet and fund it with real Circle
+                      USDC via live Horizon SDEX.
+                    </p>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      fullWidth
+                      loading={accountActionBusy}
+                      icon={<PlusCircle className="h-3.5 w-3.5" />}
+                      onClick={handleQuickCreateAndFund}
+                    >
+                      Create & Fund 15 Circle USDC
+                    </Button>
+                  </div>
+                )}
+
+                <div className="mt-3 border-t border-slate-100 pt-3">
+                  <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Or Inspect Verified Testnet Accounts
+                  </p>
+                  <div className="space-y-1.5">
+                    {VERIFIED_BASELINE_ACCOUNTS.map((acct) => (
+                      <button
+                        key={acct.id}
+                        type="button"
+                        onClick={() => {
+                          inspectAccount(acct.id, acct.label);
+                          setAccountMenuOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 px-2.5 py-2 text-left text-xs transition-colors hover:bg-slate-50"
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <Eye className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                          <span className="truncate font-medium text-slate-700">
+                            {acct.label}
+                          </span>
+                        </span>
+                        <span className="mono-num shrink-0 text-[11px] text-slate-500">
+                          {truncateMiddle(acct.id, 4, 4)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {menuError ? (
+                  <p className="mt-2.5 rounded-lg bg-rose-50 px-2.5 py-2 text-xs text-rose-700">
+                    {menuError}
+                  </p>
+                ) : null}
+
+                <p className="mt-3 text-[11px] text-slate-400">
+                  Testnet-only session keys stored locally in browser storage.
+                  Never use Mainnet keys.
+                </p>
+              </div>
+            ) : null}
+          </div>
+        </header>
+
+        {/* Main Content */}
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+          <Outlet />
+        </main>
+
+        {/* Subtle Institutional Footer */}
+        <footer className="border-t border-slate-200 bg-white/60">
+          <div className="mx-auto flex w-full max-w-6xl flex-col gap-2 px-4 py-4 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
+            <p>
+              Meridian · Live Stellar Testnet (Protocol 30) Prototype · All
+              balances, oracles & transactions are real on-chain data.
+            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <NavLink to="/proof" className="hover:text-[#1E3A8A]">
+                On-Chain Proof
+              </NavLink>
+              <NavLink to="/docs" className="hover:text-[#1E3A8A]">
+                Documentation
+              </NavLink>
+              <NavLink to="/tour" className="hover:text-[#1E3A8A]">
+                5-Min Tour
+              </NavLink>
+            </div>
+          </div>
+        </footer>
+      </div>
+    </div>
+  );
+}

@@ -5,15 +5,31 @@
   "type": "module",
   "description": "Meridian — Post-Quantum & x402-Compatible Smart Account Infrastructure on Stellar Testnet",
   "scripts": {
+    "contracts:build": "stellar contract build --optimize",
+    "contracts:test": "cargo test --workspace",
+    "web:install": "npm --prefix web install",
+    "web:build": "npm --prefix web run build",
+    "web:typecheck": "npm --prefix web run typecheck",
+    "build": "npm run web:build",
+    "dev": "node scripts/dev.mjs",
+    "start": "node server/index.mjs",
+    "server:dev": "node server/index.mjs",
     "deploy:phase1": "node scripts/deploy-phase1.mjs",
     "e2e:phase1": "node scripts/phase1-e2e.mjs",
     "deploy:phase2": "node scripts/deploy-phase2.mjs",
-    "e2e:phase2": "node scripts/phase2-e2e.mjs"
+    "e2e:phase2": "node scripts/phase2-e2e.mjs",
+    "e2e:phase3": "node scripts/phase3-e2e.mjs"
   },
   "dependencies": {
     "@noble/post-quantum": "^0.8.1",
     "@stellar/stellar-sdk": "^17.5.0",
+    "@x402/core": "^2.35.0",
+    "@x402/express": "^2.35.0",
+    "@x402/fetch": "^2.35.0",
+    "@x402/stellar": "^2.35.0",
+    "cors": "^2.8.6",
     "dotenv": "^16.4.7",
+    "express": "^4.22.3",
     "smart-account-kit": "^0.11.1"
   }
 }

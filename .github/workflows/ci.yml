@@ -1,0 +1,72 @@
+name: Meridian CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-contracts:
+    name: Rust Soroban Contracts (Protocol 30)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable, wasm32v1-none target & clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+          components: clippy
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace unit & integration tests
+        run: cargo test --workspace
+
+      - name: Run Clippy with warnings denied
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Verify Soroban wasm32v1-none release build
+        run: cargo build --workspace --target wasm32v1-none --release
+
+  web-and-server:
+    name: Backend Syntax & Web Typecheck / Build
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [22, 24]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Install root backend & script dependencies
+        run: npm install
+
+      - name: Install web frontend dependencies
+        run: npm run web:install
+
+      - name: Syntax-check Express server & route modules
+        run: |
+          for f in server/*.mjs server/routes/*.mjs; do
+            echo "Checking $f"
+            node --check "$f"
+          done
+
+      - name: Typecheck web frontend
+        run: npm run web:typecheck
+
+      - name: Build production web bundle
+        run: npm run web:build

@@ -1,0 +1,911 @@
+/**
+ * Meridian Phase 4 — Strictly Typed API Client for All 16 Live Phase 3 Backend Routes
+ *
+ * ZERO MOCKS: Every endpoint reads live Stellar Testnet RPC, Horizon, XOXNO Testnet API,
+ * or executes real fee-sponsored / x402 Testnet transactions via `/api/*`.
+ */
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details?: unknown;
+
+  constructor(message: string, status = 500, code = "API_ERROR", details?: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export interface ApiEnvelope<T> {
+  ok: true;
+  data: T;
+  fetchedAt: string;
+  ledger: number | null;
+}
+
+// ============================================================================
+// 1. GET /api/health
+// ============================================================================
+
+export interface HealthContracts {
+  mldsaVerifierId: string;
+  agentPolicyId: string;
+  invoiceRouterId: string;
+  oracleGuardId: string;
+  defiRouterId: string;
+  defiRouterParityId: string;
+}
+
+export interface HealthData {
+  status: string;
+  network: string;
+  networkPassphrase: string;
+  sorobanRpcUrl: string;
+  horizonUrl: string;
+  rpcStatus: string;
+  latestLedger: number;
+  oldestLedger: number | null;
+  ledgerRetentionWindow: number | null;
+  protocolVersion: number;
+  closeTime: number;
+  horizon: {
+    healthy: boolean;
+    horizonVersion?: string | null;
+    coreVersion?: string | null;
+    historyLatestLedger?: number | null;
+    currentProtocolVersion?: number | null;
+    error?: string;
+  };
+  relayer: {
+    ozChannelsConfigured: boolean;
+    sponsorConfigured: boolean;
+  };
+  contracts: HealthContracts;
+}
+
+// ============================================================================
+// 2. GET /api/account/:contractId/summary
+// ============================================================================
+
+export interface SacBalance {
+  symbol: string;
+  name: string;
+  sac: string;
+  issuer: string | null;
+  decimals: number;
+  raw: string;
+  formatted: string;
+  amount: number;
+  readError?: string;
+}
+
+export interface DecodedContextType {
+  kind: string;
+  target?: string | null;
+  targetLabel?: string | null;
+  wasmHash?: string;
+  owner?: string;
+  tag?: string;
+}
+
+export interface DecodedSigner {
+  kind: string;
+  signerId: number | null;
+  role?: "passkey" | "pq_recovery" | "ed25519" | "delegated" | "external_custom";
+  label?: string;
+  verifier?: string;
+  verifierExplorerUrl?: string;
+  keyDataHex?: string;
+  keyDataLength?: number;
+  address?: string;
+  addressExplorerUrl?: string;
+}
+
+export interface DecodedPolicy {
+  contract: string;
+  policyId: number | null;
+  kind: "meridian_agent_policy" | "custom_policy";
+  label: string;
+  explorerUrl: string;
+}
+
+export interface AgentReceipt {
+  seq: number;
+  recipient: string;
+  recipientExplorerUrl: string;
+  amountRaw: string;
+  amountFormatted: string;
+  amount: number;
+  ledger: number;
+  timestamp: number;
+}
+
+export interface AgentPolicyData {
+  installed: boolean;
+  smartAccountId: string;
+  ruleId: number;
+  policyContractId: string;
+  policyExplorerUrl?: string;
+  asset?: string;
+  assetSymbol?: string;
+  decimals?: number;
+  maxPerTxRaw?: string;
+  maxPerTxFormatted?: string;
+  maxPerTx?: number;
+  dailyLimitRaw?: string;
+  dailyLimitFormatted?: string;
+  dailyLimit?: number;
+  spentInPeriodRaw?: string;
+  spentInPeriodFormatted?: string;
+  spentInPeriod?: number;
+  remainingDailyBudgetRaw?: string;
+  remainingDailyBudgetFormatted?: string;
+  remainingDailyBudget?: number;
+  periodLedgers?: number;
+  allowedMerchants?: string[];
+  expiryLedger?: number;
+  ruleValidUntil?: number | null;
+  effectiveExpiryLedger?: number | null;
+  currentLedger: number;
+  ledgersUntilExpiry?: number | null;
+  policyExpired?: boolean;
+  ruleExpired?: boolean;
+  expired?: boolean;
+  revoked?: boolean;
+  active?: boolean;
+  receiptCount?: number;
+  receipts?: AgentReceipt[];
+  errorCode?: number;
+  errorName?: string;
+}
+
+export interface SmartAccountRule {
+  id: number;
+  name: string;
+  category: "pq_recovery" | "agent_session" | "passkey_owner" | "owner_default" | "scoped_rule";
+  contextType: DecodedContextType;
+  validUntil: number | null;
+  expired: boolean;
+  active: boolean;
+  signers: DecodedSigner[];
+  policies: DecodedPolicy[];
+  agentPolicy: AgentPolicyData | null;
+}
+
+export interface SmartAccountInfo {
+  isSmartAccount: boolean;
+  contextRulesCount: number;
+  rules: SmartAccountRule[];
+  hasPasskeySigner: boolean;
+  hasPqRecoverySigner: boolean;
+  hasAgentSessionRule: boolean;
+  passkeySigners?: Array<DecodedSigner & { ruleId: number; ruleName: string }>;
+  pqRecoverySigners?: Array<DecodedSigner & { ruleId: number; ruleName: string }>;
+  agentSessionRules?: SmartAccountRule[];
+  error?: string;
+}
+
+export interface FormattedAmount {
+  raw: string;
+  formatted: string;
+  amount: number;
+}
+
+export interface YieldPositionView {
+  routerContractId: string;
+  routerRole: string;
+  routerExplorerUrl: string;
+  asset: string;
+  assetSymbol: string;
+  active: boolean;
+  xoxnoAccountId: string;
+  hubId?: number;
+  spokeId?: number;
+  buffer?: FormattedAmount;
+  currentCollateral?: FormattedAmount;
+  totalSupplied?: FormattedAmount;
+  totalWithdrawn?: FormattedAmount;
+  supplyIndexRay?: string;
+  readError?: string;
+}
+
+export interface XoxnoMarketInfo {
+  sac: string;
+  symbol: string;
+  name: string;
+  decimals: number;
+  hubId: number;
+  hubName: string;
+  supplyApy: number;
+  supplyApyPercent: number;
+  borrowApy: number;
+  borrowApyPercent: number;
+  priceUsd: number;
+  priceStatus: string | null;
+  dataStatus: string | null;
+  indexedLedger: number | null;
+  indexedAt: number | null;
+  spokes: unknown[];
+}
+
+export interface AccountSummaryData {
+  address: string;
+  addressType: "contract" | "account";
+  explorerUrl: string;
+  balances: {
+    USDC: SacBalance;
+    EURC: SacBalance;
+    XLM: SacBalance;
+  };
+  smartAccount: SmartAccountInfo;
+  yield: {
+    primary: YieldPositionView | null;
+    parity: YieldPositionView | null;
+    activePosition: YieldPositionView | null;
+    totalCollateralUsdc: FormattedAmount;
+    xoxnoApiAvailable: boolean;
+    xoxnoApiError: string | null;
+    xoxnoUsdcMarket: XoxnoMarketInfo | null;
+  };
+}
+
+// ============================================================================
+// 3. GET /api/invoices/:owner
+// ============================================================================
+
+export interface MuxedTransferEvent {
+  eventId: string;
+  txHash: string;
+  explorerUrl: string;
+  ledger: number;
+  ledgerClosedAt: string | null;
+  contractId: string;
+  assetSymbol: string;
+  from: string;
+  to: string;
+  toMuxedId: string;
+  amountRaw: string;
+  amountFormatted: string;
+  amount: number;
+}
+
+export interface InvoiceReceipt {
+  invoiceId: string;
+  payer: string;
+  recipient: string;
+  asset: string;
+  amountRaw: string;
+  amountFormatted: string;
+  amount: number;
+  ledger: number;
+  timestamp: number;
+  txRef: string | null;
+  txRefExplorerUrl: string | null;
+}
+
+export interface InvoiceReconcileSuggestion {
+  contractId: string;
+  function: string;
+  args: {
+    owner: string;
+    invoiceId: string;
+    payer: string;
+    paidAmountRaw: string;
+    txHashRef: string;
+  };
+}
+
+export interface InvoiceRecord {
+  id: string;
+  owner: string;
+  label: string;
+  memoNote: string;
+  asset: string;
+  assetSymbol: string;
+  assetIssuer: string | null;
+  expectedAmountRaw: string;
+  expectedAmountFormatted: string;
+  expectedAmount: number;
+  paidAmountRaw: string;
+  paidAmountFormatted: string;
+  paidAmount: number;
+  status: string;
+  createdLedger: number;
+  createdTs: number;
+  expiresAt: number;
+  payer: string | null;
+  paidLedger: number | null;
+  muxedAddress: string;
+  sep7Uri: string | null;
+  receipt: InvoiceReceipt | null;
+  reconciledOnChain: boolean;
+  detectedOnChain: boolean;
+  readyForReconciliation: boolean;
+  reconciliationState:
+    | "awaiting_payment"
+    | "ready_to_reconcile"
+    | "reconciled"
+    | "cancelled"
+    | "underpaid_detected";
+  detectedMuxedEvents: MuxedTransferEvent[];
+  latestMuxedEvent: MuxedTransferEvent | null;
+  reconcileSuggestion: InvoiceReconcileSuggestion | null;
+}
+
+export interface InvoicesResponseData {
+  owner: string;
+  invoiceRouterId: string;
+  invoiceRouterExplorerUrl: string;
+  totalInvoices: number;
+  openCount: number;
+  paidCount: number;
+  readyToReconcileCount: number;
+  invoices: InvoiceRecord[];
+  detectedMuxedEventsCount: number;
+  unmatchedMuxedEvents: MuxedTransferEvent[];
+  scanWindow: {
+    startLedger: number;
+    latestLedger: number;
+    oldestLedger: number | null;
+    scannedContracts: string[];
+    scanError: string | null;
+  };
+}
+
+// ============================================================================
+// 4. GET /api/oracles
+// ============================================================================
+
+export interface OracleReading {
+  provider: string;
+  sourceKind: string;
+  sourceKindCode: number;
+  contract: string;
+  contractExplorerUrl: string;
+  rawPrice: string;
+  sourceDecimals: number;
+  rawPriceFormatted: string;
+  normalizedPrice: string;
+  normalizedPriceUsd: number;
+  timestamp: number;
+  ageSecs: number;
+  status: string;
+  statusCode: number;
+  passed: boolean;
+}
+
+export interface OracleAssetInspection {
+  symbol: string;
+  asset: string;
+  configured: boolean;
+  healthy: boolean;
+  failureReason: string;
+  failureReasonCode: number;
+  decimals: number;
+  medianPriceRaw: string;
+  medianPriceUsd: number;
+  validSources: number;
+  minSources: number;
+  totalSources: number;
+  spreadBps: number;
+  maxDeviationBps: number;
+  maxAgeSecs: number;
+  ledgerTimestamp: number;
+  readings: OracleReading[];
+}
+
+export interface SoroswapPoolInfo {
+  label: string;
+  role: "public_skewed" | "parity_seeded";
+  pairContractId: string;
+  pairExplorerUrl: string;
+  soroswapRouterId: string;
+  defiRouterId: string;
+  token0: string;
+  token1: string;
+  reserves: {
+    usdcRaw: string;
+    usdcFormatted: string;
+    usdc: number;
+    eurcRaw: string;
+    eurcFormatted: string;
+    eurc: number;
+  };
+  spotRateEurcPerUsdc: number;
+  oracleFairRateEurcPerUsdc: number;
+  spotDeviationBps: number;
+  absSpotDeviationBps: number;
+  spotAlignedAt250Bps: boolean;
+  quotes: {
+    for1Usdc: {
+      amountInRaw: string;
+      amountOutRaw: string;
+      amountOutFormatted: string;
+      amountOutEurc: number;
+      oracleMinOut250BpsRaw: string;
+      passesAt250Bps: boolean;
+    };
+    for001Usdc: {
+      amountInRaw: string;
+      amountOutRaw: string;
+      amountOutFormatted: string;
+      amountOutEurc: number;
+      oracleMinOut250BpsRaw: string;
+      oracleMinOut500BpsRaw: string;
+      passesAt250Bps: boolean;
+      passesAt500Bps: boolean;
+    };
+  };
+  oracleGuardWillApprove: boolean;
+  oracleGuardVerdict: "APPROVED" | "REFUSED";
+  oracleGuardReason: string;
+}
+
+export interface OraclesResponseData {
+  oracleGuardId: string;
+  oracleGuardExplorerUrl: string;
+  allHealthy: boolean;
+  assets: {
+    USDC: OracleAssetInspection;
+    XLM: OracleAssetInspection;
+    EURC: OracleAssetInspection;
+  };
+  swapQuoteUsdcToEurc: {
+    amountInRaw: string;
+    amountInFormatted: string;
+    maxSlippageBps: number;
+    fairOutRaw: string;
+    fairOutFormatted: string;
+    fairOutEurc: number;
+    minAcceptableOutRaw: string;
+    minAcceptableOutFormatted: string;
+    minAcceptableOutEurc: number;
+    priceInUsd: number;
+    priceOutUsd: number;
+  };
+  pools: {
+    publicSkewed: SoroswapPoolInfo;
+    paritySeeded: SoroswapPoolInfo;
+  };
+}
+
+// ============================================================================
+// 5. GET /api/proof
+// ============================================================================
+
+export interface ProofContractItem {
+  key: string;
+  name: string;
+  contractId: string;
+  registryName: string;
+  wasmFile: string;
+  role: string;
+  explorerUrl: string;
+  registryContractId: string;
+  wasmBytes: number | null;
+  wasmSha256: string | null;
+  onChainWasmSha256: string | null;
+  localWasmSha256: string | null;
+  wasmVerifiedOnChain: boolean;
+}
+
+export interface ProofTxItem {
+  proof: string;
+  txHash: string;
+  explorerUrl: string;
+}
+
+export interface ProofPhaseGroup {
+  label: string;
+  smartAccountId: string | null;
+  smartAccountExplorerUrl: string | null;
+  transactions: ProofTxItem[];
+}
+
+export interface ProofManifestData {
+  network: {
+    name: string;
+    passphrase: string;
+    sorobanRpcUrl: string;
+    horizonUrl: string;
+    latestLedger: number;
+    oldestLedger: number | null;
+    protocolVersion: number;
+    closeTime: number;
+  };
+  sep58: {
+    sourceSha256: string;
+    filesArchived: number;
+    reproducibleCommand: string;
+  };
+  stellarRegistry: {
+    contractId: string;
+    explorerUrl: string;
+    namespace: string;
+  };
+  contracts: ProofContractItem[];
+  parityDeFiRouter: {
+    name: string;
+    contractId: string;
+    explorerUrl: string;
+    onChainWasmSha256: string | null;
+    soroswapRouterId: string;
+    usdcEurcPairId: string;
+  } | null;
+  openZeppelin: {
+    version: string;
+    smartAccountWasmHash: string;
+    webauthnVerifier: { contractId: string; explorerUrl: string };
+    ed25519Verifier: { contractId: string; explorerUrl: string };
+  };
+  externalProtocols: {
+    assets: {
+      USDC: { sac: string; issuer: string; explorerUrl: string };
+      EURC: { sac: string; issuer: string; explorerUrl: string };
+      XLM: { sac: string; explorerUrl: string };
+    };
+    oracles: Record<string, { contractId: string; explorerUrl: string }>;
+    defi: Record<string, { contractId: string; explorerUrl: string }>;
+  };
+  verifiedProofs: Record<string, ProofPhaseGroup>;
+}
+
+// ============================================================================
+// 6. Relayer & Faucet Routes
+// ============================================================================
+
+export interface RelayerStatusResponse {
+  success: boolean;
+  ready: boolean;
+  network: string;
+  protocolVersion: number | null;
+  latestLedger: number | null;
+  ozChannelsConfigured: boolean;
+  ozChannelsUrl: string;
+  serverSponsorConfigured: boolean;
+  sponsorPublicKey: string | null;
+  sponsorXlmBalance: string | null;
+  defiCpuInstructionLeeway: number;
+  allowedSmartAccountWasmHash: string;
+  allowedContracts: string[];
+  verifiedSmartAccountsCached: number;
+}
+
+export interface RelayerSubmitResponse {
+  success: true;
+  transactionId: string;
+  hash: string;
+  status: string;
+  ledger?: number;
+  explorerUrl: string;
+  sponsorMode: "oz-channels" | "server-sponsor" | string;
+  smartAccountId?: string;
+}
+
+export interface FaucetFundAccountResponse {
+  success: true;
+  smartAccountId: string;
+  usdcAmount: string;
+  amountStroops: string;
+  usdcAsset: string;
+  usdcSac: string;
+  fundingAccount: string;
+  friendbotTx: string | null;
+  trustlineTx: string;
+  sdexSwapTx: string;
+  transferTx: string;
+  ledger: number;
+  quotedSourceXlm: string;
+  balanceStroops?: string;
+  balanceUsdc?: string;
+  explorerUrls: {
+    friendbot: string | null;
+    trustline: string;
+    sdexSwap: string;
+    transfer: string;
+  };
+}
+
+export interface FaucetPayInvoiceResponse {
+  success: true;
+  clientPublicKey: string;
+  transferTxHash: string;
+  hash: string;
+  ledger: number;
+  targetAddress: string;
+  isMuxedContract: boolean;
+  amountUsdc: string;
+  amountStroops: string;
+  friendbotTx: string | null;
+  trustlineTx: string;
+  sdexSwapTx: string;
+  explorerUrl: string;
+  explorerUrls: {
+    friendbot: string | null;
+    trustline: string;
+    sdexSwap: string;
+    transfer: string;
+  };
+}
+
+export interface FaucetCreateSupplierResponse {
+  success: true;
+  publicKey: string;
+  alreadyExisted: boolean;
+  trustlines: string[];
+  addedTrustlines: string[];
+  friendbotTx: string | null;
+  trustlineTx: string | null;
+  explorerUrl: string;
+  explorerUrls: {
+    account: string;
+    friendbot: string | null;
+    trustline: string | null;
+  };
+}
+
+// ============================================================================
+// 7. x402 Live Paid API Routes
+// ============================================================================
+
+export interface X402EndpointSpec {
+  slug: "fx-brief" | "yield-brief" | string;
+  method: string;
+  relativePath: string;
+  path: string;
+  priceUsd: string;
+  priceUsdc: string;
+  amountStroops: string;
+  asset: string;
+  assetSymbol: string;
+  network: string;
+  maxTimeoutSeconds: number;
+  description: string;
+  payTo: string | null;
+}
+
+export interface X402InfoData {
+  ready: boolean;
+  error: string | null;
+  initializedAt: string | null;
+  network: string;
+  asset: {
+    symbol: string;
+    sac: string;
+    issuer: string;
+    decimals: number;
+  };
+  merchant: {
+    address: string;
+    accountType: string;
+    source: string;
+    usdcTrustlineVerified: boolean;
+    explorerUrl: string;
+    friendbotTxHash: string | null;
+    trustlineTxHash: string | null;
+  } | null;
+  payTo: string | null;
+  facilitator: {
+    url: string;
+    mode: string;
+    ozApiKeyConfigured: boolean;
+    areFeesSponsored: boolean;
+    supported: unknown;
+  };
+  endpoints: X402EndpointSpec[];
+}
+
+export interface X402AgentPayRequest {
+  endpoint: "fx-brief" | "yield-brief" | string;
+  smartAccountId: string;
+  contextRuleId: number;
+  agentSecretKey: string;
+  maxAmountUsdc?: string | number;
+  bypassClientSimCheck?: boolean;
+}
+
+export interface X402AgentPayResponse {
+  ok: boolean;
+  status: number;
+  stage?: string;
+  txHash?: string;
+  explorerUrl?: string;
+  payer?: string;
+  contextRuleId?: number;
+  payTo?: string;
+  asset?: string;
+  amountStroops?: string;
+  amountUsdc?: string;
+  facilitatorUrl?: string;
+  facilitatorMode?: string;
+  paidData?: Record<string, unknown>;
+  paymentRequirements?: Record<string, unknown>;
+  paymentResponse?: Record<string, unknown>;
+  errorCode?: number | null;
+  errorName?: string;
+  message?: string;
+  rawError?: string;
+  diagnostics?: string[];
+  trace?: Array<Record<string, unknown>>;
+}
+
+// ============================================================================
+// Core Fetch Helpers
+// ============================================================================
+
+async function fetchJson<T>(
+  path: string,
+  options: RequestInit = {},
+  { acceptStatuses }: { acceptStatuses?: number[] } = {}
+): Promise<T> {
+  const res = await fetch(path, {
+    ...options,
+    headers: {
+      Accept: "application/json",
+      ...(options.body ? { "Content-Type": "application/json" } : {}),
+      ...(options.headers ?? {}),
+    },
+  });
+
+  const text = await res.text();
+  let parsed: Record<string, unknown> | null = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      parsed = null;
+    }
+  }
+
+  const isAccepted = res.ok || Boolean(acceptStatuses?.includes(res.status));
+  if (!isAccepted) {
+    const errMsg =
+      (typeof parsed?.error === "string" && parsed.error) ||
+      (typeof parsed?.message === "string" && parsed.message) ||
+      `Request failed (${res.status} ${res.statusText})`;
+    const errCode =
+      (typeof parsed?.code === "string" && parsed.code) ||
+      (typeof parsed?.errorCode === "string" && parsed.errorCode) ||
+      `HTTP_${res.status}`;
+    throw new ApiError(errMsg, res.status, errCode, parsed);
+  }
+
+  if (parsed === null) {
+    throw new ApiError(`Unexpected non-JSON response from ${path}`, res.status, "INVALID_JSON");
+  }
+  return parsed as unknown as T;
+}
+
+// ============================================================================
+// Exported Typed Client Functions (All 16 Phase 3 Routes)
+// ============================================================================
+
+export function fetchHealth(): Promise<ApiEnvelope<HealthData>> {
+  return fetchJson<ApiEnvelope<HealthData>>("/api/health");
+}
+
+export function fetchAccountSummary(contractId: string): Promise<ApiEnvelope<AccountSummaryData>> {
+  return fetchJson<ApiEnvelope<AccountSummaryData>>(
+    `/api/account/${encodeURIComponent(contractId)}/summary`
+  );
+}
+
+export function fetchInvoices(owner: string): Promise<ApiEnvelope<InvoicesResponseData>> {
+  return fetchJson<ApiEnvelope<InvoicesResponseData>>(
+    `/api/invoices/${encodeURIComponent(owner)}`
+  );
+}
+
+export function fetchOracles(): Promise<ApiEnvelope<OraclesResponseData>> {
+  return fetchJson<ApiEnvelope<OraclesResponseData>>("/api/oracles");
+}
+
+export function fetchAgentPolicy(
+  smartAccountId: string,
+  ruleId: number
+): Promise<ApiEnvelope<AgentPolicyData>> {
+  return fetchJson<ApiEnvelope<AgentPolicyData>>(
+    `/api/agents/${encodeURIComponent(smartAccountId)}/${encodeURIComponent(String(ruleId))}`
+  );
+}
+
+export function fetchProofManifest(): Promise<ApiEnvelope<ProofManifestData>> {
+  return fetchJson<ApiEnvelope<ProofManifestData>>("/api/proof");
+}
+
+export function fetchRelayerStatus(): Promise<RelayerStatusResponse> {
+  return fetchJson<RelayerStatusResponse>("/api/relayer/status");
+}
+
+export function submitRelayer(
+  payload: { func: string; auth: string[] } | { xdr: string }
+): Promise<RelayerSubmitResponse> {
+  return fetchJson<RelayerSubmitResponse>("/api/relayer", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function sponsorRelayerXdr(xdrStr: string): Promise<RelayerSubmitResponse> {
+  return fetchJson<RelayerSubmitResponse>("/api/relayer/sponsor-xdr", {
+    method: "POST",
+    body: JSON.stringify({ xdr: xdrStr }),
+  });
+}
+
+export function fundAccountFaucet(
+  smartAccountId: string,
+  usdcAmount = "15"
+): Promise<FaucetFundAccountResponse> {
+  return fetchJson<FaucetFundAccountResponse>("/api/faucet/fund-account", {
+    method: "POST",
+    body: JSON.stringify({ smartAccountId, usdcAmount }),
+  });
+}
+
+export function payInvoiceFaucet(
+  targetAddress: string,
+  amountUsdc = "1"
+): Promise<FaucetPayInvoiceResponse> {
+  return fetchJson<FaucetPayInvoiceResponse>("/api/faucet/pay-invoice", {
+    method: "POST",
+    body: JSON.stringify({ targetAddress, amountUsdc }),
+  });
+}
+
+export function createSupplierFaucet(
+  includeEurc = true
+): Promise<FaucetCreateSupplierResponse> {
+  return fetchJson<FaucetCreateSupplierResponse>("/api/faucet/create-supplier", {
+    method: "POST",
+    body: JSON.stringify({ includeEurc }),
+  });
+}
+
+export function fetchX402Info(
+  refresh = false
+): Promise<{ ok: boolean; data: X402InfoData; fetchedAt: string }> {
+  const qs = refresh ? "?refresh=true" : "";
+  return fetchJson<{ ok: boolean; data: X402InfoData; fetchedAt: string }>(
+    `/api/x402/info${qs}`,
+    {},
+    { acceptStatuses: [503] }
+  );
+}
+
+/**
+ * Probes an unpaid x402 endpoint to verify it fails closed with HTTP 402 + PAYMENT-REQUIRED header.
+ */
+export async function probeUnpaidX402Endpoint(
+  slug: "fx-brief" | "yield-brief"
+): Promise<{ status: number; paymentRequiredHeader: string | null }> {
+  const res = await fetch(`/api/x402/paid/${encodeURIComponent(slug)}`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+  });
+  return {
+    status: res.status,
+    paymentRequiredHeader: res.headers.get("payment-required"),
+  };
+}
+
+/**
+ * Executes a real Smart Account x402 payment negotiation (`402` -> signed AuthPayload ->
+ * live facilitator settle -> `200 OK` + real Tx Hash OR decoded on-chain `MeridianAgentPolicy` refusal).
+ * Returns structured JSON even on HTTP 402 fail-closed policy refusals (`#4019`, `#4009`, etc.).
+ */
+export function payX402ViaAgent(
+  params: X402AgentPayRequest
+): Promise<X402AgentPayResponse> {
+  return fetchJson<X402AgentPayResponse>(
+    "/api/x402/agent/pay",
+    {
+      method: "POST",
+      body: JSON.stringify(params),
+    },
+    { acceptStatuses: [402] }
+  );
+}
