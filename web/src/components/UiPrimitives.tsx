@@ -443,17 +443,17 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   primary:
-    "bg-[#1E3A8A] text-white border border-transparent hover:bg-[#1E40AF] shadow-xs",
+    "bg-[#1E3A8A] text-white border border-transparent hover:bg-[#1E40AF] shadow-xs disabled:hover:bg-[#1E3A8A]",
   secondary:
-    "bg-slate-900 text-white border border-transparent hover:bg-slate-800 shadow-xs",
+    "bg-slate-900 text-white border border-transparent hover:bg-slate-800 shadow-xs disabled:hover:bg-slate-900",
   outline:
-    "bg-white text-slate-700 border border-slate-300 hover:bg-slate-50 hover:text-slate-900",
+    "bg-white text-slate-700 border border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:hover:bg-white",
   ghost:
-    "bg-transparent text-slate-600 border border-transparent hover:bg-slate-100 hover:text-slate-900",
+    "bg-transparent text-slate-600 border border-transparent hover:bg-slate-100 hover:text-slate-900 disabled:hover:bg-transparent",
   danger:
-    "bg-[#DC2626] text-white border border-transparent hover:bg-red-700 shadow-xs",
+    "bg-[#DC2626] text-white border border-transparent hover:bg-red-700 shadow-xs disabled:hover:bg-[#DC2626]",
   emerald:
-    "bg-[#059669] text-white border border-transparent hover:bg-emerald-700 shadow-xs",
+    "bg-[#059669] text-white border border-transparent hover:bg-emerald-700 shadow-xs disabled:hover:bg-[#059669]",
 };
 
 const BUTTON_SIZES = {
@@ -478,7 +478,7 @@ export function Button({
     <button
       type={type}
       disabled={disabled || loading}
-      className={`inline-flex shrink-0 items-center justify-center font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${fullWidth ? "w-full" : ""} ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 disabled:saturate-50 disabled:shadow-none ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${fullWidth ? "w-full" : ""} ${className}`}
       {...rest}
     >
       {loading ? <Spinner size="xs" /> : icon ? <span className="shrink-0">{icon}</span> : null}

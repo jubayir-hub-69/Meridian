@@ -145,7 +145,7 @@ export function ThemeSwitcher({
       role="radiogroup"
       aria-label="Color theme"
       className={`relative inline-grid grid-cols-3 items-center rounded-lg border border-slate-200 bg-slate-100/80 p-0.5 ${
-        compact ? "h-8 w-[88px]" : "h-8.5 w-full"
+        compact ? "h-8 w-[76px] sm:w-[88px]" : "h-8.5 w-full"
       } ${className}`}
     >
       {/* Spring-eased sliding active indicator pill */}

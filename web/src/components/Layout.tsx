@@ -84,11 +84,15 @@ const NAV_GROUPS: NavGroup[] = [
 
 function MeridianLogo({ compact = false }: { compact?: boolean }) {
   return (
-    <div className={`flex min-w-0 items-center ${compact ? "gap-2" : "gap-2.5"}`}>
-      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1E3A8A] text-white shadow-xs">
+    <div className={`flex min-w-0 items-center ${compact ? "gap-1.5" : "gap-2.5"}`}>
+      <div
+        className={`flex shrink-0 items-center justify-center rounded-lg bg-[#1E3A8A] text-white shadow-xs ${
+          compact ? "h-7 w-7 sm:h-8 sm:w-8" : "h-8 w-8"
+        }`}
+      >
         <svg
           viewBox="0 0 24 24"
-          className="h-4.5 w-4.5"
+          className={compact ? "h-4 w-4 sm:h-4.5 sm:w-4.5" : "h-4.5 w-4.5"}
           fill="none"
           stroke="currentColor"
           strokeWidth="2"
@@ -103,7 +107,11 @@ function MeridianLogo({ compact = false }: { compact?: boolean }) {
       </div>
       <div className="min-w-0">
         <div className="flex items-center gap-1.5">
-          <span className="truncate text-sm font-semibold tracking-tight text-slate-900">
+          <span
+            className={`font-semibold tracking-tight text-slate-900 ${
+              compact ? "whitespace-nowrap text-[13px] sm:text-sm" : "truncate text-sm"
+            }`}
+          >
             Meridian
           </span>
           {!compact ? (
@@ -303,9 +311,6 @@ export function Layout() {
             </span>
           </div>
         </div>
-        <div className="mt-2.5">
-          <ThemeSwitcher />
-        </div>
         <div className="mt-2.5 flex items-center justify-between px-1 text-[11px] text-slate-500">
           <a
             href="https://github.com/jubayir-hub-69/Meridian/blob/main/SECURITY.md"
@@ -352,16 +357,16 @@ export function Layout() {
       {/* Main Column */}
       <div className="flex min-h-screen flex-col lg:pl-[244px]">
         {/* Top Bar */}
-        <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3.5 backdrop-blur sm:gap-3 sm:px-6 lg:px-8">
+        <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-1.5 border-b border-slate-200 bg-white/95 px-3 backdrop-blur sm:gap-3 sm:px-6 lg:px-8">
           {/* Left: Hamburger (mobile/tablet) or Live Ledger Pill (desktop) */}
-          <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 lg:hidden"
+              className="inline-flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 sm:h-9 sm:w-9 lg:hidden"
               aria-label="Open navigation menu"
             >
-              <Menu className="h-4.5 w-4.5" />
+              <Menu className="h-4 w-4 sm:h-4.5 sm:w-4.5" />
             </button>
             <div className="min-w-0 lg:hidden">
               <NavLink to="/" className="focus:outline-none">
@@ -390,14 +395,14 @@ export function Layout() {
             </div>
           </div>
 
-          {/* Right: Theme Switcher + Active Account Status & Switcher */}
-          <div className="relative flex shrink-0 items-center gap-2" ref={menuRef}>
-            <ThemeSwitcher compact className="hidden sm:inline-grid" />
+          {/* Right: Single Theme Switcher + Active Account Status & Switcher */}
+          <div className="relative flex shrink-0 items-center gap-1.5 sm:gap-2" ref={menuRef}>
+            <ThemeSwitcher compact />
             {activeAccount ? (
               <button
                 type="button"
                 onClick={() => setAccountMenuOpen((prev) => !prev)}
-                className="inline-flex max-w-[210px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 shadow-2xs transition-colors hover:bg-slate-50 sm:max-w-none sm:px-3"
+                className="inline-flex max-w-[132px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-800 shadow-2xs transition-colors hover:bg-slate-50 sm:max-w-none sm:gap-2 sm:px-3 sm:text-xs"
                 aria-expanded={accountMenuOpen}
                 aria-haspopup="menu"
               >
