@@ -771,6 +771,8 @@ async function introspectSmartAccountRules(contractId, latestLedger) {
       const category = classifyRuleCategory(contextType, signers, policies);
 
       let agentPolicy = null;
+      let policyStatusUnknown = false;
+      let policyReadError = null;
       if (policies.some((p) => p.kind === "meridian_agent_policy")) {
         try {
           const policyState = await readAgentPolicyLive(
@@ -780,8 +782,12 @@ async function introspectSmartAccountRules(contractId, latestLedger) {
             validUntil
           );
           agentPolicy = policyState;
-        } catch {
+        } catch (err) {
+          // Fail-safe: never mark an agent policy rule Active when live on-chain status cannot be read
           agentPolicy = null;
+          policyStatusUnknown = true;
+          policyReadError =
+            err instanceof Error ? err.message : "Failed to read live policy state";
         }
       }
 
@@ -792,7 +798,9 @@ async function introspectSmartAccountRules(contractId, latestLedger) {
         contextType,
         validUntil,
         expired,
-        active: !expired && !(agentPolicy?.revoked ?? false),
+        active: !expired && !policyStatusUnknown && !(agentPolicy?.revoked ?? false),
+        policyStatusUnknown,
+        ...(policyReadError ? { policyReadError } : {}),
         signers,
         policies,
         agentPolicy,
@@ -814,7 +822,10 @@ async function introspectSmartAccountRules(contractId, latestLedger) {
     (r) => r.category === "agent_session"
   );
   const activeAgentSessionRules = agentSessionRules.filter(
-    (r) => r.active && !(r.agentPolicy?.revoked ?? false)
+    (r) => r.active && !r.policyStatusUnknown && !(r.agentPolicy?.revoked ?? false)
+  );
+  const unknownAgentSessionRules = agentSessionRules.filter(
+    (r) => Boolean(r.policyStatusUnknown)
   );
   const revokedAgentSessionRules = agentSessionRules.filter(
     (r) => Boolean(r.agentPolicy?.revoked)
@@ -824,13 +835,18 @@ async function introspectSmartAccountRules(contractId, latestLedger) {
       ? "none"
       : activeAgentSessionRules.length > 0
         ? "active"
-        : revokedAgentSessionRules.length > 0
-          ? "revoked"
-          : "expired";
+        : unknownAgentSessionRules.length > 0
+          ? "unknown"
+          : revokedAgentSessionRules.length > 0
+            ? "revoked"
+            : "expired";
+
+  const activeContextRulesCount = decodedRules.filter((r) => r.active).length;
 
   return {
     isSmartAccount: true,
     contextRulesCount: rulesCount,
+    activeContextRulesCount,
     rules: decodedRules,
     hasPasskeySigner: passkeySigners.length > 0,
     hasPqRecoverySigner: pqRecoverySigners.length > 0,

@@ -1,8 +1,9 @@
 /**
- * Meridian Phase 4 — Strictly Typed API Client for All 16 Live Phase 3 Backend Routes
+ * Meridian Phase 4 — Strictly Typed API Client for Live Phase 3 Backend Routes
  *
- * ZERO MOCKS: Every endpoint reads live Stellar Testnet RPC, Horizon, XOXNO Testnet API,
- * or executes real fee-sponsored / x402 Testnet transactions via `/api/*`.
+ * Every endpoint reads live Stellar Testnet RPC, Horizon, XOXNO Testnet API,
+ * or executes real fee-sponsored / x402 Testnet transactions via `/api/*`
+ * (Testnet helper faucets are disclosed as simulated/seeded Testnet counterparties).
  */
 
 export class ApiError extends Error {
@@ -170,6 +171,8 @@ export interface SmartAccountRule {
   validUntil: number | null;
   expired: boolean;
   active: boolean;
+  policyStatusUnknown?: boolean;
+  policyReadError?: string;
   signers: DecodedSigner[];
   policies: DecodedPolicy[];
   agentPolicy: AgentPolicyData | null;
@@ -178,12 +181,13 @@ export interface SmartAccountRule {
 export interface SmartAccountInfo {
   isSmartAccount: boolean;
   contextRulesCount: number;
+  activeContextRulesCount?: number;
   rules: SmartAccountRule[];
   hasPasskeySigner: boolean;
   hasPqRecoverySigner: boolean;
   hasAgentSessionRule: boolean;
   hasActiveAgentSessionRule?: boolean;
-  agentPolicyStatus?: "none" | "active" | "revoked" | "expired";
+  agentPolicyStatus?: "none" | "active" | "revoked" | "expired" | "unknown";
   passkeySigners?: Array<DecodedSigner & { ruleId: number; ruleName: string }>;
   pqRecoverySigners?: Array<DecodedSigner & { ruleId: number; ruleName: string }>;
   agentSessionRules?: SmartAccountRule[];
