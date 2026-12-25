@@ -156,6 +156,7 @@ export interface ExecuteSmartAccountCallParams {
   simulateOnly?: boolean;
   cpuLeeway?: number;
   skipSummaryRefresh?: boolean;
+  skipRecordTx?: boolean;
 }
 
 export interface MeridianContextValue {
@@ -181,6 +182,10 @@ export interface MeridianContextValue {
   accountActionBusy: boolean;
   refreshHealth: () => Promise<HealthData | null>;
   refreshSummary: (contractIdOverride?: string) => Promise<AccountSummaryData | null>;
+  refreshSummaryAfterTx: (
+    contractIdOverride?: string,
+    expectedMinLedger?: number
+  ) => Promise<AccountSummaryData | null>;
   createFreshAccount: (options?: {
     fundUsdc?: string;
     label?: string;
@@ -579,6 +584,74 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
     [activeAccount?.contractId]
   );
 
+  /**
+   * Ledger-aware post-transaction balance & rules refresh.
+   * Stellar Testnet RPC replicas can lag 1 ledger (~5s) behind a freshly settled tx,
+   * so we fetch immediately and retry cleanly until either the balance changes or the
+   * RPC ledger catches up to `expectedMinLedger`.
+   */
+  const refreshSummaryAfterTx = useCallback(
+    async (
+      contractIdOverride?: string,
+      expectedMinLedger?: number
+    ): Promise<AccountSummaryData | null> => {
+      const targetId = contractIdOverride ?? activeAccountIdRef.current ?? undefined;
+      if (!targetId) return null;
+
+      const beforeCached = summaryCacheRef.current.get(targetId);
+      const beforeUsdcRaw = beforeCached?.data?.balances?.USDC?.raw ?? null;
+      const beforeEurcRaw = beforeCached?.data?.balances?.EURC?.raw ?? null;
+      const beforeLedger = beforeCached?.ledger ?? 0;
+
+      const hasSettledOnRpc = (
+        data: AccountSummaryData | null,
+        fetchedLedger: number | null
+      ) => {
+        if (!data) return false;
+        const usdcChanged =
+          beforeUsdcRaw !== null && data.balances.USDC.raw !== beforeUsdcRaw;
+        const eurcChanged =
+          beforeEurcRaw !== null && data.balances.EURC.raw !== beforeEurcRaw;
+        if (usdcChanged || eurcChanged) return true;
+        if (
+          expectedMinLedger &&
+          fetchedLedger !== null &&
+          fetchedLedger >= expectedMinLedger
+        ) {
+          return true;
+        }
+        if (fetchedLedger !== null && beforeLedger > 0 && fetchedLedger > beforeLedger) {
+          return true;
+        }
+        return false;
+      };
+
+      const first = await refreshSummary(targetId);
+      const firstLedger = summaryCacheRef.current.get(targetId)?.ledger ?? null;
+      if (hasSettledOnRpc(first, firstLedger)) {
+        void refreshHealth(true);
+        return first;
+      }
+
+      // Non-blocking staged follow-up polls to absorb 1-2 ledger Testnet RPC replica lag
+      const delays = [1800, 4200, 7000];
+      delays.forEach((delayMs, idx) => {
+        window.setTimeout(() => {
+          if (activeAccountIdRef.current !== targetId) return;
+          const latestCached = summaryCacheRef.current.get(targetId);
+          if (idx > 0 && hasSettledOnRpc(latestCached?.data ?? null, latestCached?.ledger ?? null)) {
+            return;
+          }
+          void refreshSummary(targetId);
+          void refreshHealth(true);
+        }, delayMs);
+      });
+
+      return first;
+    },
+    [refreshHealth, refreshSummary]
+  );
+
   // Initial live load + 15-second live Testnet ledger polling (pauses cleanly when tab is hidden)
   useEffect(() => {
     let active = true;
@@ -865,18 +938,13 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
           accountId: targetId,
           ledger: res.ledger,
         });
-        await refreshSummary(targetId);
-        // Follow-up silent sync to absorb 1-ledger Testnet RPC replica lag
-        window.setTimeout(() => {
-          void refreshSummary(targetId);
-          void refreshHealth(true);
-        }, 2200);
+        await refreshSummaryAfterTx(targetId, res.ledger);
         return res;
       } finally {
         setAccountActionBusy(false);
       }
     },
-    [activeAccount?.contractId, recordSessionTx, refreshHealth, refreshSummary]
+    [activeAccount?.contractId, recordSessionTx, refreshSummaryAfterTx]
   );
 
   const executeSmartAccountCall = useCallback(
@@ -914,28 +982,26 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       });
 
       if (!params.simulateOnly && result.ok && result.hash) {
-        recordSessionTx({
-          hash: result.hash,
-          explorerUrl: result.explorerUrl,
-          label: params.txLabel,
-          category: params.txCategory,
-          accountId: activeAccount.contractId,
-          step: params.step,
-          ledger: result.ledger,
-          sponsorMode: result.sponsorMode,
-        });
+        if (!params.skipRecordTx) {
+          recordSessionTx({
+            hash: result.hash,
+            explorerUrl: result.explorerUrl,
+            label: params.txLabel,
+            category: params.txCategory,
+            accountId: activeAccount.contractId,
+            step: params.step,
+            ledger: result.ledger,
+            sponsorMode: result.sponsorMode,
+          });
+        }
         if (!params.skipSummaryRefresh) {
-          void refreshSummary(activeAccount.contractId);
-          window.setTimeout(() => {
-            void refreshSummary(activeAccount.contractId);
-            void refreshHealth(true);
-          }, 2200);
+          void refreshSummaryAfterTx(activeAccount.contractId, result.ledger);
         }
       }
 
       return result;
     },
-    [activeAccount, contracts, recordSessionTx, refreshHealth, refreshSummary]
+    [activeAccount, contracts, recordSessionTx, refreshSummaryAfterTx]
   );
 
   const connectVarial = useCallback(async () => {
@@ -983,6 +1049,7 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       accountActionBusy,
       refreshHealth,
       refreshSummary,
+      refreshSummaryAfterTx,
       createFreshAccount,
       createPasskeyAccount,
       connectPasskeyAccount,
@@ -1020,6 +1087,7 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       accountActionBusy,
       refreshHealth,
       refreshSummary,
+      refreshSummaryAfterTx,
       createFreshAccount,
       createPasskeyAccount,
       connectPasskeyAccount,

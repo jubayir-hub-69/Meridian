@@ -157,10 +157,18 @@ export function Layout() {
   const [inspectInput, setInspectInput] = useState("");
   const menuRef = useRef<HTMLDivElement | null>(null);
 
-  // Close mobile drawer and dropdown on route changes
+  // Close mobile drawer and dropdown and reset scroll position on route changes
   useEffect(() => {
     setMobileOpen(false);
     setAccountMenuOpen(false);
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      document.documentElement.scrollTop = 0;
+      requestAnimationFrame(() => {
+        window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+        document.documentElement.scrollTop = 0;
+      });
+    }
   }, [location.pathname]);
 
   // Close account dropdown on outside click

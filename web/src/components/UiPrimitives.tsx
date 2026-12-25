@@ -115,8 +115,8 @@ export function Card({
       className={`min-w-0 rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${className}`}
     >
       {title || headerAction ? (
-        <div className="flex flex-col gap-2 border-b border-slate-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2.5 border-b border-slate-100 px-5 py-4">
+          <div className="min-w-[200px] flex-1">
             {title ? (
               <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
             ) : null}
@@ -125,7 +125,7 @@ export function Card({
             ) : null}
           </div>
           {headerAction ? (
-            <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+            <div className="flex max-w-full flex-wrap items-center gap-2">
               {headerAction}
             </div>
           ) : null}
