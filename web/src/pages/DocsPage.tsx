@@ -1,13 +1,16 @@
 /**
- * Meridian Phase 4 — Live In-App Technical Documentation (`/docs`)
+ * Meridian — Standalone Full-Width Technical Documentation (`/docs`)
  *
- * Clean, calm, Stripe/Vercel-caliber documentation workspace:
- * - Desktop (`lg+`): Sticky left Table of Contents sidebar + crisp `max-w-3xl` prose column + instant section search.
- * - Mobile & Tablet (`< lg`): Clean collapsible "On this page / Chapters" selector dropdown — zero horizontal overflow.
- * - Synced dynamically with live `/api/proof` via `useMeridian()` for real-time on-chain WASM verification status.
+ * Dedicated distraction-free documentation shell (no main app sidebar):
+ * - Sticky topbar with a single prominent "Back to Meridian" button (`/`),
+ *   compact search (single clear button, snippet previews), and ThemeSwitcher.
+ * - Interactive animated Protocol 30 architecture & protocol motion graphics
+ *   (`DocsDiagrams.tsx`) with Pause/Play accessibility controls.
+ * - Full WCAG contrast in both Light and Dark themes, zero clipped diagrams,
+ *   and live `/api/proof` synchronization for real-time on-chain verification.
  */
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertTriangle,
@@ -34,12 +37,12 @@ import type { ProofContractItem, ProofManifestData } from "../lib/api";
 import { contractExplorerUrl } from "../lib/stellar";
 import {
   AddressPill,
-  Card,
   EmptyState,
-  PageHeader,
   StatusBadge,
   truncateMiddle,
 } from "../components/UiPrimitives";
+import { ThemeSwitcher } from "../components/ThemeSwitcher";
+import { DocInteractiveDiagram } from "../components/DocsDiagrams";
 import {
   API_ROUTES,
   DOC_CHAPTERS,
@@ -56,7 +59,7 @@ import {
 } from "../data/docsContent";
 
 // ============================================================================
-// Search Matching Helper
+// Search Indexing & Snippet Extraction (Clean Snippets, Zero Whole-Section Bloat)
 // ============================================================================
 
 function escapeRegExp(str: string): string {
@@ -85,12 +88,11 @@ function collectSubsectionSearchText(sub: DocSubsection): string {
       case "ascii":
         parts.push(block.title, block.diagram);
         break;
+      case "diagram":
+        parts.push(block.title, block.summary);
+        break;
       case "table":
-        parts.push(
-          block.caption ?? "",
-          ...block.headers,
-          ...block.rows.flat()
-        );
+        parts.push(block.caption ?? "", ...block.headers, ...block.rows.flat());
         break;
       case "contracts":
         for (const c of VERIFIED_CONTRACTS) {
@@ -131,17 +133,67 @@ function collectSubsectionSearchText(sub: DocSubsection): string {
     }
   }
 
-  return parts.join(" ").replace(/\s+/g, " ").trim().toLowerCase();
+  return parts.join(" ").replace(/\s+/g, " ").trim();
 }
 
-const SUBSECTION_SEARCH_INDEX = new Map<string, string>();
+const SUBSECTION_RAW_TEXT = new Map<string, string>();
+const SUBSECTION_LOWER_TEXT = new Map<string, string>();
 for (const chapter of DOC_CHAPTERS) {
   for (const sub of chapter.subsections) {
-    SUBSECTION_SEARCH_INDEX.set(
-      `${chapter.id}:${sub.id}`,
-      collectSubsectionSearchText(sub)
-    );
+    const key = `${chapter.id}:${sub.id}`;
+    const raw = collectSubsectionSearchText(sub);
+    SUBSECTION_RAW_TEXT.set(key, raw);
+    SUBSECTION_LOWER_TEXT.set(key, raw.toLowerCase());
   }
+}
+
+function extractMatchSnippet(rawText: string, query: string): string {
+  const lower = rawText.toLowerCase();
+  const qLower = query.toLowerCase();
+  let idx = lower.indexOf(qLower);
+  if (idx < 0) {
+    const firstTok = qLower.split(" ").find((t) => t.length > 0) ?? "";
+    idx = firstTok ? lower.indexOf(firstTok) : 0;
+  }
+  const start = Math.max(0, idx - 80);
+  const end = Math.min(rawText.length, idx + qLower.length + 140);
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < rawText.length ? "…" : "";
+  return `${prefix}${rawText.slice(start, end).trim()}${suffix}`;
+}
+
+function HighlightedSnippet({
+  snippet,
+  query,
+}: {
+  snippet: string;
+  query: string;
+}) {
+  const tokens = query
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length > 0)
+    .sort((a, b) => b.length - a.length);
+  if (tokens.length === 0) return <>{snippet}</>;
+
+  const rx = new RegExp(`(${tokens.map(escapeRegExp).join("|")})`, "gi");
+  const parts = snippet.split(rx);
+  return (
+    <>
+      {parts.map((part, i) =>
+        tokens.some((t) => t.toLowerCase() === part.toLowerCase()) ? (
+          <mark
+            key={i}
+            className="rounded bg-indigo-100 px-1 py-0.25 font-semibold text-[#1E3A8A]"
+          >
+            {part}
+          </mark>
+        ) : (
+          <span key={i}>{part}</span>
+        )
+      )}
+    </>
+  );
 }
 
 // ============================================================================
@@ -165,7 +217,7 @@ function CopyButton({
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
     } catch {
-      // Ignore clipboard failures in restricted contexts
+      // Ignore clipboard failures
     }
   };
 
@@ -199,7 +251,7 @@ function DocCalloutBox({ callout }: { callout: DocCallout }) {
   const styles =
     callout.tone === "fail-closed"
       ? {
-          wrap: "border-rose-200 bg-rose-50/75 text-rose-950",
+          wrap: "border-rose-200 bg-rose-50/70 text-rose-950",
           badge: "bg-rose-100 text-rose-800 border-rose-200",
           label: "Fail-Closed",
           Icon: AlertTriangle,
@@ -236,7 +288,7 @@ function DocCalloutBox({ callout }: { callout: DocCallout }) {
             </span>
             <p className="text-sm font-semibold leading-snug">{callout.title}</p>
           </div>
-          <p className="text-sm leading-relaxed opacity-90">{callout.body}</p>
+          <p className="text-sm leading-relaxed">{callout.body}</p>
         </div>
       </div>
     </div>
@@ -285,7 +337,7 @@ function DocAsciiDiagram({
         <span className="truncate text-xs font-semibold text-slate-700">
           {title}
         </span>
-        <CopyButton value={diagram} label="Copy ASCII" />
+        <CopyButton value={diagram} label="Copy" />
       </div>
       <div className="max-w-full overflow-x-auto bg-slate-50/40 p-4">
         <pre className="font-mono text-[11px] leading-[1.45] text-slate-800 whitespace-pre sm:text-xs">
@@ -383,7 +435,7 @@ function ContractsReferenceGrid({
             <div className="flex flex-wrap items-center gap-2">
               <ShieldCheck className="h-4 w-4 shrink-0 text-[#1E3A8A]" />
               <span className="text-xs font-semibold uppercase tracking-wider text-[#1E3A8A]">
-                Stellar Registry & SEP-58 Reproducible Source Archive
+                Stellar Registry &amp; SEP-58 Reproducible Source Archive
               </span>
               {proof ? (
                 <StatusBadge variant="emerald" dot>
@@ -420,9 +472,7 @@ function ContractsReferenceGrid({
       {VERIFIED_CONTRACTS.map((spec: DocContractSpec) => {
         const liveProofItem = proofByKey.get(spec.key);
         const contractId =
-          liveProofItem?.contractId ||
-          liveContractIds[spec.key] ||
-          spec.contractId;
+          liveProofItem?.contractId || liveContractIds[spec.key] || spec.contractId;
         const wasmSha =
           liveProofItem?.onChainWasmSha256 ||
           liveProofItem?.wasmSha256 ||
@@ -479,7 +529,7 @@ function ContractsReferenceGrid({
               </div>
               <div className="min-w-0 rounded-lg border border-slate-100 bg-slate-50/70 p-2.5">
                 <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
-                  Stellar Registry & Optimized WASM ({spec.wasmBytes.toLocaleString()} B)
+                  Stellar Registry &amp; Optimized WASM ({spec.wasmBytes.toLocaleString()} B)
                 </p>
                 <p className="mono-num mt-1 truncate text-xs font-medium text-slate-900">
                   {spec.registryName}
@@ -705,6 +755,9 @@ function renderDocBlock(
         />
       );
 
+    case "diagram":
+      return <DocInteractiveDiagram key={idx} id={block.id} />;
+
     case "table":
       return <DocDataTable key={idx} table={block} />;
 
@@ -725,10 +778,7 @@ function renderDocBlock(
 
     case "actionLinks":
       return (
-        <div
-          key={idx}
-          className="grid grid-cols-1 gap-3 sm:grid-cols-2"
-        >
+        <div key={idx} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {block.links.map((link) => (
             <Link
               key={link.to}
@@ -752,7 +802,7 @@ function renderDocBlock(
 }
 
 // ============================================================================
-// Main DocsPage Component
+// Standalone Full-Width DocsPage Component (Zero Main App Sidebar)
 // ============================================================================
 
 export function DocsPage() {
@@ -762,6 +812,14 @@ export function DocsPage() {
   );
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [mobileTocOpen, setMobileTocOpen] = useState<boolean>(false);
+
+  // Reset scroll to top on entry into /docs
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      document.documentElement.scrollTop = 0;
+    }
+  }, []);
 
   const normalizedQuery = searchQuery.trim().replace(/\s+/g, " ").toLowerCase();
   const isSearching = normalizedQuery.length > 0;
@@ -781,28 +839,35 @@ export function DocsPage() {
   const searchMatches = useMemo(() => {
     if (!isSearching) return [];
 
-    // Pass 1: Exact phrase match with word boundaries so "1 Circle USDC" matches
-    // exact "1 Circle USDC" without falsely matching "0.01 Circle USDC" or "16 ... Circle ... USDC".
+    // Pass 1: Exact phrase match with word boundaries
     const exactPhraseRx = new RegExp(
       `(?:^|[^a-z0-9])${escapeRegExp(normalizedQuery)}(?:$|[^a-z0-9])`
     );
-    const exactMatched: { chapter: DocChapter; subsections: DocSubsection[] }[] = [];
+    const exactMatched: Array<{
+      chapter: DocChapter;
+      sub: DocSubsection;
+      snippet: string;
+    }> = [];
+
     for (const chapter of DOC_CHAPTERS) {
-      const matchingSubs = chapter.subsections.filter((sub) => {
-        const haystack =
-          SUBSECTION_SEARCH_INDEX.get(`${chapter.id}:${sub.id}`) ?? "";
-        return exactPhraseRx.test(haystack);
-      });
-      if (matchingSubs.length > 0) {
-        exactMatched.push({ chapter, subsections: matchingSubs });
+      for (const sub of chapter.subsections) {
+        const key = `${chapter.id}:${sub.id}`;
+        const lower = SUBSECTION_LOWER_TEXT.get(key) ?? "";
+        if (exactPhraseRx.test(lower)) {
+          exactMatched.push({
+            chapter,
+            sub,
+            snippet: extractMatchSnippet(
+              SUBSECTION_RAW_TEXT.get(key) ?? "",
+              normalizedQuery
+            ),
+          });
+        }
       }
     }
-    if (exactMatched.length > 0) {
-      return exactMatched;
-    }
+    if (exactMatched.length > 0) return exactMatched;
 
-    // Pass 2: Word-boundary token match for non-adjacent multi-word queries (e.g. "x402 revoke").
-    // Short/numeric tokens require full token boundaries so "1" never matches "1001" or "v0.1.0".
+    // Pass 2: Multi-word token match with safe short/numeric boundaries
     const tokens = normalizedQuery.split(" ").filter(Boolean);
     const tokenRegexes = tokens.map((tok) => {
       const escaped = escapeRegExp(tok);
@@ -812,27 +877,34 @@ export function DocsPage() {
         : new RegExp(`(?:^|[^a-z0-9])${escaped}`);
     });
 
-    const tokenMatched: { chapter: DocChapter; subsections: DocSubsection[] }[] = [];
+    const tokenMatched: Array<{
+      chapter: DocChapter;
+      sub: DocSubsection;
+      snippet: string;
+    }> = [];
     for (const chapter of DOC_CHAPTERS) {
       const chapterTitleLower = chapter.title.toLowerCase();
-      const matchingSubs = chapter.subsections.filter((sub) => {
-        const haystack =
-          SUBSECTION_SEARCH_INDEX.get(`${chapter.id}:${sub.id}`) ?? "";
-        return tokenRegexes.every(
-          (rx) => rx.test(haystack) || rx.test(chapterTitleLower)
-        );
-      });
-      if (matchingSubs.length > 0) {
-        tokenMatched.push({ chapter, subsections: matchingSubs });
+      for (const sub of chapter.subsections) {
+        const key = `${chapter.id}:${sub.id}`;
+        const lower = SUBSECTION_LOWER_TEXT.get(key) ?? "";
+        if (
+          tokenRegexes.every(
+            (rx) => rx.test(lower) || rx.test(chapterTitleLower)
+          )
+        ) {
+          tokenMatched.push({
+            chapter,
+            sub,
+            snippet: extractMatchSnippet(
+              SUBSECTION_RAW_TEXT.get(key) ?? "",
+              normalizedQuery
+            ),
+          });
+        }
       }
     }
     return tokenMatched;
   }, [isSearching, normalizedQuery]);
-
-  const totalMatchingSubsections = useMemo(
-    () => searchMatches.reduce((acc, g) => acc + g.subsections.length, 0),
-    [searchMatches]
-  );
 
   const activeChapterIndex = Math.max(
     0,
@@ -868,412 +940,380 @@ export function DocsPage() {
     : null;
 
   return (
-    <div className="min-w-0">
-      <PageHeader
-        eyebrow="Technical Documentation"
-        title="Meridian Architecture & Protocol 30 Docs"
-        subtitle="Complete developer and judge reference covering all 5 deployed Stellar Protocol 30 contracts (unverified/ registry), contract-scoped error codes (#4001–#7022), zero-event x402 browser-signed agent policies, CAP-84 invoices, 16 core API routes (+ 3 faucet aliases), and honest MVP limits."
-        badge={
-          verifiedCount !== null ? (
-            <StatusBadge variant="emerald" dot>
-              {verifiedCount}/{proof?.contracts.length ?? 5} Contracts Live on Testnet
-            </StatusBadge>
-          ) : (
-            <StatusBadge variant="indigo">Protocol 30 · Stellar Testnet</StatusBadge>
-          )
-        }
-        actions={
-          <>
+    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
+      {/* Standalone Topbar — Single "Back to Meridian" Button, Zero Main App Sidebar */}
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
+        <div className="mx-auto flex h-16 w-full max-w-7xl items-center justify-between gap-2 px-4 sm:gap-4 sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3.5">
             <Link
-              to="/tour"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#1E3A8A] px-3 text-xs font-medium text-white transition-colors hover:bg-[#1E40AF]"
+              to="/"
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#1E3A8A] px-3 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-[#1E40AF] sm:px-3.5 sm:text-sm"
             >
-              <span>5-Min Live Tour</span>
-              <ArrowRight className="h-3.5 w-3.5" />
+              <ArrowLeft className="h-4 w-4 shrink-0" />
+              <span>Back to Meridian</span>
             </Link>
-            <Link
-              to="/proof"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
-            >
-              <span>Live Proof</span>
-            </Link>
-          </>
-        }
-      />
 
-      {/* Mobile & Tablet (< lg): Search + Collapsible Chapter Selector */}
-      <div className="mb-5 space-y-2.5 lg:hidden">
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search chapters, error codes (#4019, #7021), routes..."
-            aria-label="Search documentation"
-            className="h-10 w-full rounded-xl border border-slate-200 bg-white pr-9 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A] focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/15"
-          />
-          {searchQuery ? (
-            <button
-              type="button"
-              onClick={() => setSearchQuery("")}
-              className="absolute top-1/2 right-2.5 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              aria-label="Clear documentation search"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          ) : null}
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white">
-          <button
-            type="button"
-            onClick={() => setMobileTocOpen((prev) => !prev)}
-            aria-expanded={mobileTocOpen}
-            className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left"
-          >
-            <div className="flex min-w-0 items-center gap-2">
-              <BookOpen className="h-4 w-4 shrink-0 text-[#1E3A8A]" />
-              <span className="text-xs font-medium text-slate-500 shrink-0">
-                Chapters:
+            <div className="hidden min-w-0 items-center gap-2 border-l border-slate-200 pl-3.5 sm:flex">
+              <span className="truncate text-sm font-semibold tracking-tight text-slate-900">
+                Documentation
               </span>
-              <span className="truncate text-sm font-semibold text-slate-900">
-                {activeChapter.number} · {activeChapter.shortTitle}
+              <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-[#1E3A8A]">
+                Protocol 30
               </span>
             </div>
-            {mobileTocOpen ? (
-              <ChevronUp className="h-4 w-4 shrink-0 text-slate-500" />
-            ) : (
-              <ChevronDown className="h-4 w-4 shrink-0 text-slate-500" />
-            )}
-          </button>
+          </div>
 
-          {mobileTocOpen ? (
-            <nav
-              aria-label="Documentation chapters"
-              className="border-t border-slate-100 p-2 space-y-1"
-            >
-              {DOC_CHAPTERS.map((chapter) => {
-                const isActive = !isSearching && chapter.id === activeChapter.id;
-                return (
-                  <div key={chapter.id}>
-                    <button
-                      type="button"
-                      onClick={() => selectChapter(chapter.id)}
-                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors ${
-                        isActive
-                          ? "bg-indigo-50 text-[#1E3A8A]"
-                          : "text-slate-700 hover:bg-slate-50"
-                      }`}
-                    >
-                      <span className="mono-num text-[11px] opacity-70">
-                        {chapter.number}
-                      </span>
-                      <span className="truncate">{chapter.title}</span>
-                    </button>
-                    {isActive ? (
-                      <div className="mt-1 ml-6 space-y-0.5 border-l border-slate-200 pl-2.5">
-                        {chapter.subsections.map((sub) => (
-                          <button
-                            key={sub.id}
-                            type="button"
-                            onClick={() => selectChapter(chapter.id, sub.id)}
-                            className="block w-full truncate py-1 text-left text-xs text-slate-600 hover:text-[#1E3A8A]"
-                          >
-                            {sub.title}
-                          </button>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </nav>
-          ) : null}
-        </div>
-      </div>
-
-      {/* Main Responsive 2-Column Documentation Workspace */}
-      <div className="flex min-w-0 items-start gap-6">
-        {/* Desktop (lg+): Sticky Left TOC + Instant Search */}
-        <aside className="hidden w-56 shrink-0 lg:sticky lg:top-20 lg:block lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto lg:pr-2">
-          <div className="space-y-4">
-            <div className="relative">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            {/* Single Clean Search Box (type="text" avoids duplicate native browser clear X) */}
+            <div className="relative hidden w-64 md:block lg:w-72">
               <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
-                type="search"
+                type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter docs, #4019, API..."
-                aria-label="Search documentation sections"
-                className="h-9 w-full rounded-lg border border-slate-200 bg-white pr-8 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A] focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/15"
+                placeholder="Search docs, #4019, #7021, API..."
+                aria-label="Search Meridian documentation"
+                className="h-9 w-full rounded-lg border border-slate-200 bg-slate-50 pr-8 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/15"
               />
               {searchQuery ? (
                 <button
                   type="button"
                   onClick={() => setSearchQuery("")}
-                  className="absolute top-1/2 right-2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  className="absolute top-1/2 right-2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
                   aria-label="Clear search"
                 >
-                  <X className="h-3 w-3" />
+                  <X className="h-3.5 w-3.5" />
                 </button>
               ) : null}
             </div>
 
-            <nav aria-label="Documentation chapters" className="space-y-1">
-              <p className="px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Chapters
-              </p>
-              {DOC_CHAPTERS.map((chapter) => {
-                const isActive = !isSearching && chapter.id === activeChapter.id;
-                return (
-                  <div key={chapter.id}>
-                    <button
-                      type="button"
-                      onClick={() => selectChapter(chapter.id)}
-                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors ${
-                        isActive
-                          ? "bg-indigo-50 font-semibold text-[#1E3A8A]"
-                          : "text-slate-700 hover:bg-slate-100/80 hover:text-slate-900"
-                      }`}
-                    >
-                      <span className="mono-num text-[11px] opacity-65">
-                        {chapter.number}
-                      </span>
-                      <span className="truncate">{chapter.shortTitle}</span>
-                    </button>
+            <ThemeSwitcher compact />
+          </div>
+        </div>
+      </header>
 
-                    {isActive ? (
-                      <div className="mt-1 mb-2 ml-4 space-y-0.5 border-l border-slate-200 pl-3">
-                        {chapter.subsections.map((sub) => (
-                          <a
-                            key={sub.id}
-                            href={`#${sub.id}`}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              selectChapter(chapter.id, sub.id);
-                            }}
-                            className="block truncate py-1 text-[11px] leading-snug text-slate-500 transition-colors hover:text-[#1E3A8A]"
-                            title={sub.title}
-                          >
-                            {sub.title}
-                          </a>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </nav>
-
-            <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs">
-              <p className="font-semibold text-slate-900">Live Testnet Sync</p>
-              <p className="mt-1 leading-relaxed text-slate-500">
-                {healthLedger
-                  ? `Connected to Stellar Testnet Ledger #${healthLedger.toLocaleString()} (Protocol 30).`
-                  : "All contract IDs and proofs sync live with Stellar Testnet RPC."}
-              </p>
-              <div className="mt-2.5 flex flex-col gap-1.5">
-                <Link
-                  to="/tour"
-                  className="inline-flex items-center justify-between rounded-md bg-indigo-50 px-2.5 py-1.5 font-medium text-[#1E3A8A] hover:bg-indigo-100/80"
-                >
-                  <span>Verify in 5 Minutes</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
-                <Link
-                  to="/proof"
-                  className="inline-flex items-center justify-between rounded-md bg-slate-50 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-100"
-                >
-                  <span>Proof Manifest</span>
-                  <ExternalLink className="h-3 w-3" />
-                </Link>
+      {/* Main Standalone Full-Width Container */}
+      <div className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        {/* Highlighted Hero Banner */}
+        <section className="mb-6 rounded-2xl border border-indigo-200/80 bg-white px-5 py-6 shadow-[0_2px_10px_rgba(15,23,42,0.04)] sm:px-7">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+            <div className="min-w-0 max-w-3xl space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-[#1E3A8A]">
+                  <BookOpen className="h-3 w-3" />
+                  Technical Reference · 7 Chapters
+                </span>
+                {verifiedCount !== null ? (
+                  <StatusBadge variant="emerald" dot>
+                    {verifiedCount}/{proof?.contracts.length ?? 5} Contracts Verified Live
+                  </StatusBadge>
+                ) : (
+                  <StatusBadge variant="indigo">Stellar Testnet · Protocol 30</StatusBadge>
+                )}
+                {healthLedger ? (
+                  <span className="mono-num text-xs text-slate-500">
+                    Ledger #{healthLedger.toLocaleString()}
+                  </span>
+                ) : null}
               </div>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+                Meridian Architecture &amp; Protocol 30 Documentation
+              </h1>
+              <p className="text-sm leading-relaxed text-slate-600">
+                Complete specification for all 5 deployed Protocol 30 contracts (
+                <code className="mono-num text-xs">unverified/</code> registry), interactive
+                architecture diagrams, contract-scoped error codes (
+                <code className="mono-num text-xs">#4001–#7022</code>), 17 core API routes (+ 3
+                faucet aliases), and honest MVP boundaries.
+              </p>
             </div>
           </div>
-        </aside>
 
-        {/* Crisp Readable Prose Column */}
-        <article className="min-w-0 flex-1 max-w-4xl space-y-6">
-          {isSearching ? (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/60 px-4 py-3 text-xs text-slate-700">
-                <span>
-                  Found{" "}
-                  <strong className="font-semibold text-slate-900">
-                    {totalMatchingSubsections}
-                  </strong>{" "}
-                  matching{" "}
-                  {totalMatchingSubsections === 1 ? "section" : "sections"} across{" "}
-                  <strong className="font-semibold text-slate-900">
-                    {searchMatches.length}
-                  </strong>{" "}
-                  {searchMatches.length === 1 ? "chapter" : "chapters"} for{" "}
-                  <code className="mono-num rounded bg-white px-1.5 py-0.5 text-[#1E3A8A]">
-                    {searchQuery.trim()}
-                  </code>
-                </span>
+          {/* Chapter Quick Navigation Strip */}
+          <div className="mt-5 flex flex-wrap gap-1.5 border-t border-slate-100 pt-4">
+            {DOC_CHAPTERS.map((chapter) => {
+              const isActive = !isSearching && chapter.id === activeChapter.id;
+              return (
                 <button
+                  key={chapter.id}
                   type="button"
-                  onClick={() => setSearchQuery("")}
-                  className="font-medium text-[#1E3A8A] hover:underline"
+                  onClick={() => selectChapter(chapter.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                    isActive
+                      ? "border-[#1E3A8A] bg-[#1E3A8A] text-white shadow-xs"
+                      : "border-slate-200 bg-slate-50/80 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-[#1E3A8A]"
+                  }`}
                 >
-                  Clear filter
+                  <span className="mono-num text-[11px] opacity-80">
+                    {chapter.number}
+                  </span>
+                  <span>{chapter.shortTitle}</span>
                 </button>
-              </div>
+              );
+            })}
+          </div>
+        </section>
 
-              {searchMatches.length === 0 ? (
-                <EmptyState
-                  icon={<Search className="h-5 w-5" />}
-                  title="No matching documentation sections"
-                  description={`No chapters, error codes, contracts, or API routes matched "${searchQuery.trim()}". Try searching for "CAP-84", "#4019", "ML-DSA", "x402", "XOXNO", or "OracleGuard".`}
-                  action={
+        {/* Mobile/Tablet Search + Collapsible Section Selector (< lg) */}
+        <div className="mb-5 space-y-2.5 lg:hidden">
+          <div className="relative md:hidden">
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search docs, #4019, #7021, routes..."
+              aria-label="Search Meridian documentation"
+              className="h-10 w-full rounded-xl border border-slate-200 bg-white pr-9 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A] focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/15"
+            />
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="absolute top-1/2 right-2.5 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Clear search"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            ) : null}
+          </div>
+
+          {!isSearching ? (
+            <div className="rounded-xl border border-slate-200 bg-white">
+              <button
+                type="button"
+                onClick={() => setMobileTocOpen((prev) => !prev)}
+                aria-expanded={mobileTocOpen}
+                className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="text-xs font-medium text-slate-500 shrink-0">
+                    On this chapter:
+                  </span>
+                  <span className="truncate text-sm font-semibold text-slate-900">
+                    {activeChapter.number} · {activeChapter.shortTitle}
+                  </span>
+                </div>
+                {mobileTocOpen ? (
+                  <ChevronUp className="h-4 w-4 shrink-0 text-slate-500" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 shrink-0 text-slate-500" />
+                )}
+              </button>
+              {mobileTocOpen ? (
+                <div className="space-y-1 border-t border-slate-100 p-2.5">
+                  {activeChapter.subsections.map((sub) => (
                     <button
+                      key={sub.id}
                       type="button"
-                      onClick={() => setSearchQuery("")}
-                      className="inline-flex h-9 items-center rounded-lg bg-[#1E3A8A] px-4 text-xs font-medium text-white hover:bg-[#1E40AF]"
+                      onClick={() => selectChapter(activeChapter.id, sub.id)}
+                      className="block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-700 hover:bg-indigo-50 hover:text-[#1E3A8A]"
                     >
-                      Reset search
+                      {sub.title}
                     </button>
-                  }
-                />
-              ) : (
-                <div className="space-y-6">
-                  {searchMatches.map(({ chapter, subsections }) => (
-                    <Card
-                      key={chapter.id}
-                      title={`${chapter.number} · ${chapter.title}`}
-                      subtitle={chapter.summary}
-                      headerAction={
-                        <button
-                          type="button"
-                          onClick={() => selectChapter(chapter.id)}
-                          className="text-xs font-medium text-[#1E3A8A] hover:underline"
-                        >
-                          Open full chapter →
-                        </button>
-                      }
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
+        {/* Full-Width 2-Column Reading Layout (On-Page TOC Rail + Wide Content Column) */}
+        <div className="flex min-w-0 items-start gap-8">
+          {/* Desktop On-This-Page Outline Rail (Docs sections only — ZERO main app links) */}
+          {!isSearching ? (
+            <aside className="hidden w-60 shrink-0 lg:sticky lg:top-24 lg:block lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto">
+              <div className="rounded-xl border border-slate-200 bg-white p-4">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Chapter {activeChapter.number} Outline
+                </p>
+                <nav
+                  aria-label="Chapter section outline"
+                  className="mt-3 space-y-1 border-l border-slate-200 pl-3"
+                >
+                  {activeChapter.subsections.map((sub) => (
+                    <a
+                      key={sub.id}
+                      href={`#${sub.id}`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        selectChapter(activeChapter.id, sub.id);
+                      }}
+                      className="block rounded-md px-2 py-1.5 text-xs leading-snug text-slate-600 transition-colors hover:bg-indigo-50/70 hover:text-[#1E3A8A]"
                     >
-                      <div className="space-y-8">
-                        {subsections.map((sub) => (
-                          <section
-                            key={sub.id}
-                            id={sub.id}
-                            className="min-w-0 scroll-mt-24 space-y-3.5"
-                          >
-                            <h3 className="text-base font-semibold tracking-tight text-slate-900">
+                      {sub.title}
+                    </a>
+                  ))}
+                </nav>
+              </div>
+            </aside>
+          ) : null}
+
+          {/* Main Readable Content Column */}
+          <article className="min-w-0 flex-1 space-y-6">
+            {isSearching ? (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/60 px-4 py-3 text-xs text-slate-700">
+                  <span>
+                    Found{" "}
+                    <strong className="font-semibold text-slate-900">
+                      {searchMatches.length}
+                    </strong>{" "}
+                    matching {searchMatches.length === 1 ? "section" : "sections"} for{" "}
+                    <code className="mono-num rounded bg-white px-1.5 py-0.5 text-[#1E3A8A]">
+                      {searchQuery.trim()}
+                    </code>
+                  </span>
+                  <span className="text-slate-500">
+                    Click any result to jump straight to that section
+                  </span>
+                </div>
+
+                {searchMatches.length === 0 ? (
+                  <EmptyState
+                    icon={<Search className="h-5 w-5" />}
+                    title="No matching documentation sections"
+                    description={`No chapters, error codes, contracts, or API routes matched "${searchQuery.trim()}". Try "CAP-84", "#4019", "#7021", "ML-DSA", "x402", or "OracleGuard".`}
+                    action={
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery("")}
+                        className="inline-flex h-9 items-center rounded-lg bg-[#1E3A8A] px-4 text-xs font-medium text-white hover:bg-[#1E40AF]"
+                      >
+                        Reset Search
+                      </button>
+                    }
+                  />
+                ) : (
+                  <div className="grid grid-cols-1 gap-3">
+                    {searchMatches.map(({ chapter, sub, snippet }) => (
+                      <button
+                        key={`${chapter.id}:${sub.id}`}
+                        type="button"
+                        onClick={() => selectChapter(chapter.id, sub.id)}
+                        className="group flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-4 text-left transition-all hover:border-indigo-300 hover:shadow-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="mono-num rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-[#1E3A8A]">
+                              Ch {chapter.number} · {chapter.shortTitle}
+                            </span>
+                            <h3 className="text-sm font-semibold text-slate-900 group-hover:text-[#1E3A8A]">
                               {sub.title}
                             </h3>
-                            <div className="min-w-0 space-y-3.5">
-                              {sub.blocks.map((block, bIdx) =>
-                                renderDocBlock(
-                                  block,
-                                  bIdx,
-                                  proof,
-                                  liveContractIds
-                                )
-                              )}
-                            </div>
-                          </section>
-                        ))}
-                      </div>
-                    </Card>
-                  ))}
-                </div>
-              )}
-            </>
-          ) : (
-            <>
-              <Card padding="lg">
-                <div className="border-b border-slate-100 pb-5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="mono-num inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-[#1E3A8A]">
-                      Chapter {activeChapter.number}
-                    </span>
-                    <span className="text-xs text-slate-400">
-                      {activeChapter.subsections.length} sections
-                    </span>
+                          </div>
+                          <span className="inline-flex items-center gap-1 text-xs font-medium text-[#1E3A8A]">
+                            <span>Jump to section</span>
+                            <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+                          </span>
+                        </div>
+                        <p className="text-xs leading-relaxed text-slate-600">
+                          <HighlightedSnippet
+                            snippet={snippet}
+                            query={normalizedQuery}
+                          />
+                        </p>
+                      </button>
+                    ))}
                   </div>
-                  <h2 className="mt-2 text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">
-                    {activeChapter.title}
-                  </h2>
-                  <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                    {activeChapter.summary}
-                  </p>
-                </div>
-
-                <div className="mt-6 space-y-9">
-                  {activeChapter.subsections.map((sub) => (
-                    <section
-                      key={sub.id}
-                      id={sub.id}
-                      className="min-w-0 scroll-mt-24 space-y-4"
-                    >
-                      <h3 className="text-base font-semibold tracking-tight text-slate-900 sm:text-lg">
-                        {sub.title}
-                      </h3>
-                      <div className="min-w-0 space-y-4">
-                        {sub.blocks.map((block, bIdx) =>
-                          renderDocBlock(block, bIdx, proof, liveContractIds)
-                        )}
-                      </div>
-                    </section>
-                  ))}
-                </div>
-              </Card>
-
-              {/* Chapter Previous / Next Footer */}
-              <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
-                {prevChapter ? (
-                  <button
-                    type="button"
-                    onClick={() => selectChapter(prevChapter.id)}
-                    className="group flex min-w-0 flex-col items-start rounded-xl border border-slate-200 bg-white p-4 text-left transition-colors hover:border-[#1E3A8A]/40 hover:bg-indigo-50/20"
-                  >
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
-                      <ArrowLeft className="h-3.5 w-3.5" />
-                      Previous
-                    </span>
-                    <span className="mt-1 w-full truncate text-sm font-semibold text-slate-900 group-hover:text-[#1E3A8A]">
-                      {prevChapter.number} · {prevChapter.title}
-                    </span>
-                  </button>
-                ) : (
-                  <div className="hidden sm:block" />
-                )}
-
-                {nextChapter ? (
-                  <button
-                    type="button"
-                    onClick={() => selectChapter(nextChapter.id)}
-                    className="group flex min-w-0 flex-col items-end rounded-xl border border-slate-200 bg-white p-4 text-right transition-colors hover:border-[#1E3A8A]/40 hover:bg-indigo-50/20"
-                  >
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
-                      Next
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </span>
-                    <span className="mt-1 w-full truncate text-sm font-semibold text-slate-900 group-hover:text-[#1E3A8A]">
-                      {nextChapter.number} · {nextChapter.title}
-                    </span>
-                  </button>
-                ) : (
-                  <Link
-                    to="/tour"
-                    className="group flex min-w-0 flex-col items-end rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 text-right transition-colors hover:border-[#1E3A8A]/50 hover:bg-indigo-50"
-                  >
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-[#1E3A8A]">
-                      Verify Live
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </span>
-                    <span className="mt-1 w-full truncate text-sm font-semibold text-[#1E3A8A]">
-                      Run 5-Minute Live Testnet Tour
-                    </span>
-                  </Link>
                 )}
               </div>
-            </>
-          )}
-        </article>
+            ) : (
+              <div
+                key={activeChapter.id}
+                className="meridian-chapter-enter space-y-6"
+              >
+                <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+                  <div className="border-b border-slate-200/80 bg-slate-50/70 px-6 py-5 sm:px-7">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="mono-num inline-flex items-center rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-[#1E3A8A]">
+                        Chapter {activeChapter.number}
+                      </span>
+                      <span className="text-xs text-slate-500">
+                        {activeChapter.subsections.length} sections
+                      </span>
+                    </div>
+                    <h2 className="mt-2 text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+                      {activeChapter.title}
+                    </h2>
+                    <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+                      {activeChapter.summary}
+                    </p>
+                  </div>
+
+                  <div className="space-y-10 p-6 sm:p-7">
+                    {activeChapter.subsections.map((sub) => (
+                      <section
+                        key={sub.id}
+                        id={sub.id}
+                        className="min-w-0 scroll-mt-24 space-y-4"
+                      >
+                        <h3 className="border-l-3 border-[#1E3A8A] pl-3 text-base font-semibold tracking-tight text-slate-900 sm:text-lg">
+                          {sub.title}
+                        </h3>
+                        <div className="min-w-0 space-y-4">
+                          {sub.blocks.map((block, bIdx) =>
+                            renderDocBlock(block, bIdx, proof, liveContractIds)
+                          )}
+                        </div>
+                      </section>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Chapter Previous / Next Footer */}
+                <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+                  {prevChapter ? (
+                    <button
+                      type="button"
+                      onClick={() => selectChapter(prevChapter.id)}
+                      className="group flex min-w-0 flex-col items-start rounded-xl border border-slate-200 bg-white p-4 text-left transition-colors hover:border-[#1E3A8A]/40 hover:bg-indigo-50/20"
+                    >
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
+                        <ArrowLeft className="h-3.5 w-3.5" />
+                        Previous Chapter
+                      </span>
+                      <span className="mt-1 w-full truncate text-sm font-semibold text-slate-900 group-hover:text-[#1E3A8A]">
+                        {prevChapter.number} · {prevChapter.title}
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="hidden sm:block" />
+                  )}
+
+                  {nextChapter ? (
+                    <button
+                      type="button"
+                      onClick={() => selectChapter(nextChapter.id)}
+                      className="group flex min-w-0 flex-col items-end rounded-xl border border-slate-200 bg-white p-4 text-right transition-colors hover:border-[#1E3A8A]/40 hover:bg-indigo-50/20"
+                    >
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
+                        Next Chapter
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </span>
+                      <span className="mt-1 w-full truncate text-sm font-semibold text-slate-900 group-hover:text-[#1E3A8A]">
+                        {nextChapter.number} · {nextChapter.title}
+                      </span>
+                    </button>
+                  ) : (
+                    <Link
+                      to="/"
+                      className="group flex min-w-0 flex-col items-end rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 text-right transition-colors hover:border-[#1E3A8A]/50 hover:bg-indigo-50"
+                    >
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-[#1E3A8A]">
+                        Return to App
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </span>
+                      <span className="mt-1 w-full truncate text-sm font-semibold text-[#1E3A8A]">
+                        Back to Meridian Overview
+                      </span>
+                    </Link>
+                  )}
+                </div>
+              </div>
+            )}
+          </article>
+        </div>
       </div>
     </div>
   );

@@ -42,6 +42,7 @@ const ENDPOINT_DIRECTORY = Object.freeze([
   "GET  /api/x402/info",
   "GET  /api/x402/paid/fx-brief",
   "GET  /api/x402/paid/yield-brief",
+  "POST /api/x402/agent/prepare",
   "POST /api/x402/agent/pay",
 ]);
 

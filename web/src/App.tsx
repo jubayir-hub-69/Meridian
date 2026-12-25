@@ -13,6 +13,8 @@ import { DocsPage } from "./pages/DocsPage";
 export function App() {
   return (
     <Routes>
+      {/* Standalone Full-Width Technical Documentation (no main app sidebar) */}
+      <Route path="/docs" element={<DocsPage />} />
       <Route element={<Layout />}>
         <Route path="/" element={<DashboardPage />} />
         <Route path="/tour" element={<TourPage />} />
@@ -22,7 +24,6 @@ export function App() {
         <Route path="/agents" element={<AgentsPage />} />
         <Route path="/recovery" element={<RecoveryPage />} />
         <Route path="/proof" element={<ProofPage />} />
-        <Route path="/docs" element={<DocsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
