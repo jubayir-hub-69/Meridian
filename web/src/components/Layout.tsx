@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { StrKey } from "@stellar/stellar-sdk";
 import {
   ArrowLeftRight,
   BookOpen,
@@ -145,6 +146,7 @@ export function Layout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [menuError, setMenuError] = useState<string | null>(null);
+  const [inspectInput, setInspectInput] = useState("");
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   // Close mobile drawer and dropdown on route changes
@@ -186,6 +188,21 @@ export function Layout() {
         err instanceof Error ? err.message : "Failed to fund Circle USDC"
       );
     }
+  };
+
+  const handleInspectCustomAddress = (e: React.FormEvent) => {
+    e.preventDefault();
+    setMenuError(null);
+    const clean = inspectInput.trim().toUpperCase();
+    if (!StrKey.isValidContract(clean)) {
+      setMenuError(
+        "Enter a valid Stellar Testnet Smart Account contract address (56-character C... address)."
+      );
+      return;
+    }
+    inspectAccount(clean, `Inspected Account (${truncateMiddle(clean, 4, 4)})`);
+    setInspectInput("");
+    setAccountMenuOpen(false);
   };
 
   const renderSidebarNav = () => (
@@ -667,6 +684,24 @@ export function Layout() {
                       </button>
                     ))}
                   </div>
+
+                  {/* Inspect Any Testnet Smart Account by Address (Read-Only) */}
+                  <form
+                    onSubmit={handleInspectCustomAddress}
+                    className="mt-2.5 flex items-center gap-1.5"
+                  >
+                    <input
+                      type="text"
+                      value={inspectInput}
+                      onChange={(e) => setInspectInput(e.target.value)}
+                      placeholder="Paste any Testnet C... address"
+                      aria-label="Paste any Stellar Testnet C... Smart Account address to inspect"
+                      className="mono-num min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A]"
+                    />
+                    <Button type="submit" variant="outline" size="sm">
+                      Inspect
+                    </Button>
+                  </form>
                 </div>
 
                 {menuError ? (
@@ -676,10 +711,12 @@ export function Layout() {
                 ) : null}
 
                 <p className="mt-3 text-[11px] leading-relaxed text-slate-400">
-                  Accounts are created directly in-app on Stellar Testnet — no
-                  external EVM or MetaMask wallet needed. All saved Testnet
-                  accounts stay stored locally in this browser. Never use
-                  Mainnet keys.
+                  Accounts are created in-app on Stellar Testnet (no external
+                  EVM/MetaMask wallet needed). Saved accounts persist in browser{" "}
+                  <code>localStorage</code>; any prior or external{" "}
+                  <code>C...</code> Smart Account can be inspected read-only
+                  above (session keys from cleared/pre-v2 browser storage cannot
+                  be recovered). Never use Mainnet keys.
                 </p>
               </div>
             ) : null}

@@ -17,6 +17,7 @@ export type ThemeMode = "light" | "dark" | "system";
 export type ResolvedTheme = "light" | "dark";
 
 const STORAGE_KEY = "color-scheme";
+const THEME_SYNC_EVENT = "meridian:theme-change";
 
 function getSystemTheme(): ResolvedTheme {
   if (typeof window === "undefined" || !window.matchMedia) return "light";
@@ -75,7 +76,7 @@ export function useTheme() {
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
-  // Sync theme across tabs via storage event
+  // Sync theme across tabs via storage event AND across sibling ThemeSwitchers in the same tab
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onStorage = (e: StorageEvent) => {
@@ -85,8 +86,18 @@ export function useTheme() {
         );
       }
     };
+    const onSameTabSync = (e: Event) => {
+      const nextMode = (e as CustomEvent<ThemeMode>).detail;
+      if (nextMode === "light" || nextMode === "dark" || nextMode === "system") {
+        setModeState(nextMode);
+      }
+    };
     window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
+    window.addEventListener(THEME_SYNC_EVENT, onSameTabSync);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener(THEME_SYNC_EVENT, onSameTabSync);
+    };
   }, []);
 
   const setTheme = useCallback((next: ThemeMode) => {
@@ -101,6 +112,7 @@ export function useTheme() {
       } catch {
         // Still apply visually even if storage is blocked
       }
+      window.dispatchEvent(new CustomEvent<ThemeMode>(THEME_SYNC_EVENT, { detail: next }));
     }
   }, []);
 

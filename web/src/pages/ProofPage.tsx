@@ -40,7 +40,7 @@ import {
 
 interface HonestStatusRow {
   capability: string;
-  status: "Working on Testnet" | "Roadmap (Not in MVP)";
+  status: "Working on Testnet" | "Detection / Read-Only" | "Roadmap (Not in MVP)";
   mechanism: string;
   notes: string;
 }
@@ -98,10 +98,10 @@ const HONEST_STATUS_MATRIX: HonestStatusRow[] = [
   },
   {
     capability: "Optional Varial / Freighter Extension Detection",
-    status: "Working on Testnet",
+    status: "Detection / Read-Only",
     mechanism: "@stellar/varial-sdk detection & public-key read",
     notes:
-      "Optional detection and public-key read only (NOT used for browser transaction signing; core signing runs via Smart Account session keys, Passkeys, or ML-DSA-65).",
+      "Optional detection and classic public-key read only (NOT used for browser transaction signing; core signing runs via Smart Account session keys, Passkeys, or ML-DSA-65).",
   },
   {
     capability: "Confidential Tokens / Private Balances (CAP-75 / ZK)",
@@ -125,19 +125,29 @@ const HONEST_STATUS_MATRIX: HonestStatusRow[] = [
 ];
 
 export function ProofPage() {
-  const { activeAccount, currentSessionTxs } = useMeridian();
+  const { activeAccount, accountTxs, currentSessionTxs } = useMeridian();
   const [proof, setProof] = useState<ProofManifestData | null>(null);
   const [relayerStatus, setRelayerStatus] = useState<RelayerStatusResponse | null>(null);
   const [x402Info, setX402Info] = useState<X402InfoData | null>(null);
   const [ledger, setLedger] = useState<number | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [txScope, setTxScope] = useState<"session" | "account">("session");
 
-  const displayedSessionTxs = activeAccount
+  const activeSessionTxs = activeAccount
     ? currentSessionTxs.filter(
         (tx) => !tx.accountId || tx.accountId === activeAccount.contractId
       )
     : currentSessionTxs;
+
+  // Auto-show recorded active-account history when opening /proof in a fresh tab
+  // where sessionStorage is new but the saved account already has recorded Testnet txs.
+  const effectiveScope =
+    txScope === "session" && activeSessionTxs.length === 0 && accountTxs.length > 0
+      ? "account"
+      : txScope;
+  const displayedSessionTxs =
+    effectiveScope === "account" ? accountTxs : activeSessionTxs;
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -480,7 +490,9 @@ export function ProofPage() {
                       variant={
                         row.status === "Working on Testnet"
                           ? "emerald"
-                          : "neutral"
+                          : row.status === "Detection / Read-Only"
+                            ? "indigo"
+                            : "neutral"
                       }
                       dot
                     >
@@ -498,14 +510,50 @@ export function ProofPage() {
         </div>
       </Card>
 
-      {/* Current Session Transactions (Strictly Scoped to This Browser Tab & Active Account) */}
+      {/* Active Account & Current Session Transactions */}
       <Card
         title={
-          displayedSessionTxs.length > 0
-            ? `Current Session Transactions (${displayedSessionTxs.length})`
-            : "Current Session Transactions"
+          effectiveScope === "account"
+            ? displayedSessionTxs.length > 0
+              ? `Recorded Active Account Transactions (${displayedSessionTxs.length})`
+              : "Recorded Active Account Transactions"
+            : displayedSessionTxs.length > 0
+              ? `Current Session Transactions (${displayedSessionTxs.length})`
+              : "Current Session Transactions"
         }
-        subtitle="Live Stellar Testnet transactions executed during this browser tab session for the active account (never mixed with prior browser sessions or prior accounts)"
+        subtitle={
+          effectiveScope === "account"
+            ? "All live Stellar Testnet transactions recorded in this browser for the currently selected Smart Account"
+            : "Live Stellar Testnet transactions executed during this browser tab session for the currently selected Smart Account"
+        }
+        headerAction={
+          activeAccount ? (
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-medium">
+              <button
+                type="button"
+                onClick={() => setTxScope("session")}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  effectiveScope === "session"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                This Session ({activeSessionTxs.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTxScope("account")}
+                className={`rounded-md px-2.5 py-1 transition-colors ${
+                  effectiveScope === "account"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                Active Account ({accountTxs.length})
+              </button>
+            </div>
+          ) : null
+        }
         padding="none"
       >
         {displayedSessionTxs.length > 0 ? (

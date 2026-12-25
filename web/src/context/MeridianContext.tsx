@@ -1,11 +1,12 @@
 /**
  * Meridian Phase 4 — Shared Live State Context (`MeridianProvider` & `useMeridian`)
  *
- * ZERO MOCKS:
+ * Live Stellar Testnet State:
  * - Holds the active Stellar Testnet Smart Account (Passkey, Ed25519 Testnet Session,
- *   or read-only Verified Baseline Inspector), persisted in browser `localStorage`.
+ *   or read-only Account Inspector), persisted in browser `localStorage` (`meridian_testnet_accounts_v2`).
  * - Fetches live `/api/health`, `/api/proof`, and `/api/account/:id/summary` directly from Stellar Testnet.
- * - Tracks every REAL Stellar Testnet tx hash executed in this browser session.
+ * - Tracks every real Stellar Testnet tx hash executed in this browser tab session (`sessionStorage`)
+ *   and per saved account (`localStorage`).
  */
 
 import {
@@ -49,14 +50,31 @@ import {
 const LEGACY_ACCOUNT_STORAGE_KEY = "meridian_testnet_account_v1";
 const ACCOUNTS_STORAGE_KEY = "meridian_testnet_accounts_v2";
 const SESSION_TXS_STORAGE_KEY = "meridian_testnet_session_txs_v1";
+const BROWSER_SESSION_ID_KEY = "meridian_browser_session_id_v1";
 
 /**
- * Unique per-tab-load session ID kept strictly in memory (NEVER persisted across reloads)
- * so ProofPage's "Current Session Transactions" never leaks prior browser sessions.
+ * Per-browser-tab session ID persisted in `sessionStorage` so page reloads or direct
+ * URL navigations inside the same tab preserve Current Session Transactions without
+ * leaking transactions across separate browser sessions.
  */
-const CURRENT_SESSION_ID = `sess_${Date.now().toString(36)}_${Math.random()
-  .toString(36)
-  .slice(2, 10)}`;
+function resolveBrowserSessionId(): string {
+  const generated = `sess_${Date.now().toString(36)}_${Math.random()
+    .toString(36)
+    .slice(2, 10)}`;
+  if (typeof window === "undefined") return generated;
+  try {
+    const existing = window.sessionStorage.getItem(BROWSER_SESSION_ID_KEY);
+    if (existing && existing.startsWith("sess_")) {
+      return existing;
+    }
+    window.sessionStorage.setItem(BROWSER_SESSION_ID_KEY, generated);
+    return generated;
+  } catch {
+    return generated;
+  }
+}
+
+const CURRENT_SESSION_ID = resolveBrowserSessionId();
 
 interface StoredAccountsState {
   activeAccountId: string | null;
