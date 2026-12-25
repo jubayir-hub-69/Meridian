@@ -108,6 +108,22 @@ export function AgentsPage() {
   const [policyError, setPolicyError] = useState<string | null>(null);
   const policyReqSeqRef = useRef<number>(0);
 
+  // Receipts view scope: selected rule vs all on-chain agent rules
+  const [receiptsScope, setReceiptsScope] = useState<"selected" | "all">("selected");
+  const [allRulesReceipts, setAllRulesReceipts] = useState<
+    Array<{
+      ruleId: number;
+      seq: number;
+      recipient: string;
+      recipientExplorerUrl?: string;
+      amountFormatted: string;
+      assetSymbol: string;
+      ledger: number;
+      timestamp: number;
+    }>
+  >([]);
+  const [allReceiptsLoading, setAllReceiptsLoading] = useState<boolean>(false);
+
   // Action busy flags
   const [installing, setInstalling] = useState<boolean>(false);
   const [togglingRevoke, setTogglingRevoke] = useState<boolean>(false);
@@ -121,6 +137,7 @@ export function AgentsPage() {
   } | null>(null);
 
   const [notice, setNotice] = useState<ActionNotice | null>(null);
+  const noticeAccountRef = useRef<string | null>(activeAccount?.contractId ?? null);
 
   const loadX402Info = useCallback(async (refresh = false) => {
     setX402Loading(true);
@@ -144,13 +161,20 @@ export function AgentsPage() {
     void loadX402Info(false);
   }, [loadX402Info]);
 
-  // Clear stale policy & selection immediately whenever the active account changes
+  // Clear stale policy, notice, receipts & selection immediately whenever the active account changes
   useEffect(() => {
     policyReqSeqRef.current += 1;
+    const currId = activeAccount?.contractId ?? null;
+    if (noticeAccountRef.current !== currId) {
+      setNotice(null);
+      noticeAccountRef.current = currId;
+    }
     setSelectedRuleId(activeAccount?.agentSession?.ruleId ?? null);
     setPolicy(null);
     setPolicyError(null);
     setLastX402Result(null);
+    setReceiptsScope("selected");
+    setAllRulesReceipts([]);
   }, [activeAccount?.contractId]);
 
   // Discover all agent session rule IDs from live summary + local session state
@@ -247,16 +271,94 @@ export function AgentsPage() {
     void loadAgentPolicy();
   }, [loadAgentPolicy]);
 
+  // Load merged on-chain receipts across all agent rules when user selects "All Rules"
+  // Reads directly from already-loaded `summary.smartAccount.agentSessionRules` first for 0ms instant display,
+  // fetching `/api/agents/:sa/:ruleId` only for any rule whose policy wasn't attached in summary.
+  const loadAllRulesReceipts = useCallback(async () => {
+    const saId = activeAccount?.contractId;
+    if (!saId || availableAgentRules.length === 0) {
+      setAllRulesReceipts([]);
+      return;
+    }
+
+    const fromSummary = new Map<number, AgentPolicyData>();
+    for (const rule of summary?.smartAccount.agentSessionRules ?? []) {
+      if (rule.agentPolicy && Array.isArray(rule.agentPolicy.receipts)) {
+        fromSummary.set(rule.id, rule.agentPolicy);
+      }
+    }
+
+    const missingIds = availableAgentRules.filter((id) => !fromSummary.has(id));
+    if (missingIds.length > 0) {
+      setAllReceiptsLoading(true);
+    }
+
+    try {
+      if (missingIds.length > 0) {
+        const fetched = await Promise.allSettled(
+          missingIds.map(async (rId) => {
+            const res = await fetchAgentPolicy(saId, rId);
+            return { ruleId: rId, data: res.data };
+          })
+        );
+        for (const item of fetched) {
+          if (item.status === "fulfilled" && item.value.data) {
+            fromSummary.set(item.value.ruleId, item.value.data);
+          }
+        }
+      }
+
+      const merged: Array<{
+        ruleId: number;
+        seq: number;
+        recipient: string;
+        recipientExplorerUrl?: string;
+        amountFormatted: string;
+        assetSymbol: string;
+        ledger: number;
+        timestamp: number;
+      }> = [];
+      for (const ruleId of availableAgentRules) {
+        const data = fromSummary.get(ruleId);
+        const ruleReceipts = data?.receipts;
+        if (!ruleReceipts) continue;
+        for (const rcp of ruleReceipts) {
+          merged.push({
+            ruleId,
+            seq: rcp.seq,
+            recipient: rcp.recipient,
+            recipientExplorerUrl: rcp.recipientExplorerUrl,
+            amountFormatted: rcp.amountFormatted,
+            assetSymbol: data.assetSymbol ?? "USDC",
+            ledger: rcp.ledger,
+            timestamp: rcp.timestamp,
+          });
+        }
+      }
+      merged.sort((a, b) => b.ledger - a.ledger || b.ruleId - a.ruleId || b.seq - a.seq);
+      setAllRulesReceipts(merged);
+    } finally {
+      setAllReceiptsLoading(false);
+    }
+  }, [activeAccount?.contractId, availableAgentRules, summary?.smartAccount.agentSessionRules]);
+
+  useEffect(() => {
+    if (receiptsScope === "all") {
+      void loadAllRulesReceipts();
+    }
+  }, [receiptsScope, loadAllRulesReceipts]);
+
   const handleCreateAndFund = async () => {
     setNotice(null);
     try {
       const { account, deployTxHash } = await createFreshAccount({
         fundUsdc: "15",
       });
+      noticeAccountRef.current = account.contractId;
       setNotice({
         tone: "success",
-        title: "Smart Account deployed & funded with 15 REAL Circle USDC",
-        message: `Your Smart Account (${account.contractId.slice(0, 8)}...) is live on Testnet. Install an expiring Agent Policy below to run live x402 API payments.`,
+        title: "Smart Account deployed & funded (15 USDC)",
+        message: `Account ${account.contractId.slice(0, 8)}... is live on Stellar Testnet.`,
         txHash: deployTxHash,
       });
     } catch (err) {
@@ -923,10 +1025,22 @@ export function AgentsPage() {
                     )}
                   </div>
                   <span className="mono-num text-xs text-slate-500">
-                    {policy.ledgersUntilExpiry !== null &&
-                    policy.ledgersUntilExpiry !== undefined
-                      ? `${policy.ledgersUntilExpiry.toLocaleString()} ledgers remaining`
-                      : "No ledger expiry"}
+                    {policy.revoked
+                      ? policy.effectiveExpiryLedger
+                        ? `Revoked · validUntil #${policy.effectiveExpiryLedger.toLocaleString()}`
+                        : "Revoked by owner"
+                      : policy.expired
+                        ? policy.effectiveExpiryLedger
+                          ? `Expired at ledger #${policy.effectiveExpiryLedger.toLocaleString()}`
+                          : "Expired"
+                        : policy.ledgersUntilExpiry !== null &&
+                            policy.ledgersUntilExpiry !== undefined
+                          ? `Expires in ${policy.ledgersUntilExpiry.toLocaleString()} ledgers${
+                              policy.effectiveExpiryLedger
+                                ? ` (#${policy.effectiveExpiryLedger.toLocaleString()})`
+                                : ""
+                            }`
+                          : "No ledger expiry"}
                   </span>
                 </div>
 
@@ -1050,11 +1164,11 @@ export function AgentsPage() {
       {/* Section 2: Live x402 Paid API Runner */}
       <div className="space-y-4">
         <div>
-          <h2 className="text-base font-semibold text-slate-900">
+          <h2 className="border-l-2 border-[#1E3A8A] pl-2.5 text-base font-semibold tracking-tight text-slate-900">
             3. x402 Paid API Runner
           </h2>
-          <p className="text-xs text-slate-500">
-            Signs AuthEntry locally in-browser (zero secret sent) and settles live Circle USDC on Testnet.
+          <p className="mt-0.5 pl-3 text-xs text-slate-500">
+            Local browser AuthEntry signing (zero secret sent) with live Circle USDC settlement.
           </p>
         </div>
 
@@ -1257,26 +1371,126 @@ export function AgentsPage() {
 
       {/* Section 3: On-Chain Agent Receipts Table */}
       <Card
-        title="On-Chain Agent Receipts"
+        title={
+          receiptsScope === "all"
+            ? `On-Chain Agent Receipts — All Rules (${availableAgentRules.length})`
+            : selectedRuleId !== null
+              ? `On-Chain Agent Receipts — Rule #${selectedRuleId}`
+              : "On-Chain Agent Receipts"
+        }
         subtitle="Persistent receipts written silently inside enforce() (0 policy events)."
         headerAction={
-          <StatusBadge variant="neutral">
-            {policy?.receipts?.length ?? 0} Receipt(s)
-          </StatusBadge>
+          <div className="flex flex-wrap items-center gap-2">
+            {availableAgentRules.length > 1 ? (
+              <div
+                role="tablist"
+                aria-label="Receipt rule scope"
+                className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-medium"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={receiptsScope === "selected"}
+                  onClick={() => setReceiptsScope("selected")}
+                  className={`rounded-md px-2 py-0.5 transition-colors ${
+                    receiptsScope === "selected"
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  Rule #{selectedRuleId ?? availableAgentRules[0]} (
+                  {policy?.receipts?.length ?? 0})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={receiptsScope === "all"}
+                  onClick={() => setReceiptsScope("all")}
+                  className={`rounded-md px-2 py-0.5 transition-colors ${
+                    receiptsScope === "all"
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  All Rules ({availableAgentRules.length})
+                </button>
+              </div>
+            ) : (
+              <StatusBadge variant="neutral">
+                {policy?.receipts?.length ?? 0} Receipt(s)
+              </StatusBadge>
+            )}
+          </div>
         }
       >
-        {!policy?.installed || !policy.receipts || policy.receipts.length === 0 ? (
+        {receiptsScope === "all" ? (
+          allReceiptsLoading ? (
+            <div className="flex items-center justify-center gap-2.5 py-8 text-xs text-slate-500">
+              <Spinner size="sm" />
+              <span>
+                Loading on-chain receipts across {availableAgentRules.length}{" "}
+                agent rules...
+              </span>
+            </div>
+          ) : allRulesReceipts.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-8 text-center text-xs text-slate-500">
+              <Receipt className="h-5 w-5 text-slate-400" />
+              <p>No settled agent receipts recorded across these rules yet.</p>
+            </div>
+          ) : (
+            <div className="meridian-table-region meridian-scroll">
+              <table className="meridian-responsive-table w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    <th className="py-2.5 pr-4">Rule / Seq</th>
+                    <th className="py-2.5 pr-4">Recipient (Merchant)</th>
+                    <th className="py-2.5 pr-4">Amount</th>
+                    <th className="py-2.5 pr-4">Ledger</th>
+                    <th className="py-2.5">Timestamp</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {allRulesReceipts.map((rcp) => (
+                    <tr
+                      key={`all-${rcp.ruleId}-${rcp.seq}-${rcp.ledger}`}
+                      className="hover:bg-slate-50/70"
+                    >
+                      <td data-label="Rule / Seq" className="mono-num py-3 pr-4 font-semibold text-slate-700 whitespace-nowrap">
+                        Rule #{rcp.ruleId} · #{rcp.seq}
+                      </td>
+                      <td data-label="Recipient" className="py-3 pr-4">
+                        <AddressPill
+                          address={rcp.recipient}
+                          explorerUrl={rcp.recipientExplorerUrl}
+                        />
+                      </td>
+                      <td data-label="Amount" className="mono-num py-3 pr-4 font-semibold text-emerald-700 whitespace-nowrap">
+                        {rcp.amountFormatted} {rcp.assetSymbol}
+                      </td>
+                      <td data-label="Ledger" className="mono-num py-3 pr-4 text-slate-600 whitespace-nowrap">
+                        {rcp.ledger.toLocaleString()}
+                      </td>
+                      <td data-label="Timestamp" className="py-3 text-slate-500 whitespace-nowrap">
+                        {formatUnixTimestamp(rcp.timestamp)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : !policy?.installed || !policy.receipts || policy.receipts.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 py-8 text-center text-xs text-slate-500">
             <Receipt className="h-5 w-5 text-slate-400" />
             <p>
-              No settled agent payments recorded for this rule yet. Run a live{" "}
+              No settled agent payments recorded for Rule #{selectedRuleId ?? "—"} yet. Run{" "}
               <code className="rounded bg-slate-100 px-1 py-0.5">$0.01 fx-brief</code>{" "}
-              payment above to record your first on-chain receipt.
+              above or switch rules to inspect historical receipts.
             </p>
           </div>
         ) : (
-          <div className="meridian-scroll overflow-x-auto">
-            <table className="w-full min-w-[540px] border-collapse text-left text-xs">
+          <div className="meridian-table-region meridian-scroll">
+            <table className="meridian-responsive-table w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                   <th className="py-2.5 pr-4">Seq</th>
@@ -1289,22 +1503,22 @@ export function AgentsPage() {
               <tbody className="divide-y divide-slate-100">
                 {[...policy.receipts].reverse().map((rcp) => (
                   <tr key={`${rcp.seq}-${rcp.ledger}`} className="hover:bg-slate-50/70">
-                    <td className="mono-num py-3 pr-4 font-semibold text-slate-700">
+                    <td data-label="Seq" className="mono-num py-3 pr-4 font-semibold text-slate-700">
                       #{rcp.seq}
                     </td>
-                    <td className="py-3 pr-4">
+                    <td data-label="Recipient" className="py-3 pr-4">
                       <AddressPill
                         address={rcp.recipient}
                         explorerUrl={rcp.recipientExplorerUrl}
                       />
                     </td>
-                    <td className="mono-num py-3 pr-4 font-semibold text-emerald-700 whitespace-nowrap">
+                    <td data-label="Amount" className="mono-num py-3 pr-4 font-semibold text-emerald-700 whitespace-nowrap">
                       {rcp.amountFormatted} {policy.assetSymbol ?? "USDC"}
                     </td>
-                    <td className="mono-num py-3 pr-4 text-slate-600 whitespace-nowrap">
+                    <td data-label="Ledger" className="mono-num py-3 pr-4 text-slate-600 whitespace-nowrap">
                       {rcp.ledger.toLocaleString()}
                     </td>
-                    <td className="py-3 text-slate-500 whitespace-nowrap">
+                    <td data-label="Timestamp" className="py-3 text-slate-500 whitespace-nowrap">
                       {formatUnixTimestamp(rcp.timestamp)}
                     </td>
                   </tr>

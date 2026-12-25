@@ -1113,7 +1113,7 @@ export function TourPage() {
         patchStep(4, {
           status: "passed",
           substatus: "",
-          summary: `Skewed public pool refused fail-closed on-chain (#7021 SwapPriceGuardRefused). Parity pool approved by 3-Oracle Guard (${paritySlippageBps} bps ceiling) and delivered real Circle EURC directly to supplier.`,
+          summary: `Skewed public pool refused fail-closed in live enforcing RPC simulation (#7021 SwapPriceGuardRefused). Parity pool passed 3-Oracle Guard (${paritySlippageBps} bps ceiling) and delivered real Circle EURC to supplier.`,
           txs: [
             { label: "USDC -> EURC Swap-and-Pay", hash: swapRes.hash, explorerUrl: swapRes.explorerUrl },
           ],
@@ -1125,7 +1125,7 @@ export function TourPage() {
             },
           ],
           badges: [
-            { label: "Skewed Pool Refused #7021", variant: "rose" },
+            { label: "Skewed Pool Refused #7021 (Sim)", variant: "rose" },
             { label: "Parity Swap Delivered EURC", variant: "emerald" },
           ],
         });
@@ -1162,7 +1162,8 @@ export function TourPage() {
           .getLatestLedger()
           .then((l) => Number(l.sequence))
           .catch(() => healthLedger ?? 1_500_000);
-        const validUntilLedger = latestLedger + 17_280;
+        // Match /agents default 1,000-ledger (~83m) session expiry for consistent telemetry
+        const validUntilLedger = latestLedger + 1_000;
         const addRuleSpec = buildAddContextRuleTx({
           mode: "agent",
           smartAccountId,
@@ -1399,74 +1400,114 @@ export function TourPage() {
       if (stepId === 7) {
         const { smartAccountId, ownerSecret } = ensureAccountReady();
 
-        patchStep(7, {
-          substatus: "Generating real FIPS-204 ML-DSA-65 post-quantum keypair in browser...",
-        });
-        const mldsaKeypair = generateMlDsa65Keypair();
-        runCtxRef.current.mldsaKeypair = mldsaKeypair;
+        // Reuse an already-registered on-chain ML-DSA-65 PQ rule if this active account
+        // holds the matching local keypair (prevents stacking duplicate permanent PQ rules).
+        let mldsaKeypair: MlDsaKeypairHex | undefined =
+          runCtxRef.current.mldsaKeypair ?? activeAccount?.mldsaKeypair;
+        let mldsaRuleId: number | null = null;
+        let addPqTx: { hash: string; explorerUrl?: string } | null = null;
 
-        patchStep(7, {
-          substatus:
-            "Registering post-quantum ML-DSA-65 signer commitment on your Smart Account...",
-        });
-        const addPqSpec = buildAddContextRuleTx({
-          mode: "mldsa",
-          smartAccountId,
-          mldsaKeyHashHex: mldsaKeypair.keyHashHex,
-          ruleName: "pq-recovery",
-          contracts,
-        });
-        const addPqRes = await withTransientRetry(
-          () =>
-            invokeFromSmartAccount({
-              smartAccountId,
-              ownerSecret,
-              ...addPqSpec,
-              ruleId: 0,
-              contracts,
-            }),
-          "registering ML-DSA-65 post-quantum recovery rule"
-        );
-
-        let mldsaRuleId = extractRuleIdFromReturnValue(addPqRes.returnValue);
-        if (mldsaRuleId === null) {
+        if (mldsaKeypair) {
+          patchStep(7, {
+            substatus:
+              "Checking Smart Account for existing active ML-DSA-65 recovery rule...",
+          });
           const sumRes = await withTransientRetry(
             () => fetchAccountSummary(smartAccountId),
-            "resolving ML-DSA-65 rule ID"
+            "checking existing ML-DSA-65 recovery rule"
           );
           const expectedHash = mldsaKeypair.keyHashHex.toLowerCase();
-          const matchedRule = sumRes.data.smartAccount.rules.find((r) =>
-            r.signers.some(
-              (s) =>
-                s.role === "pq_recovery" &&
-                s.keyDataHex?.toLowerCase() === expectedHash
-            )
+          const existingRule = sumRes.data.smartAccount.rules.find(
+            (r) =>
+              r.active &&
+              r.signers.some(
+                (s) =>
+                  s.role === "pq_recovery" &&
+                  s.keyDataHex?.toLowerCase() === expectedHash
+              )
           );
-          if (matchedRule) {
-            mldsaRuleId = matchedRule.id;
-          } else {
-            const pqRules = sumRes.data.smartAccount.rules.filter(
-              (r) => r.category === "pq_recovery"
-            );
-            mldsaRuleId =
-              pqRules.length > 0
-                ? pqRules.reduce((max, r) => (r.id > max ? r.id : max), pqRules[0].id)
-                : 2;
+          if (existingRule) {
+            mldsaRuleId = existingRule.id;
           }
         }
-        runCtxRef.current.mldsaRuleId = mldsaRuleId;
 
+        if (mldsaRuleId === null || !mldsaKeypair) {
+          patchStep(7, {
+            substatus:
+              "Generating real FIPS-204 ML-DSA-65 post-quantum keypair in browser...",
+          });
+          mldsaKeypair = generateMlDsa65Keypair();
+          runCtxRef.current.mldsaKeypair = mldsaKeypair;
+
+          patchStep(7, {
+            substatus:
+              "Registering post-quantum ML-DSA-65 signer commitment on your Smart Account...",
+          });
+          const addPqSpec = buildAddContextRuleTx({
+            mode: "mldsa",
+            smartAccountId,
+            mldsaKeyHashHex: mldsaKeypair.keyHashHex,
+            ruleName: "pq-recovery",
+            contracts,
+          });
+          const addPqRes = await withTransientRetry(
+            () =>
+              invokeFromSmartAccount({
+                smartAccountId,
+                ownerSecret,
+                ...addPqSpec,
+                ruleId: 0,
+                contracts,
+              }),
+            "registering ML-DSA-65 post-quantum recovery rule"
+          );
+          addPqTx = { hash: addPqRes.hash, explorerUrl: addPqRes.explorerUrl };
+
+          mldsaRuleId = extractRuleIdFromReturnValue(addPqRes.returnValue);
+          if (mldsaRuleId === null) {
+            const sumRes = await withTransientRetry(
+              () => fetchAccountSummary(smartAccountId),
+              "resolving ML-DSA-65 rule ID"
+            );
+            const expectedHash = mldsaKeypair.keyHashHex.toLowerCase();
+            const matchedRule = sumRes.data.smartAccount.rules.find((r) =>
+              r.signers.some(
+                (s) =>
+                  s.role === "pq_recovery" &&
+                  s.keyDataHex?.toLowerCase() === expectedHash
+              )
+            );
+            if (matchedRule) {
+              mldsaRuleId = matchedRule.id;
+            } else {
+              const pqRules = sumRes.data.smartAccount.rules.filter(
+                (r) => r.category === "pq_recovery"
+              );
+              mldsaRuleId =
+                pqRules.length > 0
+                  ? pqRules.reduce(
+                      (max, r) => (r.id > max ? r.id : max),
+                      pqRules[0].id
+                    )
+                  : 2;
+            }
+          }
+
+          recordSessionTx({
+            hash: addPqRes.hash,
+            explorerUrl: addPqRes.explorerUrl,
+            label: `Tour Step 7: Register ML-DSA-65 PQ Recovery Rule (#${mldsaRuleId})`,
+            category: "recovery",
+            accountId: smartAccountId,
+            step: "Step 7",
+            ledger: addPqRes.ledger,
+            sponsorMode: addPqRes.sponsorMode,
+          });
+        }
+
+        runCtxRef.current.mldsaKeypair = mldsaKeypair;
+        runCtxRef.current.mldsaRuleId = mldsaRuleId;
         updateActiveAccount({ mldsaKeypair, mldsaRuleId });
-        recordSessionTx({
-          hash: addPqRes.hash,
-          explorerUrl: addPqRes.explorerUrl,
-          label: `Tour Step 7: Register ML-DSA-65 PQ Recovery Rule (#${mldsaRuleId})`,
-          category: "recovery",
-          accountId: smartAccountId,
-          step: "Step 7",
-          ledger: addPqRes.ledger,
-          sponsorMode: addPqRes.sponsorMode,
-        });
 
         let recipient = runCtxRef.current.supplierPublicKey;
         if (!recipient) {
@@ -1506,7 +1547,7 @@ export function TourPage() {
         recordSessionTx({
           hash: pqTransferRes.hash,
           explorerUrl: pqTransferRes.explorerUrl,
-          label: "Tour Step 7: 0.50 Circle USDC Transfer Signed ONLY by ML-DSA-65",
+          label: `Tour Step 7: 0.50 Circle USDC Transfer Signed ONLY by ML-DSA-65 (Rule #${mldsaRuleId})`,
           category: "recovery",
           accountId: smartAccountId,
           step: "Step 7",
@@ -1519,10 +1560,22 @@ export function TourPage() {
         patchStep(7, {
           status: "passed",
           substatus: "",
-          summary: `FIPS-204 ML-DSA-65 signer registered (Rule #${mldsaRuleId}, sha256(pk)=${mldsaKeypair.keyHashHex.slice(0, 12)}...) and verified on-chain via Protocol 30 CAP-87 (5,261B proof, context "meridian-mldsa-v1") to move 0.50 real Circle USDC.`,
+          summary: `${addPqTx ? `Registered ML-DSA-65 Rule #${mldsaRuleId}` : `Reused existing active ML-DSA-65 Rule #${mldsaRuleId}`} (sha256(pk)=${mldsaKeypair.keyHashHex.slice(0, 12)}...) and moved 0.50 Circle USDC verified via Protocol 30 CAP-87.`,
           txs: [
-            { label: `Register ML-DSA-65 Rule #${mldsaRuleId}`, hash: addPqRes.hash, explorerUrl: addPqRes.explorerUrl },
-            { label: "ML-DSA-65 USDC Transfer", hash: pqTransferRes.hash, explorerUrl: pqTransferRes.explorerUrl },
+            ...(addPqTx
+              ? [
+                  {
+                    label: `Register ML-DSA-65 Rule #${mldsaRuleId}`,
+                    hash: addPqTx.hash,
+                    explorerUrl: addPqTx.explorerUrl,
+                  },
+                ]
+              : []),
+            {
+              label: "ML-DSA-65 USDC Transfer",
+              hash: pqTransferRes.hash,
+              explorerUrl: pqTransferRes.explorerUrl,
+            },
           ],
           badges: [
             { label: "FIPS-204 ML-DSA-65 Verified", variant: "emerald" },

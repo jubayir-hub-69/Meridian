@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowLeftRight,
@@ -6,6 +6,7 @@ import {
   Bot,
   CheckCircle2,
   Coins,
+  ExternalLink,
   Eye,
   Fingerprint,
   PlayCircle,
@@ -13,6 +14,7 @@ import {
   Receipt,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   TrendingUp,
 } from "lucide-react";
@@ -70,6 +72,7 @@ const QUICK_ACTIONS = [
 export function DashboardPage() {
   const {
     health,
+    proof,
     activeAccount,
     canSign,
     summary,
@@ -86,12 +89,26 @@ export function DashboardPage() {
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [activityLimit, setActivityLimit] = useState<number>(12);
+  const noticeAccountRef = useRef<string | null>(activeAccount?.contractId ?? null);
+
+  // Clear cross-account banners & reset pagination when switching or disconnecting accounts
+  useEffect(() => {
+    const currId = activeAccount?.contractId ?? null;
+    if (noticeAccountRef.current !== currId) {
+      setActionError(null);
+      setActionSuccess(null);
+      noticeAccountRef.current = currId;
+    }
+    setActivityLimit(12);
+  }, [activeAccount?.contractId]);
 
   const handleCreateAndFund = async () => {
     setActionError(null);
     setActionSuccess(null);
     try {
       const res = await createFreshAccount({ fundUsdc: "15" });
+      noticeAccountRef.current = res.account.contractId;
       setActionSuccess(
         `Created Smart Account ${res.account.contractId.slice(0, 8)}... and funded 15.00 real Circle Testnet USDC.`
       );
@@ -107,6 +124,7 @@ export function DashboardPage() {
     setActionSuccess(null);
     try {
       const res = await createPasskeyAccount("meridian-passkey");
+      noticeAccountRef.current = res.account.contractId;
       if (res.fundWarning) {
         setActionSuccess(
           `Created Passkey Smart Account ${res.account.contractId.slice(0, 8)}... (${res.fundWarning})`
@@ -130,6 +148,7 @@ export function DashboardPage() {
     setActionSuccess(null);
     try {
       const res = await fundActiveAccount("15");
+      noticeAccountRef.current = activeAccount?.contractId ?? null;
       setActionSuccess(
         `Funded +${res.usdcAmount} real Circle Testnet USDC into your Smart Account.`
       );
@@ -139,6 +158,24 @@ export function DashboardPage() {
       );
     }
   };
+
+  // Match verified baseline on-chain proof txs when inspecting Phase 1 or Phase 2 baseline accounts
+  const matchedBaselineProofs = useMemo(() => {
+    if (!activeAccount?.contractId || !proof?.verifiedProofs) return [];
+    const target = activeAccount.contractId;
+    return Object.values(proof.verifiedProofs)
+      .filter((group) => group.smartAccountId === target)
+      .flatMap((group) =>
+        group.transactions.map((tx) => ({
+          id: `baseline-${tx.txHash}`,
+          hash: tx.txHash,
+          explorerUrl: tx.explorerUrl,
+          label: tx.proof,
+        }))
+      );
+  }, [activeAccount?.contractId, proof?.verifiedProofs]);
+
+  const isSyncingAccount = Boolean(activeAccount && summaryLoading && !summary);
 
   const usdcBalance = summary?.balances.USDC;
   const eurcBalance = summary?.balances.EURC;
@@ -329,12 +366,14 @@ export function DashboardPage() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <StatCard
           label="Circle USDC Balance"
-          loading={summaryLoading && !summary}
+          loading={isSyncingAccount}
           value={
             usdcBalance ? `${usdcBalance.amount.toFixed(4)} USDC` : "—"
           }
           subvalue={
-            usdcBalance ? (
+            isSyncingAccount ? (
+              "Syncing live balance from Stellar Testnet..."
+            ) : usdcBalance ? (
               <span className="flex flex-wrap items-center gap-1.5">
                 <span>Circle Testnet USDC</span>
                 <a
@@ -347,7 +386,7 @@ export function DashboardPage() {
                 </a>
               </span>
             ) : (
-              "Create or select an account to view live Testnet balance"
+              "Create or select an account to view live balance"
             )
           }
           icon={<Coins className="h-4 w-4" />}
@@ -356,12 +395,14 @@ export function DashboardPage() {
 
         <StatCard
           label="Circle EURC Balance"
-          loading={summaryLoading && !summary}
+          loading={isSyncingAccount}
           value={
             eurcBalance ? `${eurcBalance.amount.toFixed(4)} EURC` : "—"
           }
           subvalue={
-            eurcBalance ? (
+            isSyncingAccount ? (
+              "Syncing live EURC balance..."
+            ) : eurcBalance ? (
               <span className="flex flex-wrap items-center gap-1.5">
                 <span>Circle Testnet EURC</span>
                 <a
@@ -383,14 +424,16 @@ export function DashboardPage() {
 
         <StatCard
           label="Native XLM Balance"
-          loading={summaryLoading && !summary}
+          loading={isSyncingAccount}
           value={
             xlmBalance ? `${xlmBalance.amount.toFixed(4)} XLM` : "—"
           }
           subvalue={
-            xlmBalance
-              ? "0 XLM required — network fees are sponsored automatically"
-              : "Gasless fee sponsorship active on Testnet"
+            isSyncingAccount
+              ? "Syncing live XLM balance..."
+              : xlmBalance
+                ? "0 XLM required — gas sponsored via relayer"
+                : "Gasless fee sponsorship active on Testnet"
           }
           icon={<Sparkles className="h-4 w-4" />}
           tone="emerald"
@@ -594,24 +637,28 @@ export function DashboardPage() {
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-white px-3.5 py-2.5 text-xs">
-            <span className="text-slate-600">Configured Liquid Buffer</span>
+            <span className="text-slate-600">On-Chain Liquid Buffer</span>
             <span className="mono-num font-semibold text-slate-900">
-              {yieldInfo?.activePosition?.buffer
-                ? `${yieldInfo.activePosition.buffer.amount.toFixed(2)} USDC`
-                : "Not set"}
+              {isSyncingAccount
+                ? "Syncing..."
+                : yieldInfo?.activePosition?.buffer &&
+                    BigInt(yieldInfo.activePosition.buffer.raw) > 0n
+                  ? `${yieldInfo.activePosition.buffer.amount.toFixed(2)} USDC (on-chain)`
+                  : activeAccount
+                    ? "Not set on-chain (0.00 USDC)"
+                    : "—"}
             </span>
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-slate-500">
-              Non-custodial, zero-admin routing: funds return directly from
-              XOXNO to your Smart Account.
+              Non-custodial routing — funds return directly to your Smart Account.
             </p>
             <Link
               to="/grow"
               className="inline-flex items-center gap-1 text-xs font-semibold text-[#1E3A8A] hover:underline"
             >
-              <span>Manage buffer & yield</span>
+              <span>Manage buffer &amp; yield</span>
               <ArrowRight className="h-3.5 w-3.5" />
             </Link>
           </div>
@@ -621,11 +668,11 @@ export function DashboardPage() {
       {/* Quick Actions — 4 Verbs */}
       <div>
         <div className="mb-3 flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-slate-900">
+          <h2 className="border-l-2 border-[#1E3A8A] pl-2.5 text-[15px] font-semibold tracking-tight text-slate-900">
             Core Account Flows
           </h2>
           <span className="text-xs text-slate-500">
-            Every action settles on live Stellar Testnet
+            Live Stellar Testnet
           </span>
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -663,48 +710,130 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {/* Account-Scoped Recent Activity */}
+      {/* Account-Scoped Recent Activity (Paginated + Verified Baseline Proofs) */}
       <Card
         title={
           accountTxs.length > 0
             ? `Recent Account Activity (${accountTxs.length})`
-            : "Recent Account Activity"
+            : matchedBaselineProofs.length > 0
+              ? `Verified Baseline Activity (${matchedBaselineProofs.length})`
+              : "Recent Account Activity"
         }
         subtitle={
-          activeAccount
-            ? "Live Stellar Testnet transactions recorded for the currently selected Smart Account"
-            : "Select or create a Smart Account to track its live Stellar Testnet transactions"
+          accountTxs.length > 0
+            ? "Browser-recorded Stellar Testnet transactions for the selected Smart Account."
+            : matchedBaselineProofs.length > 0
+              ? "Auditable on-chain baseline proofs for this inspected Testnet Smart Account."
+              : activeAccount
+                ? "Local browser history for the selected Smart Account."
+                : "Select or create a Smart Account to track live transactions."
         }
         headerAction={
-          <Link
-            to="/proof"
-            className="inline-flex items-center gap-1 text-xs font-medium text-[#1E3A8A] hover:underline"
-          >
-            <span>View on-chain proofs →</span>
-          </Link>
+          <div className="flex flex-wrap items-center gap-3">
+            {activeAccount ? (
+              <a
+                href={accountExplorerUrl(activeAccount.contractId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-[#1E3A8A] hover:underline"
+              >
+                <span>Stellar Expert</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            ) : null}
+            <Link
+              to="/proof"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#1E3A8A] hover:underline"
+            >
+              <span>All Proofs →</span>
+            </Link>
+          </div>
         }
         padding="none"
       >
         {accountTxs.length > 0 ? (
+          <div>
+            <ul className="divide-y divide-slate-100">
+              {accountTxs.slice(0, activityLimit).map((tx) => (
+                <li
+                  key={tx.id}
+                  className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                      <span className="text-sm font-medium text-slate-900">
+                        {tx.label}
+                      </span>
+                      <StatusBadge variant="neutral">{tx.category}</StatusBadge>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      {tx.ledger ? `Ledger #${tx.ledger.toLocaleString()} · ` : ""}
+                      {tx.sponsorMode ? `Sponsor: ${tx.sponsorMode} · ` : ""}
+                      {new Date(tx.timestamp).toLocaleTimeString()}
+                    </p>
+                  </div>
+                  <div className="shrink-0">
+                    <TxHashLink hash={tx.hash} explorerUrl={tx.explorerUrl} />
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {accountTxs.length > 12 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/60 px-5 py-3 text-xs">
+                <span className="text-slate-500">
+                  Showing {Math.min(activityLimit, accountTxs.length)} of{" "}
+                  {accountTxs.length} recorded transactions
+                </span>
+                <div className="flex items-center gap-2">
+                  {activityLimit < accountTxs.length ? (
+                    <>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          setActivityLimit((prev) =>
+                            Math.min(accountTxs.length, prev + 20)
+                          )
+                        }
+                      >
+                        Show More (+
+                        {Math.min(20, accountTxs.length - activityLimit)})
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setActivityLimit(accountTxs.length)}
+                      >
+                        Show All ({accountTxs.length})
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setActivityLimit(12)}
+                    >
+                      Show Latest 12
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : matchedBaselineProofs.length > 0 ? (
           <ul className="divide-y divide-slate-100">
-            {accountTxs.slice(0, 12).map((tx) => (
+            {matchedBaselineProofs.map((tx) => (
               <li
                 key={tx.id}
                 className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
               >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                    <span className="text-sm font-medium text-slate-900">
-                      {tx.label}
-                    </span>
-                    <StatusBadge variant="neutral">{tx.category}</StatusBadge>
-                  </div>
-                  <p className="text-xs text-slate-500">
-                    {tx.ledger ? `Ledger #${tx.ledger.toLocaleString()} · ` : ""}
-                    {tx.sponsorMode ? `Sponsor: ${tx.sponsorMode} · ` : ""}
-                    {new Date(tx.timestamp).toLocaleTimeString()}
-                  </p>
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />
+                  <span className="text-sm font-medium text-slate-900">
+                    {tx.label}
+                  </span>
+                  <StatusBadge variant="emerald">Verified Baseline</StatusBadge>
                 </div>
                 <div className="shrink-0">
                   <TxHashLink hash={tx.hash} explorerUrl={tx.explorerUrl} />
@@ -713,24 +842,39 @@ export function DashboardPage() {
             ))}
           </ul>
         ) : (
-          <div className="flex flex-col items-center justify-between gap-3 px-5 py-7 text-center sm:flex-row sm:text-left">
+          <div className="flex flex-col items-center justify-between gap-3 px-5 py-6 text-center sm:flex-row sm:text-left">
             <div className="space-y-0.5">
               <p className="text-sm font-medium text-slate-700">
-                {activeAccount
-                  ? "No transactions recorded for this account yet"
-                  : "No active Smart Account selected"}
+                {activeAccount?.mode === "inspect"
+                  ? "No local browser transactions recorded for this read-only account"
+                  : activeAccount
+                    ? "No transactions recorded in this browser yet"
+                    : "No active Smart Account selected"}
               </p>
               <p className="text-xs text-slate-500">
-                Run the 5-Min Live Tour or send an invoice, yield deposit, or
-                supplier payment to populate live receipts here.
+                {activeAccount?.mode === "inspect"
+                  ? "Inspect full historical on-chain activity directly on Stellar Expert."
+                  : "Run the 5-Min Live Tour or any flow above to record receipts here."}
               </p>
             </div>
-            <Link
-              to="/proof"
-              className="shrink-0 text-xs font-semibold text-[#1E3A8A] hover:underline"
-            >
-              View on-chain proofs →
-            </Link>
+            {activeAccount ? (
+              <a
+                href={accountExplorerUrl(activeAccount.contractId)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-[#1E3A8A] hover:underline"
+              >
+                <span>Open on Stellar Expert</span>
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            ) : (
+              <Link
+                to="/proof"
+                className="shrink-0 text-xs font-semibold text-[#1E3A8A] hover:underline"
+              >
+                View Proofs →
+              </Link>
+            )}
           </div>
         )}
       </Card>

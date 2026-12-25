@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
@@ -54,8 +54,8 @@ function formatSwapErrorForUser(err: unknown, slippageBps: number): {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes("#7021")) {
     return {
-      title: "Refused On-Chain: #7021 SwapPriceGuardRefused",
-      message: `MeridianDeFiRouter refused this swap fail-closed because the AMM's actual quoted EURC output (after 0.3% fee & pool impact) fell below the live 3-oracle ${slippageBps} bps protection floor. Zero USDC left your Smart Account.`,
+      title: "Refused by OracleGuard: #7021 SwapPriceGuardRefused",
+      message: `MeridianDeFiRouter refused this swap fail-closed because the AMM quote fell below the live 3-oracle ${slippageBps} bps protection floor. Zero USDC left your Smart Account.`,
       rawDetails: raw,
     };
   }
@@ -142,6 +142,17 @@ export function PayPage() {
   const [refusalProof, setRefusalProof] = useState<RefusalProof | null>(null);
   const [swapReceipt, setSwapReceipt] = useState<SwapReceipt | null>(null);
   const [notice, setNotice] = useState<ActionNotice | null>(null);
+  const noticeAccountRef = useRef<string | null>(activeAccount?.contractId ?? null);
+
+  useEffect(() => {
+    const currId = activeAccount?.contractId ?? null;
+    if (noticeAccountRef.current !== currId) {
+      setNotice(null);
+      setRefusalProof(null);
+      setSwapReceipt(null);
+      noticeAccountRef.current = currId;
+    }
+  }, [activeAccount?.contractId]);
 
   const loadOracles = useCallback(async () => {
     setLoadingOracles(true);
@@ -176,10 +187,11 @@ export function PayPage() {
       const { account, deployTxHash } = await createFreshAccount({
         fundUsdc: "15",
       });
+      noticeAccountRef.current = account.contractId;
       setNotice({
         tone: "success",
-        title: "Smart Account deployed & funded with 15 REAL Circle USDC",
-        message: `Your Smart Account (${account.contractId.slice(0, 8)}...) is live on Testnet and ready to run oracle-guarded USDC -> EURC swap-and-pay.`,
+        title: "Smart Account deployed & funded (15 USDC)",
+        message: `Account ${account.contractId.slice(0, 8)}... is live on Stellar Testnet.`,
         txHash: deployTxHash,
       });
     } catch (err) {
@@ -617,10 +629,10 @@ export function PayPage() {
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
+            <h2 className="border-l-2 border-[#1E3A8A] pl-2.5 text-base font-semibold tracking-tight text-slate-900">
               2. Live Soroswap Pools vs 3-Oracle Guard
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="mt-0.5 pl-3 text-xs text-slate-500">
               Live AMM reserves compared against on-chain 3-oracle price floors.
             </p>
           </div>
@@ -713,13 +725,15 @@ export function PayPage() {
                   <div className="space-y-2 rounded-xl border border-rose-300 bg-rose-50 p-3.5 text-xs text-rose-950">
                     <div className="flex items-center gap-2 font-semibold text-rose-800">
                       <XCircle className="h-4 w-4 shrink-0 text-rose-600" />
-                      <span>Refused On-Chain: {refusalProof.errorLabel}</span>
+                      <span>
+                        Refused in Live Enforcing Simulation:{" "}
+                        {refusalProof.errorLabel}
+                      </span>
                     </div>
                     <p className="leading-relaxed text-rose-900">
-                      Verified live via Soroban RPC simulation for {refusalProof.amountUsdc}{" "}
-                      USDC ({refusalProof.slippageBps} bps max slippage). Zero USDC left your
-                      Smart Account because the distorted AMM rate fell below the 3-oracle
-                      floor.
+                      Verified via live Soroban RPC enforcing simulation (
+                      {refusalProof.amountUsdc} USDC, {refusalProof.slippageBps}{" "}
+                      bps ceiling). Zero USDC moved.
                     </p>
                     <details className="pt-1">
                       <summary className="cursor-pointer font-medium text-rose-800 hover:underline">

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
@@ -144,20 +144,29 @@ export function RecoveryPage() {
   const [passkeyBusy, setPasskeyBusy] = useState<"create" | "connect" | "fund" | null>(
     null
   );
+  const [passkeyStatus, setPasskeyStatus] = useState<string | null>(null);
   const [varialBusy, setVarialBusy] = useState<boolean>(false);
   const [varialCheckedAt, setVarialCheckedAt] = useState<string | null>(null);
-  const [ruleView, setRuleView] = useState<"current" | "all">("current");
+  const [ruleView, setRuleView] = useState<"active" | "all">("active");
 
   const [notice, setNotice] = useState<ActionNotice | null>(null);
+  const noticeAccountRef = useRef<string | null>(activeAccount?.contractId ?? null);
 
   const webAuthnSupported = useMemo(() => isWebAuthnSupported(), []);
   const mldsaKeypair = activeAccount?.mldsaKeypair ?? ephemeralMlDsa;
 
-  // Always refresh live on-chain signer & policy statuses when entering /recovery
-  // so revocations performed on /tour or /agents are reflected immediately.
+  // Always refresh live on-chain signer & policy statuses when entering /recovery,
+  // and clear stale notices/receipts whenever the user switches or disconnects accounts.
   useEffect(() => {
-    if (activeAccount?.contractId) {
-      void refreshSummary(activeAccount.contractId);
+    const currId = activeAccount?.contractId ?? null;
+    if (noticeAccountRef.current !== currId) {
+      setNotice(null);
+      setPasskeyStatus(null);
+      setLastPqTransfer(null);
+      noticeAccountRef.current = currId;
+    }
+    if (currId) {
+      void refreshSummary(currId);
     }
   }, [activeAccount?.contractId, refreshSummary]);
 
@@ -200,13 +209,14 @@ export function RecoveryPage() {
       const { account, deployTxHash } = await createFreshAccount({
         fundUsdc: "15",
       });
+      noticeAccountRef.current = account.contractId;
       if (ephemeralMlDsa) {
         updateActiveAccount({ mldsaKeypair: ephemeralMlDsa });
       }
       setNotice({
         tone: "success",
-        title: "Smart Account deployed & funded with 15 REAL Circle USDC",
-        message: `Your Smart Account (${account.contractId.slice(0, 8)}...) is live on Stellar Testnet and ready to register Protocol 30 ML-DSA-65 recovery.`,
+        title: "Smart Account deployed & funded (15 USDC)",
+        message: `Account ${account.contractId.slice(0, 8)}... is live on Stellar Testnet.`,
         txHash: deployTxHash,
       });
     } catch (err) {
@@ -445,30 +455,33 @@ export function RecoveryPage() {
   const handleCreatePasskey = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasskeyBusy("create");
+    setPasskeyStatus("Waiting for your browser/device Passkey creation prompt...");
     setNotice(null);
     try {
       const { account, deployTxHash, fundResult, fundWarning } =
         await createPasskeyAccount(passkeyName.trim() || "meridian-owner");
+      noticeAccountRef.current = account.contractId;
       setNotice({
         tone: fundWarning ? "warning" : "success",
         title: fundWarning
-          ? "WebAuthn Passkey Smart Account Deployed (Funding Pending)"
-          : "WebAuthn Passkey Smart Account Deployed & Funded",
+          ? "Passkey Smart Account Deployed (Funding Pending)"
+          : "Passkey Smart Account Deployed & Funded",
         message: fundWarning
-          ? `Your Passkey Smart Account (${account.contractId.slice(0, 8)}...) is live and your previous account stays saved in the Account Switcher. Auto-funding warning: ${fundWarning} — click +15 USDC below to fund.`
-          : `Your hardware-backed Passkey Smart Account (${account.contractId.slice(0, 8)}...) is live on Stellar Testnet and auto-funded with ${fundResult?.usdcAmount ?? "15"} Testnet USDC. Your previous account remains saved in the topbar Account Switcher.`,
+          ? `Account ${account.contractId.slice(0, 8)}... is live. ${fundWarning}`
+          : `Account ${account.contractId.slice(0, 8)}... deployed and funded with ${fundResult?.usdcAmount ?? "15"} Testnet USDC.`,
         txHash: deployTxHash,
       });
     } catch (err) {
       setNotice({
         tone: "warning",
-        title: "Passkey creation was not completed",
+        title: "Passkey creation not completed",
         message:
           err instanceof Error
             ? err.message
             : "WebAuthn prompt cancelled or unavailable in this browser.",
       });
     } finally {
+      setPasskeyStatus(null);
       setPasskeyBusy(null);
     }
   };
@@ -478,10 +491,11 @@ export function RecoveryPage() {
     setNotice(null);
     try {
       const res = await fundActiveAccount("15");
+      noticeAccountRef.current = activeAccount?.contractId ?? null;
       setNotice({
         tone: "success",
         title: `Funded ${res.usdcAmount} Testnet Circle USDC`,
-        message: `Added ${res.usdcAmount} real Circle Testnet USDC to your active Passkey Smart Account.`,
+        message: `Added ${res.usdcAmount} Circle Testnet USDC to your active Passkey Smart Account.`,
         txHash: res.transferTx,
         explorerUrl: res.explorerUrls.transfer,
       });
@@ -501,31 +515,36 @@ export function RecoveryPage() {
 
   const handleConnectPasskey = async () => {
     setPasskeyBusy("connect");
+    setPasskeyStatus(
+      "Waiting for your browser/device biometric or PIN Passkey verification..."
+    );
     setNotice(null);
     try {
       const connected = await connectPasskeyAccount();
       if (connected) {
+        noticeAccountRef.current = connected.contractId;
         setNotice({
           tone: "success",
-          title: "Passkey Smart Account Connected",
-          message: `Reconnected to ${connected.contractId.slice(0, 8)}... using your browser Passkey.`,
+          title: "Passkey Verified & Connected",
+          message: `Verified WebAuthn assertion and connected ${connected.contractId.slice(0, 8)}....`,
         });
       } else {
         setNotice({
-          tone: "info",
-          title: "No existing Passkey selected",
+          tone: "warning",
+          title: "No Passkey selected",
           message:
-            "Create a new Passkey Smart Account or continue using your Testnet Smart Account.",
+            "No Passkey was returned by the authenticator dialog. Select a saved Passkey or create a new one.",
         });
       }
     } catch (err) {
       setNotice({
-        tone: "warning",
-        title: "Passkey connection unavailable",
+        tone: "error",
+        title: "Passkey verification failed",
         message:
-          err instanceof Error ? err.message : "Could not connect Passkey.",
+          err instanceof Error ? err.message : "Could not verify Passkey.",
       });
     } finally {
+      setPasskeyStatus(null);
       setPasskeyBusy(null);
     }
   };
@@ -541,29 +560,18 @@ export function RecoveryPage() {
   };
 
   const rules = summary?.smartAccount.rules ?? [];
-  const { currentRules, historicalRulesCount } = useMemo(() => {
-    const pqRules = rules.filter((r) => r.category === "pq_recovery" && r.active);
-    const primaryPqRuleId =
-      matchedOnChainPqRule?.id ??
-      (pqRules.length > 0
-        ? pqRules.reduce((max, r) => (r.id > max ? r.id : max), pqRules[0].id)
-        : null);
-
-    const visible = rules.filter((r) => {
-      if (r.category === "pq_recovery") {
-        return r.active && r.id === primaryPqRuleId;
-      }
-      return r.active || r.policyStatusUnknown;
-    });
-
+  // Security invariant: NEVER hide active on-chain signers (including all active permanent PQ rules).
+  // `activeRules` matches Overview's `activeContextRulesCount` exactly; only revoked/expired rules collapse.
+  const { activeRules, inactiveRulesCount } = useMemo(() => {
+    const visible = rules.filter((r) => r.active || r.policyStatusUnknown);
     return {
-      currentRules: visible,
-      historicalRulesCount: Math.max(0, rules.length - visible.length),
+      activeRules: visible,
+      inactiveRulesCount: Math.max(0, rules.length - visible.length),
     };
-  }, [rules, matchedOnChainPqRule?.id]);
+  }, [rules]);
 
   const displayedRules =
-    ruleView === "all" || historicalRulesCount === 0 ? rules : currentRules;
+    ruleView === "all" || inactiveRulesCount === 0 ? rules : activeRules;
 
   const activeUsdcBalanceRaw = BigInt(summary?.balances.USDC.raw ?? "0");
   const showPasskeyTopUp = Boolean(
@@ -887,7 +895,7 @@ export function RecoveryPage() {
         headerAction={
           summary ? (
             <div className="flex flex-wrap items-center gap-1.5">
-              {historicalRulesCount > 0 ? (
+              {inactiveRulesCount > 0 ? (
                 <div
                   role="tablist"
                   aria-label="Rule visibility filter"
@@ -896,15 +904,15 @@ export function RecoveryPage() {
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={ruleView === "current"}
-                    onClick={() => setRuleView("current")}
+                    aria-selected={ruleView === "active"}
+                    onClick={() => setRuleView("active")}
                     className={`rounded-md px-2 py-0.5 transition-colors ${
-                      ruleView === "current"
+                      ruleView === "active"
                         ? "bg-white text-slate-900 shadow-xs"
                         : "text-slate-500 hover:text-slate-800"
                     }`}
                   >
-                    Current ({currentRules.length})
+                    Active ({activeRules.length})
                   </button>
                   <button
                     type="button"
@@ -922,9 +930,7 @@ export function RecoveryPage() {
                 </div>
               ) : (
                 <StatusBadge variant="neutral">
-                  {summary.smartAccount.activeContextRulesCount ??
-                    summary.smartAccount.rules.filter((r) => r.active).length}{" "}
-                  Active / {summary.smartAccount.contextRulesCount} Rule(s)
+                  {activeRules.length} Active / {summary.smartAccount.contextRulesCount} Rule(s)
                 </StatusBadge>
               )}
               {summary.smartAccount.hasPasskeySigner ? (
@@ -1108,23 +1114,23 @@ export function RecoveryPage() {
                 </div>
               </div>
             ))}
-            {historicalRulesCount > 0 ? (
+            {inactiveRulesCount > 0 ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-xs text-slate-600">
                 <span>
-                  {ruleView === "current"
-                    ? `Hiding ${historicalRulesCount} revoked, expired, or prior rotated on-chain rule${historicalRulesCount === 1 ? "" : "s"} for readability.`
-                    : `Showing all ${rules.length} on-chain context rules (${historicalRulesCount} historical / revoked).`}
+                  {ruleView === "active"
+                    ? `Showing all ${activeRules.length} active on-chain rules (hiding ${inactiveRulesCount} revoked or expired rule${inactiveRulesCount === 1 ? "" : "s"}).`
+                    : `Showing all ${rules.length} on-chain rules (${activeRules.length} active, ${inactiveRulesCount} revoked or expired).`}
                 </span>
                 <button
                   type="button"
                   onClick={() =>
-                    setRuleView((prev) => (prev === "current" ? "all" : "current"))
+                    setRuleView((prev) => (prev === "active" ? "all" : "active"))
                   }
                   className="font-semibold text-[#1E3A8A] hover:underline"
                 >
-                  {ruleView === "current"
+                  {ruleView === "active"
                     ? `Show all ${rules.length} on-chain rules`
-                    : "Show current rules only"}
+                    : `Show active only (${activeRules.length})`}
                 </button>
               </div>
             ) : null}
@@ -1207,6 +1213,17 @@ export function RecoveryPage() {
                 </Button>
               ) : null}
             </div>
+
+            {passkeyStatus ? (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs font-medium text-[#1E3A8A]"
+              >
+                <Spinner size="xs" />
+                <span>{passkeyStatus}</span>
+              </div>
+            ) : null}
 
             <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-slate-500">
               <span>OZ WebAuthn Verifier:</span>

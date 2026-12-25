@@ -119,11 +119,17 @@ function InvoiceQrCode({
   );
 }
 
-function InvoiceStatusBadge({ invoice }: { invoice: InvoiceRecord }) {
+function InvoiceStatusBadge({
+  invoice,
+  pendingEventDetection = false,
+}: {
+  invoice: InvoiceRecord;
+  pendingEventDetection?: boolean;
+}) {
   if (invoice.reconciledOnChain || invoice.status === "Paid") {
     return (
       <StatusBadge variant="emerald" dot>
-        Paid & Reconciled
+        Paid &amp; Reconciled
       </StatusBadge>
     );
   }
@@ -131,6 +137,13 @@ function InvoiceStatusBadge({ invoice }: { invoice: InvoiceRecord }) {
     return (
       <StatusBadge variant="amber" dot>
         Payment Detected · Ready to Reconcile
+      </StatusBadge>
+    );
+  }
+  if (pendingEventDetection) {
+    return (
+      <StatusBadge variant="amber" dot>
+        Payment Sent · Indexing CAP-84 Event
       </StatusBadge>
     );
   }
@@ -191,12 +204,24 @@ export function InvoicesPage() {
 
   const [notice, setNotice] = useState<ActionNotice | null>(null);
   const pollAbortRef = useRef<boolean>(false);
+  const noticeAccountRef = useRef<string | null>(activeAccount?.contractId ?? null);
 
   useEffect(() => {
     return () => {
       pollAbortRef.current = true;
     };
   }, []);
+
+  // Clear cross-account banners & payment helpers on account change
+  useEffect(() => {
+    const currId = activeAccount?.contractId ?? null;
+    if (noticeAccountRef.current !== currId) {
+      setNotice(null);
+      setRemotePayments({});
+      setSyncingNewInvoiceId(null);
+      noticeAccountRef.current = currId;
+    }
+  }, [activeAccount?.contractId]);
 
   const loadInvoices = useCallback(
     async (ownerOverride?: string, silent = false) => {
@@ -236,10 +261,11 @@ export function InvoicesPage() {
       const { account, deployTxHash } = await createFreshAccount({
         fundUsdc: "15",
       });
+      noticeAccountRef.current = account.contractId;
       setNotice({
         tone: "success",
-        title: "Smart Account deployed & funded with 15 REAL Circle USDC",
-        message: `Your 0-XLM OpenZeppelin v0.8.0 Smart Account (${account.contractId.slice(0, 8)}...) is live on Stellar Testnet and ready to issue CAP-84 invoices.`,
+        title: "Smart Account deployed & funded (15 USDC)",
+        message: `Account ${account.contractId.slice(0, 8)}... is live on Stellar Testnet.`,
         txHash: deployTxHash,
       });
     } catch (err) {
@@ -579,9 +605,11 @@ export function InvoicesPage() {
             label="Total Invoices"
             value={invoicesData ? invoicesData.totalInvoices : "—"}
             subvalue={
-              cancelledCount > 0
-                ? `Includes ${cancelledCount} cancelled`
-                : "Awaiting + Ready + Paid"
+              syncingNewInvoiceId
+                ? `Syncing new invoice #${syncingNewInvoiceId}...`
+                : cancelledCount > 0
+                  ? `Includes ${cancelledCount} cancelled`
+                  : "Awaiting + Ready + Paid"
             }
             icon={<FileText className="h-4 w-4" />}
             loading={loading && !invoicesData}
@@ -589,7 +617,11 @@ export function InvoicesPage() {
           <StatCard
             label="Awaiting Payment"
             value={awaitingPaymentCount !== null ? awaitingPaymentCount : "—"}
-            subvalue="Open · no transfer detected yet"
+            subvalue={
+              syncingNewInvoiceId
+                ? "Updating from Testnet RPC..."
+                : "Open · no transfer detected yet"
+            }
             icon={<QrCode className="h-4 w-4" />}
             tone="indigo"
             loading={loading && !invoicesData}
@@ -720,19 +752,15 @@ export function InvoicesPage() {
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
+            <h2 className="border-l-2 border-[#1E3A8A] pl-2.5 text-base font-semibold tracking-tight text-slate-900">
               Live On-Chain Invoices
             </h2>
-            <p className="text-xs text-slate-500">
-              Invoice IDs increment globally across Stellar Testnet; direct{" "}
+            <p className="mt-0.5 pl-3 text-xs text-slate-500">
+              Global Testnet invoice counter; direct{" "}
               <code className="rounded bg-slate-100 px-1 py-0.5 text-[11px]">
                 W...
               </code>{" "}
-              transfers match via RPC{" "}
-              <code className="rounded bg-slate-100 px-1 py-0.5 text-[11px]">
-                to_muxed_id
-              </code>
-              .
+              payments credit USDC immediately and mark Paid on Reconcile.
             </p>
           </div>
           {invoicesData?.scanWindow ? (
@@ -804,7 +832,10 @@ export function InvoicesPage() {
                         <h3 className="truncate text-base font-semibold text-slate-900">
                           {inv.label}
                         </h3>
-                        <InvoiceStatusBadge invoice={inv} />
+                        <InvoiceStatusBadge
+                          invoice={inv}
+                          pendingEventDetection={Boolean(remotePayment)}
+                        />
                       </div>
                       <p className="text-xs text-slate-500">
                         Created ledger{" "}
@@ -1054,12 +1085,9 @@ export function InvoicesPage() {
                             </Button>
                           </div>
                           <p className="text-[11px] leading-relaxed text-slate-500">
-                            Sends real Testnet USDC from Meridian&apos;s disclosed
-                            remote client payer to{" "}
-                            <span className="mono-num">
-                              {inv.muxedAddress.slice(0, 10)}...
-                            </span>{" "}
-                            (auto-disabled once payment is detected).
+                            {inv.readyForReconciliation
+                              ? "USDC is already credited to your balance — click Reconcile On-Chain to record the Paid receipt."
+                              : "Disclosed Testnet client payer transfers USDC directly to this W... address."}
                           </p>
                         </div>
                       ) : null}

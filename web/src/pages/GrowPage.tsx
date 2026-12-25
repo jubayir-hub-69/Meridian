@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Activity,
@@ -188,6 +188,15 @@ export function GrowPage() {
     "buffer" | "supply" | "withdraw_partial" | "withdraw_all" | null
   >(null);
   const [notice, setNotice] = useState<ActionNotice | null>(null);
+  const noticeAccountRef = useRef<string | null>(activeAccount?.contractId ?? null);
+
+  useEffect(() => {
+    const currId = activeAccount?.contractId ?? null;
+    if (noticeAccountRef.current !== currId) {
+      setNotice(null);
+      noticeAccountRef.current = currId;
+    }
+  }, [activeAccount?.contractId]);
 
   const loadOracles = useCallback(async () => {
     setOraclesLoading(true);
@@ -264,10 +273,11 @@ export function GrowPage() {
       const { account, deployTxHash } = await createFreshAccount({
         fundUsdc: "15",
       });
+      noticeAccountRef.current = account.contractId;
       setNotice({
         tone: "success",
-        title: "Smart Account deployed & funded with 15 REAL Circle USDC",
-        message: `Your Smart Account (${account.contractId.slice(0, 8)}...) is live on Testnet. Set your liquid buffer (e.g. 5 USDC) and supply excess idle USDC to XOXNO Lending.`,
+        title: "Smart Account deployed & funded (15 USDC)",
+        message: `Account ${account.contractId.slice(0, 8)}... is live on Stellar Testnet.`,
         txHash: deployTxHash,
       });
     } catch (err) {
@@ -546,7 +556,7 @@ export function GrowPage() {
           loading={summaryLoading && !summary}
         />
         <StatCard
-          label="Liquid Operating Buffer"
+          label="On-Chain Liquid Buffer"
           value={
             primaryPosition?.buffer
               ? `${Number(primaryPosition.buffer.formatted).toFixed(2)} USDC`
@@ -554,7 +564,13 @@ export function GrowPage() {
                 ? "0.00 USDC"
                 : "—"
           }
-          subvalue="Kept liquid in Smart Account"
+          subvalue={
+            primaryPosition?.buffer && BigInt(primaryPosition.buffer.raw) > 0n
+              ? "Verified on-chain in MeridianDeFiRouter"
+              : activeAccount
+                ? "Not set on-chain (0.00 USDC)"
+                : "Kept liquid in Smart Account"
+          }
           icon={<SlidersHorizontal className="h-4 w-4" />}
           tone="indigo"
           loading={summaryLoading && !summary}
