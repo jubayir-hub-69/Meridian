@@ -766,8 +766,6 @@ export interface X402AgentPayRequest {
   paymentRequiredHeader?: string;
   /** Mode B (zero-secret): pre-encoded x402 v2 PAYMENT-SIGNATURE header */
   paymentSignatureHeader?: string;
-  /** Mode C (legacy CLI fallback — NEVER sent from browser UI) */
-  agentSecretKey?: string;
   maxAmountUsdc?: string | number;
   bypassClientSimCheck?: boolean;
 }
