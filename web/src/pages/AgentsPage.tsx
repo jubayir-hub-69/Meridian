@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
@@ -88,6 +88,7 @@ export function AgentsPage() {
     executeSmartAccountCall,
     recordSessionTx,
     refreshSummary,
+    refreshSummaryAfterTx,
   } = useMeridian();
 
   const [x402Info, setX402Info] = useState<X402InfoData | null>(null);
@@ -105,6 +106,7 @@ export function AgentsPage() {
   const [policy, setPolicy] = useState<AgentPolicyData | null>(null);
   const [policyLoading, setPolicyLoading] = useState<boolean>(false);
   const [policyError, setPolicyError] = useState<string | null>(null);
+  const policyReqSeqRef = useRef<number>(0);
 
   // Action busy flags
   const [installing, setInstalling] = useState<boolean>(false);
@@ -142,7 +144,28 @@ export function AgentsPage() {
     void loadX402Info(false);
   }, [loadX402Info]);
 
+  // Clear stale policy & selection immediately whenever the active account changes
+  useEffect(() => {
+    policyReqSeqRef.current += 1;
+    setSelectedRuleId(activeAccount?.agentSession?.ruleId ?? null);
+    setPolicy(null);
+    setPolicyError(null);
+    setLastX402Result(null);
+  }, [activeAccount?.contractId]);
+
   // Discover all agent session rule IDs from live summary + local session state
+  const summaryAgentRulesMap = useMemo(() => {
+    const map = new Map<number, { active: boolean; revoked: boolean; expired: boolean }>();
+    for (const r of summary?.smartAccount.agentSessionRules ?? []) {
+      map.set(r.id, {
+        active: Boolean(r.active),
+        revoked: Boolean(r.agentPolicy?.revoked),
+        expired: Boolean(r.expired),
+      });
+    }
+    return map;
+  }, [summary?.smartAccount.agentSessionRules]);
+
   const availableAgentRules = useMemo(() => {
     const rules = summary?.smartAccount.agentSessionRules ?? [];
     const ids = new Set<number>(rules.map((r) => r.id));
@@ -167,30 +190,44 @@ export function AgentsPage() {
     if (activeAccount.agentSession?.ruleId !== undefined) {
       setSelectedRuleId(activeAccount.agentSession.ruleId);
     } else if (availableAgentRules.length > 0) {
-      setSelectedRuleId(availableAgentRules[0]);
+      const firstActive = availableAgentRules.find(
+        (id) => summaryAgentRulesMap.get(id)?.active
+      );
+      setSelectedRuleId(firstActive ?? availableAgentRules[0]);
     } else {
       setSelectedRuleId(null);
       setPolicy(null);
     }
-  }, [activeAccount, availableAgentRules, selectedRuleId]);
+  }, [activeAccount, availableAgentRules, selectedRuleId, summaryAgentRulesMap]);
 
   const loadAgentPolicy = useCallback(
     async (contractIdOverride?: string, ruleIdOverride?: number | null) => {
       const saId = contractIdOverride ?? activeAccount?.contractId;
       const rId =
         ruleIdOverride !== undefined ? ruleIdOverride : selectedRuleId;
+      const reqSeq = ++policyReqSeqRef.current;
+
       if (!saId || rId === null) {
         setPolicy(null);
         setPolicyError(null);
+        setPolicyLoading(false);
         return null;
       }
+
+      setPolicy((prev) => (prev && prev.ruleId === rId ? prev : null));
       setPolicyLoading(true);
       setPolicyError(null);
       try {
         const res = await fetchAgentPolicy(saId, rId);
+        if (policyReqSeqRef.current !== reqSeq) {
+          return res.data;
+        }
         setPolicy(res.data);
         return res.data;
       } catch (err) {
+        if (policyReqSeqRef.current !== reqSeq) {
+          return null;
+        }
         setPolicyError(
           err instanceof Error
             ? err.message
@@ -198,7 +235,9 @@ export function AgentsPage() {
         );
         return null;
       } finally {
-        setPolicyLoading(false);
+        if (policyReqSeqRef.current === reqSeq) {
+          setPolicyLoading(false);
+        }
       }
     },
     [activeAccount?.contractId, selectedRuleId]
@@ -280,6 +319,10 @@ export function AgentsPage() {
     setLastX402Result(null);
 
     try {
+      const prevMaxRuleId = availableAgentRules.reduce(
+        (max, id) => (id > max ? id : max),
+        -1
+      );
       const sessionKp = generateAgentSessionKeypair();
       const baseLedger = summaryLedger ?? healthLedger ?? 6_400_000;
       const validUntilLedger = baseLedger + lifetime;
@@ -301,26 +344,52 @@ export function AgentsPage() {
         contractId: call.contractId,
         method: call.method,
         args: call.args,
-        txLabel: `Install x402 Agent Session & MeridianAgentPolicy (max $${maxPerTxUsdc}/tx, $${dailyLimitUsdc}/day)`,
+        txLabel: `Install x402 Agent Policy (max $${maxPerTxUsdc}/tx)`,
         txCategory: "agent",
         skipSummaryRefresh: true,
+        skipRecordTx: true,
       });
 
       let assignedRuleId = extractRuleIdFromReturnValue(res.returnValue);
-      const refreshedSummary = await refreshSummary(activeAccount.contractId);
-      if (assignedRuleId === null && refreshedSummary) {
-        const agentRules = refreshedSummary.smartAccount.agentSessionRules ?? [];
+      let refreshedSummary = await refreshSummary(activeAccount.contractId);
+
+      // If returnValue was unavailable and RPC replica lagged 1 ledger, poll briefly for the new rule ID
+      for (let attempt = 1; attempt <= 3 && assignedRuleId === null; attempt += 1) {
+        const agentRules = refreshedSummary?.smartAccount.agentSessionRules ?? [];
+        const newestRule = agentRules.reduce(
+          (max, r) => (r.id > max ? r.id : max),
+          -1
+        );
+        if (newestRule > prevMaxRuleId) {
+          assignedRuleId = newestRule;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 1200));
+        refreshedSummary = await refreshSummary(activeAccount.contractId);
+      }
+
+      if (assignedRuleId === null) {
+        const agentRules = refreshedSummary?.smartAccount.agentSessionRules ?? [];
         if (agentRules.length > 0) {
           assignedRuleId = agentRules.reduce(
             (max, r) => (r.id > max ? r.id : max),
             agentRules[0].id
           );
+        } else {
+          assignedRuleId =
+            (refreshedSummary?.smartAccount.contextRulesCount ?? 2) - 1;
         }
       }
-      if (assignedRuleId === null) {
-        assignedRuleId =
-          (refreshedSummary?.smartAccount.contextRulesCount ?? 2) - 1;
-      }
+
+      recordSessionTx({
+        hash: res.hash,
+        explorerUrl: res.explorerUrl,
+        label: `Install x402 Agent Policy Rule #${assignedRuleId} (max $${maxPerTxUsdc}/tx)`,
+        category: "agent",
+        accountId: activeAccount.contractId,
+        ledger: res.ledger,
+        sponsorMode: res.sponsorMode,
+      });
 
       updateActiveAccount({
         agentSession: {
@@ -335,12 +404,16 @@ export function AgentsPage() {
       });
 
       setSelectedRuleId(assignedRuleId);
-      await loadAgentPolicy(activeAccount.contractId, assignedRuleId);
+      // If selectedRuleId was already equal to assignedRuleId, load directly;
+      // otherwise let the selectedRuleId effect run a single non-cancelled fetch.
+      if (selectedRuleId === assignedRuleId) {
+        void loadAgentPolicy(activeAccount.contractId, assignedRuleId);
+      }
 
       setNotice({
         tone: "success",
-        title: `Agent Session Rule #${assignedRuleId} & MeridianAgentPolicy Installed`,
-        message: `Generated expiring Ed25519 agent key (${sessionKp.publicKey.slice(0, 8)}...) locked to Circle USDC SAC, merchant ${targetMerchant.slice(0, 8)}..., max ${maxPerTxUsdc} USDC/tx and ${dailyLimitUsdc} USDC/day.`,
+        title: `Agent Session Rule #${assignedRuleId} Installed`,
+        message: `Key ${sessionKp.publicKey.slice(0, 8)}... locked to USDC · max $${maxPerTxUsdc}/tx · $${dailyLimitUsdc}/day.`,
         txHash: res.hash,
         explorerUrl: res.explorerUrl,
       });
@@ -463,17 +536,16 @@ export function AgentsPage() {
         recordSessionTx({
           hash: response.txHash,
           explorerUrl: response.explorerUrl,
-          label: `x402 Live Paid API (${slug} · ${response.amountUsdc ?? ""} USDC via ${response.facilitatorMode ?? "facilitator"})`,
+          label: `x402 Paid API (${slug} · ${response.amountUsdc ?? ""} USDC · Rule #${ruleIdToUse})`,
           category: "x402",
         });
         await Promise.all([
           loadAgentPolicy(activeAccount.contractId, ruleIdToUse),
-          refreshSummary(activeAccount.contractId),
+          refreshSummaryAfterTx(activeAccount.contractId),
         ]);
         window.setTimeout(() => {
-          void refreshSummary(activeAccount.contractId);
           void loadAgentPolicy(activeAccount.contractId, ruleIdToUse);
-        }, 2200);
+        }, 2500);
       } else {
         await loadAgentPolicy(activeAccount.contractId, ruleIdToUse);
       }
@@ -541,9 +613,9 @@ export function AgentsPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Agents · x402 Protocol + MeridianAgentPolicy"
+        eyebrow="Agents · x402 Protocol"
         title="AI Agent Sessions & Paid APIs"
-        subtitle="Grant an autonomous agent an expiring Ed25519 session key bounded by on-chain per-tx caps, rolling daily budgets, merchant allowlists, and an instant owner kill-switch — settling real HTTP 402 APIs gaslessly."
+        subtitle="Bounded agent keys with per-tx caps, rolling daily limits, allowlists, and owner kill-switch."
         badge={
           x402Info ? (
             <StatusBadge variant={x402Info.ready ? "emerald" : "rose"} dot>
@@ -640,8 +712,8 @@ export function AgentsPage() {
         {/* Configure & Install */}
         <div className="min-w-0 lg:col-span-5">
           <Card
-            title="1. Configure & Install Agent Policy"
-            subtitle="Generates a fresh expiring Ed25519 agent session key and installs MeridianAgentPolicy on ContextRule::CallContract(USDC_SAC)."
+            title="1. Install Agent Policy"
+            subtitle="Creates an expiring Ed25519 key scoped to Circle USDC."
           >
             <form onSubmit={handleInstallPolicy} className="space-y-4">
               <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
@@ -746,29 +818,56 @@ export function AgentsPage() {
         {/* Live Policy Telemetry & Kill-Switch */}
         <div className="min-w-0 lg:col-span-7">
           <Card
-            title="2. Live On-Chain Policy Telemetry & Kill-Switch"
-            subtitle="Read directly from GET /api/agents/:smartAccountId/:ruleId (MeridianAgentPolicy contract storage)."
+            title="2. Policy Telemetry & Kill-Switch"
+            subtitle="Live on-chain caps, rolling spend, and owner revoke control."
             headerAction={
               availableAgentRules.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {availableAgentRules.map((id) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => setSelectedRuleId(id)}
-                      className={`mono-num rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                        selectedRuleId === id
-                          ? "border-[#1E3A8A] bg-indigo-50 text-[#1E3A8A]"
-                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                      }`}
-                    >
-                      Rule #{id}
-                    </button>
-                  ))}
-                </div>
+                <StatusBadge variant="neutral">
+                  {availableAgentRules.length === 1
+                    ? `Rule #${availableAgentRules[0]}`
+                    : `${availableAgentRules.length} On-Chain Rules`}
+                </StatusBadge>
               ) : null
             }
           >
+            {/* Compact Rule Switcher Bar (prevents header squeeze/overlap even with 10+ historical rules) */}
+            {availableAgentRules.length > 1 ? (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs">
+                <label
+                  htmlFor="agent-rule-selector"
+                  className="font-medium text-slate-600"
+                >
+                  Inspecting Agent Rule
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    id="agent-rule-selector"
+                    value={selectedRuleId ?? availableAgentRules[0]}
+                    onChange={(e) => setSelectedRuleId(Number(e.target.value))}
+                    className="mono-num rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-900 focus:border-[#1E3A8A]"
+                  >
+                    {availableAgentRules.map((id, idx) => {
+                      const meta = summaryAgentRulesMap.get(id);
+                      const statusTag = meta?.revoked
+                        ? "Revoked"
+                        : meta?.expired
+                          ? "Expired"
+                          : meta?.active
+                            ? "Active"
+                            : "Installed";
+                      const isLocal = activeAccount?.agentSession?.ruleId === id;
+                      return (
+                        <option key={id} value={id}>
+                          Rule #{id} · {statusTag}
+                          {idx === 0 ? " (Latest)" : ""}
+                          {isLocal ? " · Browser Key" : ""}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              </div>
+            ) : null}
             {policyError ? (
               <AlertBanner tone="error" title="Policy read error">
                 {policyError}
@@ -916,8 +1015,7 @@ export function AgentsPage() {
                 {/* Instant Kill-Switch Row */}
                 <div className="flex flex-col gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
                   <p className="text-xs leading-relaxed text-slate-500">
-                    Owner kill-switch executes via Smart Account Rule #0. The
-                    agent session key cannot unrevoke itself.
+                    Owner-only control (Rule #0). The agent session key cannot revoke or unrevoke itself.
                   </p>
                   {policy.revoked ? (
                     <Button
@@ -928,7 +1026,7 @@ export function AgentsPage() {
                       icon={<RotateCcw className="h-3.5 w-3.5" />}
                       onClick={() => void handleToggleRevoke()}
                     >
-                      Unrevoke Policy
+                      Owner Unrevoke (Rule #0)
                     </Button>
                   ) : (
                     <Button
@@ -939,7 +1037,7 @@ export function AgentsPage() {
                       icon={<Ban className="h-3.5 w-3.5" />}
                       onClick={() => void handleToggleRevoke()}
                     >
-                      Instant Kill-Switch (Revoke)
+                      Owner Kill-Switch (Revoke)
                     </Button>
                   )}
                 </div>
@@ -953,12 +1051,10 @@ export function AgentsPage() {
       <div className="space-y-4">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
-            3. Live x402 Paid API Runner (HTTP 402 → Local Browser AuthEntry Sign → Facilitator Settle)
+            3. x402 Paid API Runner
           </h2>
           <p className="text-xs text-slate-500">
-            Prepares the HTTP 402 challenge, signs the Smart Account AuthEntry locally in your
-            browser (your agent secret key never leaves the browser), and settles live Circle USDC
-            on Stellar Testnet.
+            Signs AuthEntry locally in-browser (zero secret sent) and settles live Circle USDC on Testnet.
           </p>
         </div>
 
@@ -993,13 +1089,13 @@ export function AgentsPage() {
                     </div>
                     <h3 className="text-base font-semibold text-slate-900">
                       {slug === "fx-brief"
-                        ? "Live 3-Oracle FX Intelligence Brief"
-                        : "Live XOXNO Testnet Yield Brief"}
+                        ? "Live 3-Oracle FX Brief"
+                        : "Live XOXNO Yield Brief"}
                     </h3>
                     <p className="text-xs leading-relaxed text-slate-600">
                       {slug === "fx-brief"
-                        ? "Live 3-oracle Stellar Testnet FX brief from OracleGuard (USDC & XLM: Reflector CEX + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy)."
-                        : ep.description}
+                        ? "Live USDC, EURC, and XLM median quotes from OracleGuard."
+                        : "Live XOXNO Testnet USDC supply/borrow APY and pool stats."}
                     </p>
 
                     {policy?.installed ? (
@@ -1161,8 +1257,8 @@ export function AgentsPage() {
 
       {/* Section 3: On-Chain Agent Receipts Table */}
       <Card
-        title="On-Chain Agent Receipts (MeridianAgentPolicy.get_receipts)"
-        subtitle="Silent persistent ring-buffer receipts written inside enforce() without emitting policy contract events (preserving x402 single-event compatibility)."
+        title="On-Chain Agent Receipts"
+        subtitle="Persistent receipts written silently inside enforce() (0 policy events)."
         headerAction={
           <StatusBadge variant="neutral">
             {policy?.receipts?.length ?? 0} Receipt(s)
@@ -1219,15 +1315,12 @@ export function AgentsPage() {
         )}
       </Card>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600">
-        <span>
-          Want the full zero-event MeridianAgentPolicy specification, scoped CallContract rules, and browser-signed x402 flow?
-        </span>
+      <div className="flex justify-end text-xs">
         <Link
           to="/docs"
-          className="inline-flex shrink-0 items-center font-semibold text-[#1E3A8A] hover:underline"
+          className="inline-flex items-center font-medium text-[#1E3A8A] hover:underline"
         >
-          How zero-event x402 agent policies work in Docs →
+          x402 &amp; Policy specification in Docs →
         </Link>
       </div>
     </div>
