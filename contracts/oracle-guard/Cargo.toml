@@ -1,0 +1,17 @@
+[package]
+name = "meridian-oracle-guard"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "3-Oracle Fail-Closed Price Guard (Reflector SEP-40, RedStone MultiFeed, Chainlink Proxy) for Meridian on Stellar Soroban (Protocol 30)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }

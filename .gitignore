@@ -1,0 +1,20 @@
+# Secrets & local environment
+.env
+.env.local
+.env.*.local
+
+# Node / JS
+node_modules/
+dist/
+.next/
+npm-debug.log*
+
+# Rust / Cargo / Soroban
+target/
+
+# Stellar CLI local state
+.stellar/
+
+# OS / Editor
+.DS_Store
+Thumbs.db

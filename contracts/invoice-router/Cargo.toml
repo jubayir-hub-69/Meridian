@@ -1,0 +1,16 @@
+[package]
+name = "meridian-invoice-router"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Protocol 30 (CAP-84) Muxed Invoice Router and Settlement Registry for Meridian on Stellar Soroban"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }

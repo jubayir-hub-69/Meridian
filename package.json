@@ -1,0 +1,19 @@
+{
+  "name": "meridian",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Meridian — Post-Quantum & x402-Compatible Smart Account Infrastructure on Stellar Testnet",
+  "scripts": {
+    "deploy:phase1": "node scripts/deploy-phase1.mjs",
+    "e2e:phase1": "node scripts/phase1-e2e.mjs",
+    "deploy:phase2": "node scripts/deploy-phase2.mjs",
+    "e2e:phase2": "node scripts/phase2-e2e.mjs"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "^0.8.1",
+    "@stellar/stellar-sdk": "^17.5.0",
+    "dotenv": "^16.4.7",
+    "smart-account-kit": "^0.11.1"
+  }
+}

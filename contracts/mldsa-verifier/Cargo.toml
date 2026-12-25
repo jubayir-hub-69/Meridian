@@ -1,0 +1,17 @@
+[package]
+name = "meridian-mldsa-verifier"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Protocol 30 (CAP-87) Post-Quantum ML-DSA-65 Verifier for OpenZeppelin v0.8.0 Smart Accounts on Stellar Soroban"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = "30.0.0"
+
+[dev-dependencies]
+soroban-sdk = { version = "30.0.0", features = ["testutils"] }
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"] }
