@@ -554,10 +554,26 @@ async function main() {
     const proofContracts = proofRes.json.data.contracts;
     assert(proofContracts.length === 5, `Expected 5 contracts in /api/proof, got ${proofContracts.length}`);
     for (const c of proofContracts) {
-      assert(c.wasmVerifiedOnChain === true, `Contract ${c.name} (${c.contractId}) not verified on-chain!`);
+      assert(typeof c.localBuildPresent === "boolean", `Contract ${c.name} missing localBuildPresent`);
+      assert(typeof c.manifestMatched === "boolean", `Contract ${c.name} missing manifestMatched`);
+      assert(
+        typeof c.publishedWasmSha256 === "string" && c.publishedWasmSha256.length === 64,
+        `Contract ${c.name} missing publishedWasmSha256`
+      );
+      if (c.localBuildPresent) {
+        assert(
+          c.wasmVerifiedOnChain === true && c.verificationStatus === "matched_local",
+          `Contract ${c.name} (${c.contractId}) local build did not match on-chain (${c.verificationStatus})`
+        );
+      } else {
+        assert(
+          c.wasmVerifiedOnChain === false && c.verificationStatus === "matched_manifest",
+          `Contract ${c.name} (${c.contractId}) must not claim wasmVerifiedOnChain=true without local build (${c.verificationStatus})`
+        );
+      }
     }
     console.log(
-      `  [PASS] /api/proof -> 5/5 Meridian contracts wasmVerifiedOnChain=true, SEP-58=${proofRes.json.data.sep58.sourceSha256}`
+      `  [PASS] /api/proof -> 5/5 Meridian contracts honestly verified (${proofContracts[0].verificationStatus}), SEP-58=${proofRes.json.data.sep58.sourceSha256}`
     );
 
     // ------------------------------------------------------------------------
@@ -911,8 +927,8 @@ async function main() {
       `  [PASS TEST 3d-prepare] Post-revoke $0.01 fx-brief REFUSED BEFORE signing: #4009 PolicyRevoked (paidData never served)`
     );
 
-    // Also verify CLI backward-compatible mode refuses #4009 cleanly
-    const postRevokeCliRes = await httpJson(baseUrl, "/api/x402/agent/pay", {
+    // Security guard: POST /api/x402/agent/pay MUST strictly reject raw agentSecretKey / agentSecret with HTTP 400
+    const rejectSecretPay = await httpJson(baseUrl, "/api/x402/agent/pay", {
       method: "POST",
       body: {
         endpoint: "fx-brief",
@@ -922,16 +938,56 @@ async function main() {
       },
     });
     assert(
-      postRevokeCliRes.status === 402 &&
-        postRevokeCliRes.json?.ok === false &&
-        postRevokeCliRes.json?.stage === "on_chain_policy_refused" &&
-        postRevokeCliRes.json?.errorCode === 4009 &&
-        postRevokeCliRes.json?.errorName === "PolicyRevoked" &&
-        !postRevokeCliRes.json?.paidData,
-      `TEST 3d (CLI compat) expected #4009 PolicyRevoked refusal, got (${postRevokeCliRes.status}): ${postRevokeCliRes.text}`
+      rejectSecretPay.status === 400 && rejectSecretPay.json?.error === "secret_not_allowed",
+      `SECURITY FAILURE: /api/x402/agent/pay did not reject agentSecretKey with 400 secret_not_allowed (got ${rejectSecretPay.status}: ${rejectSecretPay.text})`
     );
     console.log(
-      `  [PASS TEST 3d-cli] CLI-compat post-revoke $0.01 fx-brief ALSO refused on-chain: #4009 PolicyRevoked`
+      "  [PASS TEST 3d-security] HTTP /api/x402/agent/pay strictly rejected raw agentSecretKey (HTTP 400 secret_not_allowed)"
+    );
+
+    // Also verify zero-secret signedTxXdr path refuses post-revoke #4009 cleanly on /api/x402/agent/pay
+    const postRevokeBypassPrep = await httpJson(baseUrl, "/api/x402/agent/prepare", {
+      method: "POST",
+      body: {
+        endpoint: "fx-brief",
+        smartAccountId,
+        contextRuleId: agentRuleId,
+        agentPublicKey: agentKp.publicKey(),
+        bypassClientSimCheck: true,
+      },
+    });
+    assert(
+      postRevokeBypassPrep.status === 200 && postRevokeBypassPrep.json?.ok === true,
+      `TEST 3d bypass prepare failed (${postRevokeBypassPrep.status}): ${postRevokeBypassPrep.text}`
+    );
+    const signedPostRevokeXdr = await signPreparedX402Locally({
+      prepared: postRevokeBypassPrep.json,
+      smartAccountId,
+      contextRuleId: agentRuleId,
+      agentKp,
+      agentSignerScVal,
+    });
+    const postRevokeSignedRes = await httpJson(baseUrl, "/api/x402/agent/pay", {
+      method: "POST",
+      body: {
+        endpoint: "fx-brief",
+        smartAccountId,
+        contextRuleId: agentRuleId,
+        signedTxXdr: signedPostRevokeXdr,
+        paymentRequiredHeader: postRevokeBypassPrep.json.paymentRequiredHeader,
+      },
+    });
+    assert(
+      postRevokeSignedRes.status === 402 &&
+        postRevokeSignedRes.json?.ok === false &&
+        postRevokeSignedRes.json?.stage === "on_chain_policy_refused" &&
+        postRevokeSignedRes.json?.errorCode === 4009 &&
+        postRevokeSignedRes.json?.errorName === "PolicyRevoked" &&
+        !postRevokeSignedRes.json?.paidData,
+      `TEST 3d (signedTxXdr) expected #4009 PolicyRevoked refusal, got (${postRevokeSignedRes.status}): ${postRevokeSignedRes.text}`
+    );
+    console.log(
+      "  [PASS TEST 3d-signed] Zero-secret signedTxXdr post-revoke $0.01 fx-brief ALSO refused on-chain: #4009 PolicyRevoked"
     );
 
     // ------------------------------------------------------------------------
@@ -1124,12 +1180,13 @@ async function main() {
     assert(summary.smartAccount.isSmartAccount === true, "Expected isSmartAccount=true");
     assert(summary.smartAccount.contextRulesCount === 2, `Expected 2 context rules, got ${summary.smartAccount.contextRulesCount}`);
     assert(summary.smartAccount.hasAgentSessionRule === true, "Expected hasAgentSessionRule=true");
+    assert(Array.isArray(summary.recentTransfers), "Expected summary.recentTransfers array");
     console.log(
       `  [PASS TEST 4-Account] Balance=${summary.balances.USDC.formatted} USDC (5.00 - 0.01 x402 + 0.20 CAP-84), ` +
-        `rules=${summary.smartAccount.contextRulesCount}, XOXNO live USDC APY=${summary.yield.xoxnoUsdcMarket?.supplyApyPercent ?? "n/a"}%`
+        `rules=${summary.smartAccount.contextRulesCount}, recentTransfers=${summary.recentTransfers.length}, XOXNO live USDC APY=${summary.yield.xoxnoUsdcMarket?.supplyApyPercent ?? "n/a"}%`
     );
 
-    // Check GET /api/oracles
+    // Check GET /api/oracles (default + dynamic query params)
     const oraclesRes = await httpJson(baseUrl, "/api/oracles");
     assert(oraclesRes.status === 200 && oraclesRes.json?.ok === true, `GET /api/oracles failed: ${oraclesRes.text}`);
     const oracles = oraclesRes.json.data;
@@ -1139,10 +1196,25 @@ async function main() {
     assert(oracles.assets.EURC.validSources === 3, "Expected 3/3 EURC oracles");
     assert(oracles.pools.publicSkewed.oracleGuardVerdict === "REFUSED", "Public skewed pool must show REFUSED");
     assert(oracles.pools.paritySeeded.oracleGuardVerdict === "APPROVED", "Parity pool must show APPROVED");
+    assert(
+      typeof oracles.pools.paritySeeded.maxUsdcAt250Bps === "number" &&
+        typeof oracles.pools.paritySeeded.maxUsdcAt500Bps === "number" &&
+        Boolean(oracles.pools.paritySeeded.quotes.forRequestedAmount),
+      "Missing dynamic quote or pool capacity metrics on /api/oracles"
+    );
+    const dynamicOraclesRes = await httpJson(baseUrl, "/api/oracles?amountUsdc=1.00&slippageBps=500");
+    assert(
+      dynamicOraclesRes.status === 200 &&
+        dynamicOraclesRes.json?.ok === true &&
+        dynamicOraclesRes.json.data.requestedQuote?.amountInRaw === "10000000" &&
+        dynamicOraclesRes.json.data.requestedQuote?.slippageBps === 500,
+      `GET /api/oracles?amountUsdc=1.00&slippageBps=500 failed: ${dynamicOraclesRes.text}`
+    );
     console.log(
       `  [PASS TEST 4-Oracles] 3/3 live oracles healthy (USDC=$${oracles.assets.USDC.medianPriceUsd.toFixed(6)}, ` +
         `XLM=$${oracles.assets.XLM.medianPriceUsd.toFixed(6)}, EURC=$${oracles.assets.EURC.medianPriceUsd.toFixed(6)}) | ` +
-        `publicSkewed=${oracles.pools.publicSkewed.oracleGuardVerdict} | paritySeeded=${oracles.pools.paritySeeded.oracleGuardVerdict}`
+        `publicSkewed=${oracles.pools.publicSkewed.oracleGuardVerdict} | paritySeeded=${oracles.pools.paritySeeded.oracleGuardVerdict} ` +
+        `(cap250=${oracles.pools.paritySeeded.maxUsdcAt250Bps.toFixed(2)} USDC, cap500=${oracles.pools.paritySeeded.maxUsdcAt500Bps.toFixed(2)} USDC)`
     );
 
     // ------------------------------------------------------------------------

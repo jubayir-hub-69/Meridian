@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { Router } from "express";
 import {
   RelayerErrorCodes,
@@ -13,6 +14,27 @@ import {
   getOrProvisionEurcSupplier,
   simulateRemoteClientInvoicePayment,
 } from "../faucet.mjs";
+
+/**
+ * Derives client IP safely:
+ * - Uses Express `req.ip` ONLY when `trust proxy` has been explicitly enabled
+ *   (via `MERIDIAN_TRUST_PROXY` in `server/index.mjs`).
+ * - Otherwise uses `req.socket?.remoteAddress` directly and ignores spoofable
+ *   `x-forwarded-for` headers.
+ */
+function resolveClientIp(req) {
+  const trustProxyEnabled = Boolean(req.app?.get?.("trust proxy"));
+  if (trustProxyEnabled && req.ip) {
+    return req.ip;
+  }
+  return req.socket?.remoteAddress || req.ip || "unknown";
+}
+
+function timingSafeTokenMatch(expected, provided) {
+  const expectedDigest = crypto.createHash("sha256").update(expected, "utf8").digest();
+  const providedDigest = crypto.createHash("sha256").update(provided, "utf8").digest();
+  return crypto.timingSafeEqual(expectedDigest, providedDigest);
+}
 
 /**
  * Simple in-memory fixed-window IP rate limiter (default 60 req/min).
@@ -33,12 +55,7 @@ export function createIpRateLimiter({ windowMs = 60_000, maxRequests = 60 } = {}
   }
 
   return function rateLimitMiddleware(req, res, next) {
-    const forwarded = req.headers["x-forwarded-for"];
-    const ip =
-      (typeof forwarded === "string" && forwarded.split(",")[0].trim()) ||
-      req.ip ||
-      req.socket?.remoteAddress ||
-      "unknown";
+    const ip = resolveClientIp(req);
 
     const now = Date.now();
     let entry = hits.get(ip);
@@ -69,6 +86,122 @@ export function createIpRateLimiter({ windowMs = 60_000, maxRequests = 60 } = {}
     return next();
   };
 }
+
+/**
+ * Optional token gate for Testnet faucet routes when `MERIDIAN_FAUCET_TOKEN` is set.
+ * Accepts either `x-meridian-faucet-token: <token>` or `Authorization: Bearer <token>`.
+ */
+export function createFaucetTokenGate() {
+  return function faucetTokenGateMiddleware(req, res, next) {
+    const requiredToken = String(process.env.MERIDIAN_FAUCET_TOKEN ?? "").trim();
+    if (!requiredToken) {
+      return next();
+    }
+
+    const headerToken =
+      typeof req.headers["x-meridian-faucet-token"] === "string"
+        ? req.headers["x-meridian-faucet-token"].trim()
+        : "";
+    const authHeader =
+      typeof req.headers.authorization === "string"
+        ? req.headers.authorization.trim()
+        : "";
+    const bearerToken = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const provided = headerToken || bearerToken;
+
+    if (!provided || !timingSafeTokenMatch(requiredToken, provided)) {
+      return res.status(401).json({
+        success: false,
+        code: "FAUCET_UNAUTHORIZED",
+        errorCode: "FAUCET_UNAUTHORIZED",
+        error: "Valid Meridian faucet token is required",
+        message: "Valid Meridian faucet token is required",
+        data: { code: "FAUCET_UNAUTHORIZED" },
+      });
+    }
+
+    return next();
+  };
+}
+
+/**
+ * Dedicated stricter faucet middleware: optional `MERIDIAN_FAUCET_TOKEN` gate +
+ * tighter per-IP fixed-window rate limiter (default 12 req/min).
+ */
+export function createFaucetRateLimiter({ windowMs = 60_000, maxRequests = 12 } = {}) {
+  const tokenGate = createFaucetTokenGate();
+  const ipLimiter = createIpRateLimiter({ windowMs, maxRequests });
+
+  return function faucetRateLimitMiddleware(req, res, next) {
+    return tokenGate(req, res, () => ipLimiter(req, res, next));
+  };
+}
+
+/**
+ * Per-target-contract cooldown middleware for `/api/faucet/fund-account` (default 10s).
+ * Prevents rapid repeated draining to the same Smart Account / address.
+ */
+export function createFundAccountCooldownMiddleware({ cooldownMs = 10_000 } = {}) {
+  const cooldowns = new Map();
+
+  const cleanupTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [target, expiresAt] of cooldowns.entries()) {
+      if (now >= expiresAt) {
+        cooldowns.delete(target);
+      }
+    }
+  }, Math.max(cooldownMs, 30_000));
+  if (typeof cleanupTimer.unref === "function") {
+    cleanupTimer.unref();
+  }
+
+  return function fundAccountCooldownMiddleware(req, res, next) {
+    const body = req.body ?? {};
+    const rawTarget = body.smartAccountId ?? body.accountId ?? body.address;
+    const target = typeof rawTarget === "string" ? rawTarget.trim() : "";
+    if (!target) {
+      return next();
+    }
+
+    const now = Date.now();
+    const expiresAt = cooldowns.get(target);
+    if (expiresAt && now < expiresAt) {
+      const retryAfterSec = Math.max(1, Math.ceil((expiresAt - now) / 1000));
+      res.setHeader("Retry-After", String(retryAfterSec));
+      return res.status(429).json({
+        success: false,
+        code: RelayerErrorCodes.RATE_LIMITED,
+        errorCode: RelayerErrorCodes.RATE_LIMITED,
+        error: `Target account funding cooldown active (${Math.round(cooldownMs / 1000)}s per account)`,
+        message: `This account was just funded. Retry in ${retryAfterSec}s.`,
+        data: { code: RelayerErrorCodes.RATE_LIMITED, retryAfterSec },
+      });
+    }
+
+    const nextExpiresAt = now + cooldownMs;
+    cooldowns.set(target, nextExpiresAt);
+
+    // Release cooldown immediately if request failed client-side validation (HTTP 400)
+    res.on("finish", () => {
+      if (res.statusCode === 400 && cooldowns.get(target) === nextExpiresAt) {
+        cooldowns.delete(target);
+      }
+    });
+
+    return next();
+  };
+}
+
+export const faucetRateLimiter = createFaucetRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 12,
+});
+export const fundAccountCooldown = createFundAccountCooldownMiddleware({
+  cooldownMs: 10_000,
+});
 
 function sendErrorResponse(res, err) {
   if (err instanceof RelayerHttpError) {
@@ -159,11 +292,27 @@ async function handleCreateSupplier(req, res) {
  * - POST /api/faucet/pay-invoice
  * - POST /api/faucet/create-supplier
  */
-export function createFaucetRouter({ rateLimitMax = 60, windowMs = 60_000 } = {}) {
+export function createFaucetRouter({
+  rateLimitMax,
+  windowMs,
+  cooldownMs,
+} = {}) {
   const router = Router();
-  router.use(createIpRateLimiter({ windowMs, maxRequests: rateLimitMax }));
+  const hasCustomLimit = rateLimitMax !== undefined || windowMs !== undefined;
+  const limiter = hasCustomLimit
+    ? createFaucetRateLimiter({
+        windowMs: windowMs ?? 60_000,
+        maxRequests: rateLimitMax ?? 12,
+      })
+    : faucetRateLimiter;
+  const targetCooldown =
+    cooldownMs !== undefined
+      ? createFundAccountCooldownMiddleware({ cooldownMs })
+      : fundAccountCooldown;
 
-  router.post("/fund-account", handleFundAccount);
+  router.use(limiter);
+
+  router.post("/fund-account", targetCooldown, handleFundAccount);
   router.post("/pay-invoice", handlePayInvoice);
   router.post("/create-supplier", handleCreateSupplier);
 
@@ -178,7 +327,12 @@ export function createFaucetRouter({ rateLimitMax = 60, windowMs = 60_000 } = {}
  * - GET  /api/relayer/status          (readiness, OZ Channels boolean, sponsor pubkey & XLM balance, allowlist)
  * - POST /api/relayer/faucet/*        (aliases for faucet routes so both /api/faucet/* and /api/relayer/faucet/* work)
  */
-export function createRelayerRouter({ rateLimitMax = 120, windowMs = 60_000 } = {}) {
+export function createRelayerRouter({
+  rateLimitMax = 120,
+  windowMs = 60_000,
+  faucetLimiter = faucetRateLimiter,
+  faucetFundCooldown = fundAccountCooldown,
+} = {}) {
   const router = Router();
   const rateLimit = createIpRateLimiter({ windowMs, maxRequests: rateLimitMax });
 
@@ -209,10 +363,10 @@ export function createRelayerRouter({ rateLimitMax = 120, windowMs = 60_000 } = 
     }
   });
 
-  // Faucet aliases under /api/relayer/faucet/* as well as dedicated /api/faucet/*
-  router.post("/faucet/fund-account", rateLimit, handleFundAccount);
-  router.post("/faucet/pay-invoice", rateLimit, handlePayInvoice);
-  router.post("/faucet/create-supplier", rateLimit, handleCreateSupplier);
+  // Faucet aliases under /api/relayer/faucet/* share the stricter faucetRateLimiter & per-target cooldown
+  router.post("/faucet/fund-account", faucetLimiter, faucetFundCooldown, handleFundAccount);
+  router.post("/faucet/pay-invoice", faucetLimiter, handlePayInvoice);
+  router.post("/faucet/create-supplier", faucetLimiter, handleCreateSupplier);
 
   return router;
 }

@@ -113,6 +113,21 @@ export function createApp({ enableLogging = true } = {}) {
   const app = express();
   app.disable("x-powered-by");
 
+  const rawTrustProxy = String(process.env.MERIDIAN_TRUST_PROXY ?? "").trim();
+  if (
+    rawTrustProxy &&
+    rawTrustProxy !== "0" &&
+    rawTrustProxy.toLowerCase() !== "false"
+  ) {
+    if (rawTrustProxy.toLowerCase() === "true") {
+      app.set("trust proxy", true);
+    } else if (/^\d+$/.test(rawTrustProxy)) {
+      app.set("trust proxy", Number.parseInt(rawTrustProxy, 10));
+    } else {
+      app.set("trust proxy", rawTrustProxy);
+    }
+  }
+
   app.use(cors(buildCorsOptionsDelegate(config.corsOrigin)));
   app.use(express.json({ limit: "1mb" }));
 

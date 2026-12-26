@@ -77,9 +77,22 @@ export function createAccountRouter() {
     }
   });
 
-  router.get("/oracles", async (_req, res) => {
+  router.get("/oracles", async (req, res) => {
     try {
-      const result = await getOracleAndPoolState();
+      const amountUsdc =
+        typeof req.query?.amountUsdc === "string"
+          ? req.query.amountUsdc.trim()
+          : undefined;
+      const slippageBps =
+        typeof req.query?.slippageBps === "string"
+          ? req.query.slippageBps.trim()
+          : undefined;
+      const result = await getOracleAndPoolState({
+        ...(amountUsdc !== undefined && amountUsdc !== "" ? { amountUsdc } : {}),
+        ...(slippageBps !== undefined && slippageBps !== ""
+          ? { slippageBps }
+          : {}),
+      });
       return sendSuccess(res, result);
     } catch (err) {
       return sendError(res, err, "ORACLES_INSPECT_FAILED");

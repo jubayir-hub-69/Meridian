@@ -47,6 +47,22 @@ const SEP58_ARCHIVE_INFO = Object.freeze({
   reproducibleCommand: "stellar contract build archive --dry-run",
 });
 
+// Published Stellar Testnet release WASM SHA-256 hashes (verified live on-chain)
+const PUBLISHED_RELEASE_WASM_SHA256 = Object.freeze({
+  mldsaVerifier:
+    "993ca9eac07b3599a78da2a6ba720996e3c3b8db36887612cf30f1673dbfe4ca",
+  agentPolicy:
+    "fef50e79f4fe4fd15b18f3bf605d4a8ad2191ebb04012574828dfdca3343d89d",
+  invoiceRouter:
+    "9b96b7feaf2e61808020cbdc3dbdcfcbb388c44938e32fb5ca0d9b117afe99fe",
+  oracleGuard:
+    "52e27dd427e48c71a5bbc974f60ec3ba37f863b9869f8b8b94949235f3069fff",
+  defiRouter:
+    "73a0d61897c39f6141fd4aa0cd33b69298d5e7c726bbbafdc50260f0d4803d9f",
+  parityDeFiRouter:
+    "73a0d61897c39f6141fd4aa0cd33b69298d5e7c726bbbafdc50260f0d4803d9f",
+});
+
 // Verified Phase 1 & Phase 2 live Stellar Testnet proof transactions
 // (can also be augmented/overridden via optional `proof-manifest.json` in repo root)
 const VERIFIED_PHASE_PROOFS = Object.freeze({
@@ -920,6 +936,199 @@ async function readYieldPositionFromRouter(routerId, routerRole, ownerId, assetS
   }
 }
 
+function parseEarliestLedgerFromRpcError(errorMsg) {
+  const match = String(errorMsg ?? "").match(
+    /ledger range:\s*\[(\d+)\s*[-,]\s*(\d+)\]/i
+  );
+  if (match) {
+    return Number.parseInt(match[1], 10);
+  }
+  return null;
+}
+
+function decodeEventCursorLedger(cursor) {
+  if (typeof cursor !== "string") return null;
+  const prefix = cursor.split("-")[0];
+  if (!/^\d+$/.test(prefix)) return null;
+  try {
+    return Number(BigInt(prefix) >> 32n);
+  } catch {
+    return null;
+  }
+}
+
+async function fetchRecentAccountTransfers(contractId, network) {
+  const contractIds = [config.usdcSac, config.eurcSac].filter(Boolean);
+  if (contractIds.length === 0) return [];
+
+  const latestLedger = network.sequence;
+  const retentionFloor =
+    network.oldestLedger != null
+      ? network.oldestLedger
+      : network.ledgerRetentionWindow != null
+        ? Math.max(1, latestLedger - network.ledgerRetentionWindow + 1)
+        : 1;
+  const earliestWindowStart = Math.min(
+    latestLedger,
+    Math.max(latestLedger - 50_000, retentionFloor, 1)
+  );
+
+  const transferTopicXdr = xdr.ScVal.scvSymbol("transfer").toXdr("base64");
+  const accountTopicXdr = Address.fromString(contractId).toScVal().toXdr("base64");
+
+  const filters = [
+    {
+      type: "contract",
+      contractIds,
+      topics: [
+        [transferTopicXdr, "*", accountTopicXdr, "*"],
+        [transferTopicXdr, accountTopicXdr, "*", "*"],
+      ],
+    },
+  ];
+
+  // Soroban RPC getEvents scans ~10,000 ledgers per call; query newest-first in
+  // 10,000-ledger slices so recent transfers are ALWAYS returned promptly even
+  // when earlier slices are empty.
+  const CHUNK_LEDGERS = 10_000;
+  const PAGE_LIMIT = 100;
+  const seenEventIds = new Set();
+  const transfers = [];
+
+  function ingestBatch(batch) {
+    for (const ev of batch) {
+      if (ev.id && seenEventIds.has(ev.id)) continue;
+      if (ev.id) seenEventIds.add(ev.id);
+
+      let topics;
+      let value;
+      try {
+        topics = (ev.topic ?? []).map((t) => scValToNative(t));
+        value = scValToNative(ev.value);
+      } catch {
+        continue;
+      }
+
+      if (topics[0] !== "transfer") continue;
+      const from = String(topics[1] ?? "");
+      const to = String(topics[2] ?? "");
+      if (from !== contractId && to !== contractId) continue;
+
+      let amountRaw = 0n;
+      let muxedId = null;
+      if (
+        typeof value === "bigint" ||
+        typeof value === "number" ||
+        typeof value === "string"
+      ) {
+        amountRaw = BigInt(value);
+      } else if (value && typeof value === "object") {
+        amountRaw = BigInt(value.amount ?? 0);
+        if (value.to_muxed_id !== undefined && value.to_muxed_id !== null) {
+          muxedId = BigInt(value.to_muxed_id).toString();
+        }
+      } else {
+        continue;
+      }
+
+      const sacId =
+        typeof ev.contractId === "string"
+          ? ev.contractId
+          : ev.contractId?.contractId?.() ?? String(ev.contractId ?? "");
+      const assetMeta = assetMetaFromSac(sacId);
+      if (assetMeta.symbol !== "USDC" && assetMeta.symbol !== "EURC") {
+        continue;
+      }
+
+      const direction = to === contractId && from !== contractId ? "in" : "out";
+      const counterparty = direction === "in" ? from : to;
+
+      transfers.push({
+        _eventId: String(ev.id ?? ""),
+        txHash: String(ev.txHash ?? ""),
+        explorerUrl: txExplorerUrl(String(ev.txHash ?? "")),
+        direction,
+        assetSymbol: assetMeta.symbol,
+        amountRaw: amountRaw.toString(),
+        amountFormatted: formatUnits(amountRaw, assetMeta.decimals),
+        counterparty,
+        muxedId,
+        ledger: Number(ev.ledger ?? 0),
+        timestamp: ev.ledgerClosedAt ?? null,
+      });
+    }
+  }
+
+  async function scanSlice(sliceStart, sliceEnd, maxPages = 2) {
+    let cursor = undefined;
+    let effectiveStart = sliceStart;
+    for (let page = 0; page < maxPages; page += 1) {
+      const req = cursor
+        ? { cursor, endLedger: sliceEnd, filters, limit: PAGE_LIMIT }
+        : { startLedger: effectiveStart, endLedger: sliceEnd, filters, limit: PAGE_LIMIT };
+
+      let res;
+      try {
+        res = await rpcServer.getEvents(req);
+      } catch (err) {
+        const earliest = parseEarliestLedgerFromRpcError(err?.message ?? err);
+        if (!cursor && earliest != null && effectiveStart < earliest) {
+          if (earliest > sliceEnd) return;
+          effectiveStart = earliest;
+          res = await rpcServer.getEvents({
+            startLedger: effectiveStart,
+            endLedger: sliceEnd,
+            filters,
+            limit: PAGE_LIMIT,
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      const batch = res.events ?? [];
+      ingestBatch(batch);
+
+      if (!res.cursor || res.cursor === cursor) break;
+      const cursorLedger = decodeEventCursorLedger(res.cursor);
+      if (batch.length < PAGE_LIMIT && (cursorLedger === null || cursorLedger >= sliceEnd)) {
+        break;
+      }
+      cursor = res.cursor;
+    }
+  }
+
+  try {
+    // 1. Scan most recent 10,000-ledger slice first (up to 3 pages for active accounts)
+    const newestSliceStart = Math.max(latestLedger - CHUNK_LEDGERS, earliestWindowStart);
+    await scanSlice(newestSliceStart, latestLedger, 3);
+
+    // 2. If fewer than 25 transfers found and older ledgers remain in our 50k window,
+    // scan older 10,000-ledger slices in parallel
+    if (transfers.length < 25 && newestSliceStart > earliestWindowStart) {
+      const olderSlices = [];
+      let end = newestSliceStart - 1;
+      while (end >= earliestWindowStart && olderSlices.length < 4) {
+        const start = Math.max(earliestWindowStart, end - CHUNK_LEDGERS + 1);
+        olderSlices.push([start, end]);
+        end = start - 1;
+      }
+      await Promise.allSettled(
+        olderSlices.map(([s, e]) => scanSlice(s, e, 1))
+      );
+    }
+  } catch {
+    if (transfers.length === 0) return [];
+  }
+
+  transfers.sort((a, b) => {
+    if (b.ledger !== a.ledger) return b.ledger - a.ledger;
+    return b._eventId.localeCompare(a._eventId);
+  });
+
+  return transfers.slice(0, 50).map(({ _eventId, ...item }) => item);
+}
+
 export async function getAccountSummary(contractId) {
   if (!isValidStellarAddress(contractId)) {
     const err = new Error(
@@ -937,37 +1146,46 @@ export async function getAccountSummary(contractId) {
     Boolean(config.defiRouterParityId) &&
     config.defiRouterParityId !== config.defiRouterId;
 
-  const [usdcBal, eurcBal, xlmBal, smartAccount, primaryYield, parityYield, xoxnoRes] =
-    await Promise.all([
-      readSacBalance(config.usdcSac, contractId),
-      readSacBalance(config.eurcSac, contractId),
-      readSacBalance(config.xlmSac, contractId),
-      isContract
-        ? introspectSmartAccountRules(contractId, network.sequence)
-        : Promise.resolve({
-            isSmartAccount: false,
-            contextRulesCount: 0,
-            rules: [],
-            hasPasskeySigner: false,
-            hasPqRecoverySigner: false,
-            hasAgentSessionRule: false,
-          }),
-      readYieldPositionFromRouter(
-        config.defiRouterId,
-        "primary",
-        contractId,
-        config.usdcSac
-      ),
-      hasDistinctParityRouter
-        ? readYieldPositionFromRouter(
-            config.defiRouterParityId,
-            "parity",
-            contractId,
-            config.usdcSac
-          )
-        : Promise.resolve(null),
-      fetchLiveXoxnoAssets(),
-    ]);
+  const [
+    usdcBal,
+    eurcBal,
+    xlmBal,
+    smartAccount,
+    primaryYield,
+    parityYield,
+    xoxnoRes,
+    recentTransfers,
+  ] = await Promise.all([
+    readSacBalance(config.usdcSac, contractId),
+    readSacBalance(config.eurcSac, contractId),
+    readSacBalance(config.xlmSac, contractId),
+    isContract
+      ? introspectSmartAccountRules(contractId, network.sequence)
+      : Promise.resolve({
+          isSmartAccount: false,
+          contextRulesCount: 0,
+          rules: [],
+          hasPasskeySigner: false,
+          hasPqRecoverySigner: false,
+          hasAgentSessionRule: false,
+        }),
+    readYieldPositionFromRouter(
+      config.defiRouterId,
+      "primary",
+      contractId,
+      config.usdcSac
+    ),
+    hasDistinctParityRouter
+      ? readYieldPositionFromRouter(
+          config.defiRouterParityId,
+          "parity",
+          contractId,
+          config.usdcSac
+        )
+      : Promise.resolve(null),
+    fetchLiveXoxnoAssets(),
+    fetchRecentAccountTransfers(contractId, network),
+  ]);
 
   const xoxnoUsdcEntry = xoxnoRes.assets.find(
     (a) => a.sac === config.usdcSac || a.symbol === "USDC"
@@ -1007,6 +1225,7 @@ export async function getAccountSummary(contractId) {
         xoxnoApiError: xoxnoRes.error ?? null,
         xoxnoUsdcMarket,
       },
+      recentTransfers,
     },
   };
 }
@@ -1031,20 +1250,24 @@ function buildSep7PaymentUri({ muxedAddress, expectedAmountRaw, assetMeta, label
   return `web+stellar:pay?${parts.join("&")}`;
 }
 
-function parseEarliestLedgerFromRpcError(errorMsg) {
-  const match = String(errorMsg ?? "").match(
-    /ledger range:\s*\[(\d+)\s*[-,]\s*(\d+)\]/i
-  );
-  if (match) {
-    return Number.parseInt(match[1], 10);
-  }
-  return null;
-}
-
-async function scanLiveMuxedTransferEvents(owner, network) {
+async function scanLiveMuxedTransferEvents(owner, network, { startLedger: requestedStartLedger } = {}) {
   const latestLedger = network.sequence;
   const oldestLedger = network.oldestLedger;
-  let startLedger = Math.max(latestLedger - 10_000, oldestLedger ?? 1, 1);
+  const retentionFloor =
+    oldestLedger != null
+      ? oldestLedger
+      : network.ledgerRetentionWindow != null
+        ? Math.max(1, latestLedger - network.ledgerRetentionWindow + 1)
+        : 1;
+  const defaultStart = Math.max(latestLedger - 10_000, retentionFloor, 1);
+  let startLedger = Math.min(
+    latestLedger,
+    Math.max(
+      requestedStartLedger != null ? requestedStartLedger : defaultStart,
+      retentionFloor,
+      1
+    )
+  );
 
   const contractIds = [config.usdcSac, config.eurcSac].filter(Boolean);
   const transferTopicXdr = xdr.ScVal.scvSymbol("transfer").toXdr("base64");
@@ -1068,8 +1291,8 @@ async function scanLiveMuxedTransferEvents(owner, network) {
         params.startLedger != null &&
         params.startLedger < earliest
       ) {
-        startLedger = earliest;
-        return rpcServer.getEvents({ ...params, startLedger: earliest });
+        startLedger = Math.min(latestLedger, earliest);
+        return rpcServer.getEvents({ ...params, startLedger });
       }
       throw err;
     }
@@ -1080,9 +1303,11 @@ async function scanLiveMuxedTransferEvents(owner, network) {
   let effectiveOldestLedger = oldestLedger;
   let effectiveLatestLedger = latestLedger;
   let scanError = null;
+  let pagesFetched = 0;
+  let truncated = false;
 
   try {
-    const MAX_PAGES = 5;
+    const MAX_PAGES = 20;
     const PAGE_LIMIT = 200;
 
     for (let page = 0; page < MAX_PAGES; page += 1) {
@@ -1091,6 +1316,7 @@ async function scanLiveMuxedTransferEvents(owner, network) {
         : { startLedger, filters: baseFilter, limit: PAGE_LIMIT };
 
       const res = await fetchPage(req);
+      pagesFetched += 1;
       if (res.oldestLedger != null) {
         effectiveOldestLedger = Number(res.oldestLedger);
       }
@@ -1144,7 +1370,20 @@ async function scanLiveMuxedTransferEvents(owner, network) {
         });
       }
 
-      if (batch.length < PAGE_LIMIT || !res.cursor) {
+      if (!res.cursor || res.cursor === cursor) {
+        break;
+      }
+      const cursorLedger = decodeEventCursorLedger(res.cursor);
+      // Soroban RPC internally chunks getEvents (~10,000 ledgers per call) and returns
+      // a cursor advancing toward latestLedger even when a slice has < PAGE_LIMIT events.
+      const reachedEndOfWindow =
+        batch.length < PAGE_LIMIT &&
+        (cursorLedger === null || cursorLedger >= latestLedger);
+      if (reachedEndOfWindow) {
+        break;
+      }
+      if (page === MAX_PAGES - 1) {
+        truncated = true;
         break;
       }
       cursor = res.cursor;
@@ -1161,6 +1400,8 @@ async function scanLiveMuxedTransferEvents(owner, network) {
       oldestLedger: effectiveOldestLedger,
       scannedContracts: contractIds,
       scanError,
+      pagesFetched,
+      truncated,
     },
   };
 }
@@ -1177,17 +1418,79 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
 
   const network = await getLatestNetworkState();
 
-  // Fetch owner's invoice IDs and scan live SAC CAP-84 muxed events in parallel
-  const [invoiceIdsRaw, eventScan] = await Promise.all([
-    readContractView(config.invoiceRouterId, "list_owner_invoices", [
-      Address.fromString(owner).toScVal(),
-    ]),
-    scanLiveMuxedTransferEvents(owner, network),
-  ]);
+  // Step 1: Read owner's invoice IDs and full on-chain records first so we know
+  // the exact earliest open invoice created_ledger across the full RPC retention window.
+  const invoiceIdsRaw = await readContractView(
+    config.invoiceRouterId,
+    "list_owner_invoices",
+    [Address.fromString(owner).toScVal()]
+  );
 
   const invoiceIds = (Array.isArray(invoiceIdsRaw) ? invoiceIdsRaw : []).map(
     (id) => BigInt(id)
   );
+
+  const rawInvoiceRows = (
+    await Promise.all(
+      invoiceIds.map(async (invoiceId) => {
+        const idScVal = xdr.ScVal.scvU64(
+          xdr.Uint64.fromString(invoiceId.toString())
+        );
+
+        const [invRes, receiptRes, muxedRes] = await Promise.allSettled([
+          readContractView(config.invoiceRouterId, "get_invoice", [idScVal]),
+          readContractView(config.invoiceRouterId, "get_receipt", [idScVal]),
+          readContractView(config.invoiceRouterId, "get_muxed_strkey", [idScVal]),
+        ]);
+
+        const inv = invRes.status === "fulfilled" ? invRes.value : null;
+        if (!inv) return null;
+
+        return {
+          invoiceId,
+          inv,
+          status: normalizeEnumTag(inv.status),
+          createdLedger: Number(inv.created_ledger ?? 0),
+          receiptRaw: receiptRes.status === "fulfilled" ? receiptRes.value : null,
+          muxedStrkey:
+            muxedRes.status === "fulfilled" ? String(muxedRes.value ?? "") : "",
+        };
+      })
+    )
+  ).filter(Boolean);
+
+  const openCreatedLedgers = rawInvoiceRows
+    .filter((row) => row.status === "Open" && row.createdLedger > 0)
+    .map((row) => row.createdLedger);
+  const earliestOpenInvoiceCreatedLedger =
+    openCreatedLedgers.length > 0 ? Math.min(...openCreatedLedgers) : null;
+
+  const allCreatedLedgers = rawInvoiceRows
+    .filter((row) => row.createdLedger > 0)
+    .map((row) => row.createdLedger);
+  const retentionFloor =
+    network.oldestLedger != null
+      ? network.oldestLedger
+      : network.ledgerRetentionWindow != null
+        ? Math.max(1, network.sequence - network.ledgerRetentionWindow + 1)
+        : 1;
+
+  const desiredStartLedger =
+    earliestOpenInvoiceCreatedLedger != null
+      ? earliestOpenInvoiceCreatedLedger
+      : allCreatedLedgers.length > 0
+        ? Math.min(...allCreatedLedgers)
+        : Math.max(1, network.sequence - 10_000);
+
+  const scanStartLedger = Math.min(
+    network.sequence,
+    Math.max(desiredStartLedger, retentionFloor, 1)
+  );
+
+  // Step 2: Scan live SAC CAP-84 muxed transfer events across the full needed window
+  const eventScan = await scanLiveMuxedTransferEvents(owner, network, {
+    startLedger: scanStartLedger,
+  });
 
   // Index detected muxed events by to_muxed_id (= invoice_id)
   const eventsByMuxedId = new Map();
@@ -1198,29 +1501,10 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
   }
 
   const knownInvoiceIdSet = new Set(invoiceIds.map((id) => id.toString()));
+  const effectiveScanStart = eventScan.scanWindow.startLedger;
 
-  // Fetch full on-chain Invoice, InvoiceReceipt, and CAP-84 W.../M... strkey for each invoice
-  const invoices = await Promise.all(
-    invoiceIds.map(async (invoiceId) => {
-      const idScVal = xdr.ScVal.scvU64(
-        xdr.Uint64.fromString(invoiceId.toString())
-      );
-
-      const [invRes, receiptRes, muxedRes] = await Promise.allSettled([
-        readContractView(config.invoiceRouterId, "get_invoice", [idScVal]),
-        readContractView(config.invoiceRouterId, "get_receipt", [idScVal]),
-        readContractView(config.invoiceRouterId, "get_muxed_strkey", [idScVal]),
-      ]);
-
-      const inv = invRes.status === "fulfilled" ? invRes.value : null;
-      if (!inv) return null;
-
-      const receiptRaw =
-        receiptRes.status === "fulfilled" ? receiptRes.value : null;
-      const muxedStrkey =
-        muxedRes.status === "fulfilled" ? String(muxedRes.value ?? "") : "";
-
-      const status = normalizeEnumTag(inv.status);
+  const validInvoices = rawInvoiceRows.map(
+    ({ invoiceId, inv, status, createdLedger, receiptRaw, muxedStrkey }) => {
       const assetMeta = assetMetaFromSac(String(inv.asset));
       const expectedAmountRaw = BigInt(inv.expected_amount ?? 0);
       const paidAmountRaw = BigInt(inv.paid_amount ?? 0);
@@ -1274,6 +1558,10 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
           }
         : null;
 
+      const olderThanScanWindow = Boolean(
+        createdLedger > 0 && createdLedger < effectiveScanStart
+      );
+
       return {
         id: idStr,
         owner: String(inv.owner),
@@ -1292,7 +1580,7 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
         paidAmountFormatted: formatUnits(paidAmountRaw, assetMeta.decimals),
         paidAmount: Number(paidAmountRaw) / 10 ** assetMeta.decimals,
         status,
-        createdLedger: Number(inv.created_ledger ?? 0),
+        createdLedger,
         createdTs: Number(inv.created_ts ?? 0),
         expiresAt: Number(inv.expires_at ?? 0),
         payer: inv.payer ? String(inv.payer) : null,
@@ -1317,6 +1605,7 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
         detectedOnChain,
         readyForReconciliation,
         reconciliationState,
+        olderThanScanWindow,
         detectedMuxedEvents: matchingEvents,
         latestMuxedEvent,
         reconcileSuggestion: readyForReconciliation
@@ -1333,13 +1622,18 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
             }
           : null,
       };
-    })
+    }
   );
 
-  const validInvoices = invoices.filter(Boolean);
   const unmatchedMuxedEvents = eventScan.muxedEvents.filter(
     (ev) => !knownInvoiceIdSet.has(ev.toMuxedId)
   );
+
+  const hasOpenInvoiceOlderThanScanWindow = validInvoices.some(
+    (inv) => inv.status === "Open" && inv.olderThanScanWindow
+  );
+  const coversAllOpenInvoices =
+    !eventScan.scanWindow.scanError && !hasOpenInvoiceOlderThanScanWindow;
 
   // Strictly mutually exclusive status buckets that ALWAYS sum to totalInvoices:
   // awaitingPaymentCount + readyToReconcileCount + paidCount + cancelledCount === totalInvoices
@@ -1369,7 +1663,11 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
       invoices: validInvoices,
       detectedMuxedEventsCount: eventScan.muxedEvents.length,
       unmatchedMuxedEvents,
-      scanWindow: eventScan.scanWindow,
+      scanWindow: {
+        ...eventScan.scanWindow,
+        earliestOpenInvoiceCreatedLedger,
+        coversAllOpenInvoices,
+      },
     },
   };
 }
@@ -1436,6 +1734,127 @@ async function inspectSingleOracleAsset(symbol, assetSac) {
   };
 }
 
+function parseDecimalToStroops(rawInput, fieldName = "amountUsdc") {
+  const text = String(rawInput ?? "").trim();
+  if (!/^\d+(\.\d{1,7})?$/.test(text)) {
+    const err = new Error(
+      `Invalid ${fieldName} "${text}": expected positive decimal with up to 7 decimal places`
+    );
+    err.statusCode = 400;
+    err.code = "INVALID_AMOUNT";
+    throw err;
+  }
+  const [whole, frac = ""] = text.split(".");
+  const stroops = BigInt(whole) * 10_000_000n + BigInt(frac.padEnd(7, "0"));
+  if (stroops <= 0n || stroops > 1_000_000_000n * 10_000_000n) {
+    const err = new Error(
+      `Invalid ${fieldName} "${text}": must be > 0 and <= 1000000000`
+    );
+    err.statusCode = 400;
+    err.code = "INVALID_AMOUNT";
+    throw err;
+  }
+  return { stroops, normalized: text };
+}
+
+function parseSlippageBps(rawInput, defaultBps = 250) {
+  if (rawInput === undefined || rawInput === null || String(rawInput).trim() === "") {
+    return defaultBps;
+  }
+  const text = String(rawInput).trim();
+  if (!/^\d+$/.test(text)) {
+    const err = new Error(
+      `Invalid slippageBps "${text}": expected integer between 1 and 5000`
+    );
+    err.statusCode = 400;
+    err.code = "INVALID_SLIPPAGE_BPS";
+    throw err;
+  }
+  const parsed = Number.parseInt(text, 10);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 5000) {
+    const err = new Error(
+      `Invalid slippageBps "${text}": must be between 1 and 5000 bps`
+    );
+    err.statusCode = 400;
+    err.code = "INVALID_SLIPPAGE_BPS";
+    throw err;
+  }
+  return parsed;
+}
+
+function computeSoroswapV1AmountOut(amountInRaw, reserveInRaw, reserveOutRaw) {
+  if (amountInRaw <= 0n || reserveInRaw <= 0n || reserveOutRaw <= 0n) {
+    return 0n;
+  }
+  const amountInWithFee = amountInRaw * 997n;
+  const numerator = amountInWithFee * reserveOutRaw;
+  const denominator = reserveInRaw * 1000n + amountInWithFee;
+  return denominator > 0n ? numerator / denominator : 0n;
+}
+
+function computeOracleFairAndMinOut(amountInRaw, priceIn, priceOut, slippageBps) {
+  if (amountInRaw <= 0n || priceIn <= 0n || priceOut <= 0n) {
+    return { fairOut: 0n, minOut: 0n };
+  }
+  const fairOut = (amountInRaw * priceIn) / priceOut;
+  const minOut = (fairOut * BigInt(10_000 - slippageBps)) / 10_000n;
+  return { fairOut, minOut };
+}
+
+function computeMaxUsdcForSlippage(
+  reserveUsdc,
+  reserveEurc,
+  priceIn,
+  priceOut,
+  slippageBps
+) {
+  if (
+    reserveUsdc <= 0n ||
+    reserveEurc <= 0n ||
+    priceIn <= 0n ||
+    priceOut <= 0n ||
+    slippageBps <= 0 ||
+    slippageBps >= 10_000
+  ) {
+    return 0n;
+  }
+
+  const lhsBound =
+    (997n * reserveEurc * priceOut * 10_000n) /
+    (priceIn * BigInt(10_000 - slippageBps));
+  const baseDen = reserveUsdc * 1000n;
+  if (lhsBound <= baseDen) {
+    return 0n;
+  }
+  let maxIn = (lhsBound - baseDen) / 997n;
+  if (maxIn <= 0n) {
+    return 0n;
+  }
+
+  const passes = (dx) => {
+    if (dx <= 0n) return false;
+    const out = computeSoroswapV1AmountOut(dx, reserveUsdc, reserveEurc);
+    const { minOut } = computeOracleFairAndMinOut(
+      dx,
+      priceIn,
+      priceOut,
+      slippageBps
+    );
+    return minOut > 0n && out >= minOut;
+  };
+
+  let steps = 0;
+  while (maxIn > 0n && !passes(maxIn) && steps < 16) {
+    maxIn -= 1n;
+    steps += 1;
+  }
+  while (passes(maxIn + 1n) && steps < 32) {
+    maxIn += 1n;
+    steps += 1;
+  }
+  return passes(maxIn) ? maxIn : 0n;
+}
+
 async function inspectSoroswapPool({
   label,
   role,
@@ -1445,6 +1864,9 @@ async function inspectSoroswapPool({
   oracleQuote1Usdc,
   oracleQuote001Usdc250,
   oracleQuote001Usdc500,
+  requestedAmountRaw,
+  requestedSlippageBps,
+  explicitAmountRequested,
 }) {
   const pathVec = xdr.ScVal.scvVec([
     Address.fromString(config.usdcSac).toScVal(),
@@ -1472,6 +1894,9 @@ async function inspectSoroswapPool({
 
   const reserveUsdc = token0 === config.usdcSac ? r0 : r1;
   const reserveEurc = token0 === config.eurcSac ? r0 : r1;
+
+  const priceIn = BigInt(oracleQuote1Usdc.price_in);
+  const priceOut = BigInt(oracleQuote1Usdc.price_out);
 
   const spotEurcPerUsdc =
     reserveUsdc > 0n ? Number(reserveEurc) / Number(reserveUsdc) : 0;
@@ -1504,11 +1929,112 @@ async function inspectSoroswapPool({
       ? Number(((quote001Out - fairOut001) * 10_000n) / fairOut001)
       : -10_000;
 
+  // Dynamic exact Soroswap v1 constant-product quote for requestedAmountRaw
+  const reqOutRaw = computeSoroswapV1AmountOut(
+    requestedAmountRaw,
+    reserveUsdc,
+    reserveEurc
+  );
+  const { fairOut: reqFairOut, minOut: reqMinOut } = computeOracleFairAndMinOut(
+    requestedAmountRaw,
+    priceIn,
+    priceOut,
+    requestedSlippageBps
+  );
+  const { minOut: reqMinOut250 } = computeOracleFairAndMinOut(
+    requestedAmountRaw,
+    priceIn,
+    priceOut,
+    250
+  );
+  const { minOut: reqMinOut500 } = computeOracleFairAndMinOut(
+    requestedAmountRaw,
+    priceIn,
+    priceOut,
+    500
+  );
+
+  const reqAmountInWithFee = requestedAmountRaw * 997n;
+  const reqPriceImpactBps =
+    reserveUsdc > 0n
+      ? Number(
+          (reqAmountInWithFee * 10_000n) /
+            (reserveUsdc * 1000n + reqAmountInWithFee)
+        )
+      : 10_000;
+  const reqEffectiveDeviationBps =
+    reqFairOut > 0n
+      ? Number(((reqOutRaw - reqFairOut) * 10_000n) / reqFairOut)
+      : -10_000;
+  const reqEffectiveRate =
+    requestedAmountRaw > 0n
+      ? Number((reqOutRaw * 10_000_000n) / requestedAmountRaw) / 1e7
+      : 0;
+  const reqPassesAt250Bps =
+    reqOutRaw > 0n && reqMinOut250 > 0n && reqOutRaw >= reqMinOut250;
+  const reqPassesAt500Bps =
+    reqOutRaw > 0n && reqMinOut500 > 0n && reqOutRaw >= reqMinOut500;
+  const reqPassesAtRequestedSlippage =
+    reqOutRaw > 0n && reqMinOut > 0n && reqOutRaw >= reqMinOut;
+
+  // Exact live pool capacity limits at 250 bps and 500 bps vs live 3-oracle fair rate
+  const maxUsdcAt250Raw = computeMaxUsdcForSlippage(
+    reserveUsdc,
+    reserveEurc,
+    priceIn,
+    priceOut,
+    250
+  );
+  const maxUsdcAt500Raw = computeMaxUsdcForSlippage(
+    reserveUsdc,
+    reserveEurc,
+    priceIn,
+    priceOut,
+    500
+  );
+
+  const forRequestedAmount = {
+    amountInRaw: requestedAmountRaw.toString(),
+    amountInFormatted: formatUnits(requestedAmountRaw, 7),
+    amountInUsdc: Number(requestedAmountRaw) / 1e7,
+    requestedSlippageBps,
+    amountOutRaw: reqOutRaw.toString(),
+    amountOutFormatted: formatUnits(reqOutRaw, 7),
+    amountOutEurc: Number(reqOutRaw) / 1e7,
+    effectiveRateEurcPerUsdc: Number(reqEffectiveRate.toFixed(7)),
+    priceImpactBps: reqPriceImpactBps,
+    effectiveDeviationBps: reqEffectiveDeviationBps,
+    oracleFairOutRaw: reqFairOut.toString(),
+    oracleFairOutFormatted: formatUnits(reqFairOut, 7),
+    oracleMinOutRaw: reqMinOut.toString(),
+    oracleMinOutFormatted: formatUnits(reqMinOut, 7),
+    oracleMinOut250BpsRaw: reqMinOut250.toString(),
+    oracleMinOut250BpsFormatted: formatUnits(reqMinOut250, 7),
+    oracleMinOut500BpsRaw: reqMinOut500.toString(),
+    oracleMinOut500BpsFormatted: formatUnits(reqMinOut500, 7),
+    passesAt250Bps: reqPassesAt250Bps,
+    passesAt500Bps: reqPassesAt500Bps,
+    passesAtRequestedSlippage: reqPassesAtRequestedSlippage,
+  };
+
   // Authoritative contract verdict: strictly based on QUOTED OUTPUT (not spot alone!)
   // so UI status and on-chain MeridianDeFiRouter (#7021) NEVER disagree.
   const isSeverelySkewed = absSpotDeviationBps > 5_000;
-  const oracleGuardWillApprove =
-    !isSeverelySkewed && (quote001Passes250Bps || quote001Passes500Bps);
+  const oracleGuardWillApprove = explicitAmountRequested
+    ? !isSeverelySkewed && reqPassesAtRequestedSlippage
+    : !isSeverelySkewed && (quote001Passes250Bps || quote001Passes500Bps);
+
+  const oracleGuardReason = isSeverelySkewed
+    ? `Pool spot rate (${spotEurcPerUsdc.toFixed(6)} EURC/USDC) deviates ${absSpotDeviationBps} bps from live 3-oracle median (${oracleFairRate.toFixed(6)}) — MeridianDeFiRouter refuses fail-closed (#7021 SwapPriceGuardRefused).`
+    : explicitAmountRequested
+      ? reqPassesAtRequestedSlippage
+        ? `Quoted ${formatSep7Amount(requestedAmountRaw, 7)} USDC output (${formatUnits(reqOutRaw, 7)} EURC, ${reqEffectiveDeviationBps} bps vs oracle fair ${formatUnits(reqFairOut, 7)}, price impact ${reqPriceImpactBps} bps) meets the ${requestedSlippageBps} bps OracleGuard floor (${formatUnits(reqMinOut, 7)} EURC).`
+        : `Quoted ${formatSep7Amount(requestedAmountRaw, 7)} USDC output (${formatUnits(reqOutRaw, 7)} EURC, ${reqEffectiveDeviationBps} bps including AMM fee & ${reqPriceImpactBps} bps price impact) is below the ${requestedSlippageBps} bps OracleGuard floor (${formatUnits(reqMinOut, 7)} EURC). Live pool capacity: up to ${formatSep7Amount(maxUsdcAt250Raw, 7)} USDC at 250 bps / ${formatSep7Amount(maxUsdcAt500Raw, 7)} USDC at 500 bps — MeridianDeFiRouter will fail closed (#7021).`
+      : quote001Passes250Bps
+        ? `Quoted 0.01 USDC output (${formatUnits(quote001Out, 7)} EURC, ${effectiveDeviation001Bps} bps vs oracle fair ${formatUnits(fairOut001, 7)}) meets the 250 bps OracleGuard floor (${formatUnits(minOut001At250, 7)} EURC).`
+        : quote001Passes500Bps
+          ? `Quoted 0.01 USDC output (${formatUnits(quote001Out, 7)} EURC, ${effectiveDeviation001Bps} bps vs oracle fair ${formatUnits(fairOut001, 7)}) meets the 500 bps OracleGuard floor (${formatUnits(minOut001At500, 7)} EURC).`
+          : `Quoted 0.01 USDC output (${formatUnits(quote001Out, 7)} EURC, ${effectiveDeviation001Bps} bps including AMM fee & price impact) is below the 500 bps OracleGuard floor (${formatUnits(minOut001At500, 7)} EURC) — MeridianDeFiRouter will fail closed (#7021) until pool liquidity is rebalanced.`;
 
   return {
     label,
@@ -1532,6 +2058,12 @@ async function inspectSoroswapPool({
     spotDeviationBps,
     absSpotDeviationBps,
     spotAlignedAt250Bps,
+    maxUsdcAt250Bps: Number(maxUsdcAt250Raw) / 1e7,
+    maxUsdcAt250BpsRaw: maxUsdcAt250Raw.toString(),
+    maxUsdcAt250BpsFormatted: formatUnits(maxUsdcAt250Raw, 7),
+    maxUsdcAt500Bps: Number(maxUsdcAt500Raw) / 1e7,
+    maxUsdcAt500BpsRaw: maxUsdcAt500Raw.toString(),
+    maxUsdcAt500BpsFormatted: formatUnits(maxUsdcAt500Raw, 7),
     quotes: {
       for1Usdc: {
         amountInRaw: "10000000",
@@ -1557,20 +2089,26 @@ async function inspectSoroswapPool({
         passesAt250Bps: quote001Passes250Bps,
         passesAt500Bps: quote001Passes500Bps,
       },
+      forRequestedAmount,
     },
     oracleGuardWillApprove,
     oracleGuardVerdict: oracleGuardWillApprove ? "APPROVED" : "REFUSED",
-    oracleGuardReason: isSeverelySkewed
-      ? `Pool spot rate (${spotEurcPerUsdc.toFixed(6)} EURC/USDC) deviates ${absSpotDeviationBps} bps from live 3-oracle median (${oracleFairRate.toFixed(6)}) — MeridianDeFiRouter refuses fail-closed (#7021 SwapPriceGuardRefused).`
-      : quote001Passes250Bps
-        ? `Quoted 0.01 USDC output (${formatUnits(quote001Out, 7)} EURC, ${effectiveDeviation001Bps} bps vs oracle fair ${formatUnits(fairOut001, 7)}) meets the 250 bps OracleGuard floor (${formatUnits(minOut001At250, 7)} EURC).`
-        : quote001Passes500Bps
-          ? `Quoted 0.01 USDC output (${formatUnits(quote001Out, 7)} EURC, ${effectiveDeviation001Bps} bps vs oracle fair ${formatUnits(fairOut001, 7)}) meets the 500 bps OracleGuard floor (${formatUnits(minOut001At500, 7)} EURC).`
-          : `Quoted 0.01 USDC output (${formatUnits(quote001Out, 7)} EURC, ${effectiveDeviation001Bps} bps including AMM fee & price impact) is below the 500 bps OracleGuard floor (${formatUnits(minOut001At500, 7)} EURC) — MeridianDeFiRouter will fail closed (#7021) until pool liquidity is rebalanced.`,
+    oracleGuardReason,
   };
 }
 
-export async function getOracleAndPoolState() {
+export async function getOracleAndPoolState({ amountUsdc, slippageBps } = {}) {
+  const explicitAmountRequested =
+    amountUsdc !== undefined &&
+    amountUsdc !== null &&
+    String(amountUsdc).trim() !== "";
+  const { stroops: requestedAmountRaw, normalized: requestedAmountStr } =
+    parseDecimalToStroops(
+      explicitAmountRequested ? amountUsdc : "1.00",
+      "amountUsdc"
+    );
+  const requestedSlippageBps = parseSlippageBps(slippageBps, 250);
+
   const network = await getLatestNetworkState();
 
   const [usdc, xlm, eurc, quote1Usdc, quote001Usdc250, quote001Usdc500] =
@@ -1608,6 +2146,9 @@ export async function getOracleAndPoolState() {
       oracleQuote1Usdc: quote1Usdc,
       oracleQuote001Usdc250: quote001Usdc250,
       oracleQuote001Usdc500: quote001Usdc500,
+      requestedAmountRaw,
+      requestedSlippageBps,
+      explicitAmountRequested,
     }),
     inspectSoroswapPool({
       label: "Parity-Seeded Canonical Soroswap USDC/EURC",
@@ -1618,11 +2159,35 @@ export async function getOracleAndPoolState() {
       oracleQuote1Usdc: quote1Usdc,
       oracleQuote001Usdc250: quote001Usdc250,
       oracleQuote001Usdc500: quote001Usdc500,
+      requestedAmountRaw,
+      requestedSlippageBps,
+      explicitAmountRequested,
     }),
   ]);
 
   const fairOut1 = BigInt(quote1Usdc.fair_out);
   const minOut1 = BigInt(quote1Usdc.min_acceptable_out);
+  const priceIn = BigInt(quote1Usdc.price_in);
+  const priceOut = BigInt(quote1Usdc.price_out);
+
+  const { fairOut: reqFairOut, minOut: reqMinOut } = computeOracleFairAndMinOut(
+    requestedAmountRaw,
+    priceIn,
+    priceOut,
+    requestedSlippageBps
+  );
+  const { minOut: reqMinOut250 } = computeOracleFairAndMinOut(
+    requestedAmountRaw,
+    priceIn,
+    priceOut,
+    250
+  );
+  const { minOut: reqMinOut500 } = computeOracleFairAndMinOut(
+    requestedAmountRaw,
+    priceIn,
+    priceOut,
+    500
+  );
 
   return {
     ledger: network.sequence,
@@ -1645,8 +2210,23 @@ export async function getOracleAndPoolState() {
         minAcceptableOutRaw: minOut1.toString(),
         minAcceptableOutFormatted: formatUnits(minOut1, 7),
         minAcceptableOutEurc: Number(minOut1) / 1e7,
-        priceInUsd: Number(BigInt(quote1Usdc.price_in)) / 1e14,
-        priceOutUsd: Number(BigInt(quote1Usdc.price_out)) / 1e14,
+        priceInUsd: Number(priceIn) / 1e14,
+        priceOutUsd: Number(priceOut) / 1e14,
+      },
+      requestedQuote: {
+        amountUsdc: requestedAmountStr,
+        amountInRaw: requestedAmountRaw.toString(),
+        slippageBps: requestedSlippageBps,
+        fairOutRaw: reqFairOut.toString(),
+        fairOutFormatted: formatUnits(reqFairOut, 7),
+        fairOutEurc: Number(reqFairOut) / 1e7,
+        minAcceptableOutRaw: reqMinOut.toString(),
+        minAcceptableOutFormatted: formatUnits(reqMinOut, 7),
+        minAcceptableOutEurc: Number(reqMinOut) / 1e7,
+        minAcceptableOut250BpsRaw: reqMinOut250.toString(),
+        minAcceptableOut250BpsFormatted: formatUnits(reqMinOut250, 7),
+        minAcceptableOut500BpsRaw: reqMinOut500.toString(),
+        minAcceptableOut500BpsFormatted: formatUnits(reqMinOut500, 7),
       },
       pools: {
         publicSkewed: publicSkewedPool,
@@ -1894,6 +2474,45 @@ function loadOptionalExternalProofManifest() {
   }
 }
 
+function evaluateWasmVerification({
+  onChainWasmSha256,
+  localWasmSha256,
+  publishedWasmSha256,
+}) {
+  const localBuildPresent = Boolean(localWasmSha256);
+  const wasmVerifiedOnChain = Boolean(
+    onChainWasmSha256 &&
+      localWasmSha256 &&
+      onChainWasmSha256 === localWasmSha256
+  );
+  const manifestMatched = Boolean(
+    onChainWasmSha256 &&
+      publishedWasmSha256 &&
+      onChainWasmSha256 === publishedWasmSha256
+  );
+
+  let verificationStatus;
+  if (!onChainWasmSha256) {
+    verificationStatus = "missing_on_chain";
+  } else if (localBuildPresent) {
+    verificationStatus =
+      onChainWasmSha256 === localWasmSha256 ? "matched_local" : "mismatch";
+  } else if (publishedWasmSha256) {
+    verificationStatus =
+      onChainWasmSha256 === publishedWasmSha256 ? "matched_manifest" : "mismatch";
+  } else {
+    verificationStatus = "not_compared";
+  }
+
+  return {
+    localBuildPresent,
+    publishedWasmSha256: publishedWasmSha256 ?? null,
+    manifestMatched,
+    wasmVerifiedOnChain,
+    verificationStatus,
+  };
+}
+
 export async function getProofManifest() {
   const network = await getLatestNetworkState();
 
@@ -1946,10 +2565,24 @@ export async function getProofManifest() {
   ];
   const onChainHashes = await readOnChainWasmHashes(allContractIdsToVerify);
 
+  const externalManifest = loadOptionalExternalProofManifest();
+  const baseProofs = externalManifest?.verifiedProofs ?? VERIFIED_PHASE_PROOFS;
+
   const contracts = contractSpecs.map((spec) => {
     const local = readLocalWasmStats(spec.wasmFile);
     const onChainWasmSha256 = onChainHashes.get(spec.contractId) ?? null;
-    const wasmSha256 = onChainWasmSha256 ?? local?.localWasmSha256 ?? null;
+    const localWasmSha256 = local?.localWasmSha256 ?? null;
+    const publishedWasmSha256 =
+      externalManifest?.publishedWasmSha256?.[spec.key] ??
+      PUBLISHED_RELEASE_WASM_SHA256[spec.key] ??
+      null;
+    const wasmSha256 = onChainWasmSha256 ?? localWasmSha256 ?? null;
+    const verification = evaluateWasmVerification({
+      onChainWasmSha256,
+      localWasmSha256,
+      publishedWasmSha256,
+    });
+
     return {
       ...spec,
       explorerUrl: contractExplorerUrl(spec.contractId),
@@ -1957,19 +2590,27 @@ export async function getProofManifest() {
       wasmBytes: local?.wasmBytes ?? null,
       wasmSha256,
       onChainWasmSha256,
-      localWasmSha256: local?.localWasmSha256 ?? null,
-      wasmVerifiedOnChain:
-        Boolean(onChainWasmSha256) &&
-        (!local?.localWasmSha256 ||
-          onChainWasmSha256 === local.localWasmSha256),
+      localWasmSha256,
+      ...verification,
     };
   });
+
   const parityOnChainWasmHash = config.defiRouterParityId
     ? onChainHashes.get(config.defiRouterParityId) ?? null
     : null;
-
-  const externalManifest = loadOptionalExternalProofManifest();
-  const baseProofs = externalManifest?.verifiedProofs ?? VERIFIED_PHASE_PROOFS;
+  const parityLocal = config.defiRouterParityId
+    ? readLocalWasmStats("meridian_defi_router.wasm")
+    : null;
+  const parityVerification = config.defiRouterParityId
+    ? evaluateWasmVerification({
+        onChainWasmSha256: parityOnChainWasmHash,
+        localWasmSha256: parityLocal?.localWasmSha256 ?? null,
+        publishedWasmSha256:
+          externalManifest?.publishedWasmSha256?.parityDeFiRouter ??
+          PUBLISHED_RELEASE_WASM_SHA256.parityDeFiRouter ??
+          null,
+      })
+    : null;
 
   const enrichProofGroup = (group) => ({
     ...group,
@@ -2015,6 +2656,8 @@ export async function getProofManifest() {
             contractId: config.defiRouterParityId,
             explorerUrl: contractExplorerUrl(config.defiRouterParityId),
             onChainWasmSha256: parityOnChainWasmHash,
+            localWasmSha256: parityLocal?.localWasmSha256 ?? null,
+            ...parityVerification,
             soroswapRouterId: config.paritySoroswapRouter,
             usdcEurcPairId: config.parityUsdcEurcPair,
           }
