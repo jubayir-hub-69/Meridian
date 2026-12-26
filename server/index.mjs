@@ -221,13 +221,16 @@ export function createApp({ enableLogging = true } = {}) {
   return app;
 }
 
+const DEFAULT_LISTEN_HOST =
+  process.env.HOST?.trim() || (process.env.PORT ? "0.0.0.0" : "127.0.0.1");
+
 /**
  * Starts the Meridian Express server on `port` (supports `0` for ephemeral port).
  * Eagerly initializes the live x402 server (non-fatal; paid routes fail closed 503 if unavailable).
  */
 export async function startServer(
   port = config.port,
-  { host = "127.0.0.1", enableLogging = true, eagerX402Init = true } = {}
+  { host = DEFAULT_LISTEN_HOST, enableLogging = true, eagerX402Init = true } = {}
 ) {
   const app = createApp({ enableLogging });
 
