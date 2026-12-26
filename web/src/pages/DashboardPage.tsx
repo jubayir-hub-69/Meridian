@@ -31,6 +31,7 @@ import {
   Toast,
   TxHashLink,
   cx,
+  truncateMiddle,
 } from "../components/UiPrimitives";
 import { ACTIVITY_ICONS } from "../components/activityIcons";
 import { accountExplorerUrl, isWebAuthnSupported } from "../lib/stellar";
@@ -42,6 +43,17 @@ const ACTION_CLASS =
 
 const ACTION_ICON_CLASS =
   "flex h-12 w-12 items-center justify-center rounded-full bg-accent-soft text-accent transition-transform group-active:scale-90 sm:h-7 sm:w-7";
+
+interface UnifiedActivityItem {
+  id: string;
+  hash: string;
+  explorerUrl: string;
+  title: string;
+  meta: string;
+  icon: ReactNode;
+  sortTs: number;
+  sortLedger: number;
+}
 
 function SecurityRow({
   to,
@@ -231,6 +243,73 @@ export function DashboardPage() {
     }
   };
 
+  // Merge browser-recorded account transactions with live on-chain USDC/EURC transfer events
+  // from Soroban RPC (deduplicated by tx hash) so external & incoming payments appear live.
+  const mergedActivity = useMemo<UnifiedActivityItem[]>(() => {
+    const items: UnifiedActivityItem[] = [];
+    const seenHashes = new Set<string>();
+
+    for (const tx of accountTxs) {
+      const key = tx.hash.toLowerCase();
+      seenHashes.add(key);
+      const Icon = ACTIVITY_ICONS[tx.category] ?? ShieldCheck;
+      const parsedTs = Date.parse(tx.timestamp);
+      items.push({
+        id: tx.id,
+        hash: tx.hash,
+        explorerUrl: tx.explorerUrl,
+        title: tx.label,
+        meta: `${tx.ledger ? `Ledger ${tx.ledger.toLocaleString()} · ` : ""}${new Date(tx.timestamp).toLocaleString()}`,
+        icon: <Icon className="h-4 w-4" />,
+        sortTs: Number.isFinite(parsedTs) ? parsedTs : 0,
+        sortLedger: tx.ledger ?? 0,
+      });
+    }
+
+    for (const transfer of summary?.recentTransfers ?? []) {
+      const key = transfer.txHash.toLowerCase();
+      if (seenHashes.has(key)) continue;
+      seenHashes.add(key);
+
+      const numericAmt = Number(transfer.amountFormatted);
+      const amtText = Number.isFinite(numericAmt)
+        ? numericAmt.toFixed(2)
+        : transfer.amountFormatted;
+      const isIncoming = transfer.direction === "in";
+      const parsedTs = transfer.timestamp ? Date.parse(transfer.timestamp) : NaN;
+      const counterpartyShort = transfer.counterparty
+        ? truncateMiddle(transfer.counterparty, 5, 4)
+        : "unknown";
+      const timeSegment =
+        transfer.timestamp && Number.isFinite(parsedTs)
+          ? ` · ${new Date(parsedTs).toLocaleString()}`
+          : "";
+
+      items.push({
+        id: `onchain-${transfer.txHash}-${transfer.direction}-${transfer.ledger}`,
+        hash: transfer.txHash,
+        explorerUrl: transfer.explorerUrl,
+        title: isIncoming
+          ? `Received +${amtText} ${transfer.assetSymbol}${transfer.muxedId ? ` (Invoice #${transfer.muxedId})` : ""}`
+          : `Sent -${amtText} ${transfer.assetSymbol}`,
+        meta: `${isIncoming ? "From" : "To"} ${counterpartyShort} · Ledger ${transfer.ledger.toLocaleString()}${timeSegment} · On-chain`,
+        icon: isIncoming ? (
+          <ArrowDownLeft className="h-4 w-4 text-ok" />
+        ) : (
+          <ArrowUpRight className="h-4 w-4" />
+        ),
+        sortTs: Number.isFinite(parsedTs) ? parsedTs : 0,
+        sortLedger: transfer.ledger ?? 0,
+      });
+    }
+
+    items.sort((a, b) => {
+      if (a.sortTs !== b.sortTs) return b.sortTs - a.sortTs;
+      return b.sortLedger - a.sortLedger;
+    });
+    return items;
+  }, [accountTxs, summary?.recentTransfers]);
+
   // Match verified baseline on-chain proof txs when inspecting Phase 1 or Phase 2 baseline accounts
   const matchedBaselineProofs = useMemo(() => {
     if (!activeAccount?.contractId || !proof?.verifiedProofs) return [];
@@ -286,26 +365,23 @@ export function DashboardPage() {
     }
   }
 
-  const activityCount = accountTxs.length || matchedBaselineProofs.length;
+  const activityCount = mergedActivity.length || matchedBaselineProofs.length;
 
   let activity: ReactNode;
   if (syncing) {
     activity = <SkeletonRows rows={3} label="Loading activity" className="px-5" />;
-  } else if (accountTxs.length > 0) {
+  } else if (mergedActivity.length > 0) {
     activity = (
       <ul className="stagger divide-y divide-line">
-        {accountTxs.slice(0, activityLimit).map((tx) => {
-          const Icon = ACTIVITY_ICONS[tx.category] ?? ShieldCheck;
-          return (
-            <ActivityRow
-              key={tx.id}
-              icon={<Icon className="h-4 w-4" />}
-              title={tx.label}
-              meta={new Date(tx.timestamp).toLocaleString()}
-              trailing={<TxHashLink hash={tx.hash} explorerUrl={tx.explorerUrl} compact />}
-            />
-          );
-        })}
+        {mergedActivity.slice(0, activityLimit).map((item) => (
+          <ActivityRow
+            key={item.id}
+            icon={item.icon}
+            title={item.title}
+            meta={item.meta}
+            trailing={<TxHashLink hash={item.hash} explorerUrl={item.explorerUrl} compact />}
+          />
+        ))}
       </ul>
     );
   } else if (matchedBaselineProofs.length > 0) {
@@ -316,7 +392,7 @@ export function DashboardPage() {
             key={tx.id}
             icon={<ShieldCheck className="h-4 w-4" />}
             title={tx.label}
-            meta="Verified on-chain"
+            meta="Fixed baseline proof · Verified on-chain"
             trailing={<TxHashLink hash={tx.hash} explorerUrl={tx.explorerUrl} compact />}
           />
         ))}
@@ -328,8 +404,8 @@ export function DashboardPage() {
         title="No activity yet"
         description={
           canSign
-            ? "Payments and deposits you make in this browser show up here."
-            : "Nothing recorded in this browser. Full history is on Stellar Expert."
+            ? "In-browser actions and live on-chain USDC/EURC transfers for this account appear here."
+            : "No recent transfers in the current RPC window. Full history is on Stellar Expert."
         }
       />
     );

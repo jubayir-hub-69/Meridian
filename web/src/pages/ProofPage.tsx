@@ -1,9 +1,10 @@
 /**
  * Meridian Phase 4 — Live On-Chain Proof & Honest Status Matrix (`/proof`)
  *
- * Loads live contract deployment verification (`wasmVerifiedOnChain`), Stellar Registry
- * `unverified/` names, WASM SHA-256, SEP-58 `source_sha256`, live relayer & x402 facilitator
- * readiness, verified baseline Stellar Expert tx hashes, and current browser session tx hashes.
+ * Loads live contract deployment verification (`verificationStatus`, `localBuildPresent`,
+ * `manifestMatched`, `publishedWasmSha256`), Stellar Registry `unverified/` names,
+ * WASM SHA-256, SEP-58 `source_sha256`, live relayer & x402 facilitator readiness,
+ * fixed baseline Stellar Expert tx hashes, and current browser session tx hashes.
  */
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
@@ -20,6 +21,7 @@ import {
   fetchX402Info,
   type ProofManifestData,
   type RelayerStatusResponse,
+  type WasmVerificationStatus,
   type X402InfoData,
 } from "../lib/api";
 import {
@@ -40,12 +42,13 @@ import {
   TxHashLink,
   cx,
   truncateMiddle,
+  type StatusBadgeVariant,
 } from "../components/UiPrimitives";
 import { ACTIVITY_ICONS } from "../components/activityIcons";
 
 interface HonestStatusRow {
   capability: string;
-  status: "Working on Testnet" | "Detection / Read-Only" | "Roadmap (Not in MVP)";
+  status: "Working on Testnet" | "Roadmap (Not in MVP)";
   mechanism: string;
   notes: string;
 }
@@ -54,59 +57,66 @@ const HONEST_STATUS_MATRIX: HonestStatusRow[] = [
   {
     capability: "Canonical OpenZeppelin v0.8.0 Smart Accounts",
     status: "Working on Testnet",
-    mechanism: "WASM c514d35e... · Default Ed25519 Testnet session + optional WebAuthn Passkey",
+    mechanism:
+      "WASM c514d35e... · Default Ed25519 Testnet session + optional WebAuthn Passkey + JSON backup/restore",
     notes:
-      "Default onboarding deploys a gasless Testnet Ed25519 Smart Account (localStorage); hardware-backed WebAuthn Passkeys are supported as an optional Smart Account flow (OZ Smart Account Kit is pre-1.0).",
+      "Default onboarding deploys a gasless Testnet Ed25519 Smart Account (stored in browser localStorage with JSON export/restore). Hardware-backed WebAuthn Passkeys are supported as an optional flow (smart-account-kit is pre-1.0).",
   },
   {
     capability: "Protocol 30 CAP-87 ML-DSA-65 Post-Quantum Recovery",
     status: "Working on Testnet",
-    mechanism: "MeridianMlDsaVerifier (sha256(pk) + 5,261B proof, context meridian-mldsa-v1)",
+    mechanism:
+      "MeridianMlDsaVerifier (sha256(pk) + 5,261B proof, context meridian-mldsa-v1) + safe rotation & rule removal",
     notes:
-      "Live verified Circle USDC transfer authorized exclusively by FIPS-204 ML-DSA-65 on Stellar Testnet.",
+      "Registers a CAP-87 post-quantum signing rule alongside Rule #0 (proves native Protocol 30 ML-DSA-65 verification on live USDC transfers; Rule #0 remains Ed25519 unless removed/replaced).",
   },
   {
     capability: "x402-Compatible Zero-Event Agent Spending Policy",
     status: "Working on Testnet",
-    mechanism: "MeridianAgentPolicy + browser-signed HTTP 402 APIs (/api/x402/*)",
+    mechanism:
+      "MeridianAgentPolicy (inline edit limits, revoke, rule removal) + zero-secret browser-signed HTTP 402 APIs",
     notes:
-      "Browser signs the prepared Soroban AuthEntry locally (agent secret never leaves browser); emits 0 policy events in enforce() so x402 facilitators settle cleanly and enforces #4019 & #4009.",
+      "Browser signs prepared Soroban AuthEntries locally (legacy HTTP raw secret mode removed from /api/x402/agent/pay). Policy emits 0 events in enforce() and enforces #4019 & #4009. The /agents page demonstrates real on-chain limits via UI-triggered API payments (no background LLM runs autonomously).",
   },
   {
     capability: "Protocol 30 CAP-84 W... Muxed Invoicing & Reconciliation",
     status: "Working on Testnet",
-    mechanism: "InvoiceRouter + SEP-7 QR + live RPC getEvents to_muxed_id scanner",
+    mechanism:
+      "InvoiceRouter (create, cancel, pay_invoice, owner-attested record_muxed_settlement) + live RPC getEvents scanner",
     notes:
-      "Real on-chain settlement via direct W... transfers + record_muxed_settlement; Testnet demo includes a simulated remote client payer faucet alongside real on-chain settlement.",
+      "CAP-84 W... & SEP-7 QR support varies across Testnet wallets and is verified live via direct SAC transfer and the disclosed Testnet client payer faucet. Reconcile calls owner-attested record_muxed_settlement after live RPC getEvents inspection (Soroban contracts cannot read historical SAC transfers directly; tx-hash replay is blocked via #5010).",
   },
   {
     capability: "Live 3-Oracle Fail-Closed Median & Spread Guard",
     status: "Working on Testnet",
     mechanism:
-      "OracleGuard — USDC/XLM: Reflector CEX + RedStone + Chainlink Proxy · EURC: Reflector CEX + Reflector FX + Chainlink Proxy",
+      "OracleGuard (admin-configured feeds) — USDC/XLM: Reflector CEX + RedStone + Chainlink Proxy · EURC: Reflector CEX + Reflector FX + Chainlink Proxy",
     notes:
-      "Enforces >=3 valid sources, spread bps, and heartbeat freshness on-chain; EURC shares the Reflector provider across CEX/FX feeds and Testnet Chainlink feeds operate via proxy with 24h push heartbeats.",
+      "Enforces quorum, spread bps, and 24h heartbeat freshness fail-closed on-chain. Disclosure: OracleGuard has an admin address for feed configuration (unlike zero-admin MeridianDeFiRouter), EURC shares the Reflector provider across CEX/FX feeds, and Chainlink operates via a Testnet proxy.",
   },
   {
     capability: "Live XOXNO Circle-USDC Yield Buffer",
     status: "Working on Testnet",
-    mechanism: "MeridianDeFiRouter -> XOXNO Testnet Lending Hub 1 Core",
+    mechanism:
+      "MeridianDeFiRouter (immutable, zero-admin) -> XOXNO Testnet Lending Hub 1 Core",
     notes:
-      "Non-custodial, zero-admin routing; supply_excess & MAX_I128 full exit return USDC straight to your Smart Account.",
+      "Non-custodial, zero-admin routing supporting liquid buffer, custom supply amount, renew_position TTL extension, and partial/MAX_I128 full exit straight back to your Smart Account.",
   },
   {
     capability: "Oracle-Guarded USDC -> EURC Soroswap Swap-and-Pay",
     status: "Working on Testnet",
-    mechanism: "MeridianDeFiRouter + OracleGuard + Canonical Soroswap v1",
+    mechanism:
+      "MeridianDeFiRouter + OracleGuard + Canonical Soroswap v1 + dynamic live amount/capacity quotes",
     notes:
-      "Skewed public Testnet pool fails closed (#7021); parity-seeded Testnet pool + faucet-provisioned supplier counterparties demonstrate real on-chain Circle EURC settlement.",
+      "Skewed public Testnet pool fails closed (#7021); seeded parity Testnet pool + disclosed Testnet supplier helper faucet demonstrate live Circle EURC settlement with honest per-amount quotes and live pool capacity limits.",
   },
   {
-    capability: "Optional Varial / Freighter Extension Detection",
-    status: "Detection / Read-Only",
-    mechanism: "@stellar/varial-sdk detection & public-key read",
+    capability: "Testnet Helper Faucets & Baseline Proof History",
+    status: "Working on Testnet",
+    mechanism:
+      "Disclosed Testnet helpers (/api/faucet/*) + fixed baseline Stellar Expert tx manifests",
     notes:
-      "Optional detection and classic public-key read only (NOT used for browser transaction signing; core signing runs via Smart Account session keys, Passkeys, or ML-DSA-65).",
+      "Single-user Testnet evaluation uses disclosed helper faucets (treasury USDC faucet, remote client invoice payer, reusable EURC supplier, seeded parity pool) protected by loopback dev binding and stricter IP/contract rate limits. Historical Phase 1–3 proof lists below are fixed verified baseline runs.",
   },
   {
     capability: "Confidential Tokens / Private Balances (CAP-75 / ZK)",
@@ -125,9 +135,31 @@ const HONEST_STATUS_MATRIX: HonestStatusRow[] = [
     status: "Roadmap (Not in MVP)",
     mechanism: "Off-chain keeper & independent third-party audit",
     notes:
-      "Prototype runs strictly on Stellar Testnet with unaudited contracts and disclosed Testnet helper faucets (client payer, treasury funding, supplier provisioning, seeded parity AMM pool).",
+      "Prototype runs strictly on Stellar Testnet with unaudited contracts published under unverified/ on Stellar Registry.",
   },
 ];
+
+function getVerificationBadge(status?: WasmVerificationStatus): {
+  variant: StatusBadgeVariant;
+  label: string;
+} {
+  switch (status) {
+    case "matched_local":
+      return { variant: "emerald", label: "Matched local build" };
+    case "matched_manifest":
+      return {
+        variant: "indigo",
+        label: "On-chain (manifest matched · local build not compared)",
+      };
+    case "mismatch":
+      return { variant: "rose", label: "Mismatch" };
+    case "missing_on_chain":
+      return { variant: "rose", label: "Missing on-chain" };
+    case "not_compared":
+    default:
+      return { variant: "amber", label: "Not compared" };
+  }
+}
 
 export function ProofPage() {
   const { activeAccount, accountTxs, currentSessionTxs } = useMeridian();
@@ -152,8 +184,6 @@ export function ProofPage() {
       )
     : currentSessionTxs;
 
-  // Auto-show recorded active-account history on initial load in a fresh tab where
-  // sessionStorage has 0 txs yet — while ALWAYS honoring explicit clicks on "This Session (0)".
   const effectiveScope: "session" | "account" =
     !scopeUserSelected &&
     activeSessionTxs.length === 0 &&
@@ -198,9 +228,50 @@ export function ProofPage() {
     void loadAll();
   }, [loadAll]);
 
-  const verifiedCount =
-    proof?.contracts.filter((c) => c.wasmVerifiedOnChain).length ?? 0;
-  const totalContracts = proof?.contracts.length ?? 5;
+  const contractsList = proof?.contracts ?? [];
+  const totalContracts = contractsList.length || 5;
+  const localVerifiedCount = contractsList.filter(
+    (c) => c.verificationStatus === "matched_local"
+  ).length;
+  const manifestMatchedCount = contractsList.filter(
+    (c) => c.verificationStatus === "matched_manifest"
+  ).length;
+  const mismatchCount = contractsList.filter(
+    (c) =>
+      c.verificationStatus === "mismatch" ||
+      c.verificationStatus === "missing_on_chain"
+  ).length;
+  const onChainPresentCount = contractsList.filter((c) =>
+    Boolean(c.onChainWasmSha256)
+  ).length;
+
+  let contractFactLabel = "Contracts on-chain";
+  let contractFactValue = "—";
+  let contractFactDetail = "Comparing on-chain WASM hashes";
+
+  if (proof) {
+    if (mismatchCount > 0) {
+      contractFactLabel = "WASM verification";
+      contractFactValue = `${mismatchCount} of ${totalContracts} mismatch`;
+      contractFactDetail = `${localVerifiedCount} local · ${manifestMatchedCount} manifest matched`;
+    } else if (localVerifiedCount === totalContracts) {
+      contractFactLabel = "Contracts verified";
+      contractFactValue = `${localVerifiedCount} of ${totalContracts} local verified`;
+      contractFactDetail = "On-chain WASM matched local build";
+    } else if (localVerifiedCount > 0) {
+      contractFactLabel = "Contracts verified";
+      contractFactValue = `${localVerifiedCount} of ${totalContracts} local verified`;
+      contractFactDetail = `${manifestMatchedCount} more matched published manifest`;
+    } else if (manifestMatchedCount === totalContracts) {
+      contractFactLabel = "Contracts on-chain";
+      contractFactValue = `${manifestMatchedCount} of ${totalContracts} on-chain`;
+      contractFactDetail = "Manifest matched · local not compared";
+    } else {
+      contractFactLabel = "Contracts on-chain";
+      contractFactValue = `${onChainPresentCount} of ${totalContracts} on-chain`;
+      contractFactDetail = "Local build not compared";
+    }
+  }
 
   const [openRow, setOpenRow] = useState<string | null>(null);
   const firstLoad = loading && !proof;
@@ -208,9 +279,9 @@ export function ProofPage() {
 
   const facts: Array<{ label: string; value: ReactNode; detail: ReactNode; pending: boolean }> = [
     {
-      label: "Contracts verified",
-      value: proof ? `${verifiedCount} of ${totalContracts}` : "—",
-      detail: "WASM hash matched on-chain",
+      label: contractFactLabel,
+      value: contractFactValue,
+      detail: contractFactDetail,
       pending: firstLoad,
     },
     {
@@ -232,6 +303,10 @@ export function ProofPage() {
       pending: firstLoad,
     },
   ];
+
+  const parityBadge = proof?.parityDeFiRouter?.verificationStatus
+    ? getVerificationBadge(proof.parityDeFiRouter.verificationStatus)
+    : null;
 
   return (
     <div className="space-y-5">
@@ -280,6 +355,11 @@ export function ProofPage() {
 
       <Card
         title="Deployed contracts"
+        subtitle={
+          proof && localVerifiedCount < totalContracts
+            ? "Local .wasm build artifacts were not compared by the server; run `stellar contract build` locally to verify byte-for-byte."
+            : undefined
+        }
         padding="none"
         headerAction={
           proof ? (
@@ -299,26 +379,37 @@ export function ProofPage() {
           <SkeletonRows rows={5} label="Verifying contract hashes" className="px-5" />
         ) : proof ? (
           <ul className="stagger divide-y divide-line">
-            {proof.contracts.map((c) => (
-              <li key={c.contractId} className="flex flex-col gap-3 px-5 py-4 md:flex-row md:items-center">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-sm font-semibold text-ink">{c.name}</p>
-                    <StatusBadge variant={c.wasmVerifiedOnChain ? "emerald" : "amber"} dot>
-                      {c.wasmVerifiedOnChain ? "Verified" : "Unchecked"}
-                    </StatusBadge>
+            {proof.contracts.map((c) => {
+              const badge = getVerificationBadge(c.verificationStatus);
+              const displayedWasm = c.onChainWasmSha256 || c.wasmSha256;
+              return (
+                <li key={c.contractId} className="flex flex-col gap-3 px-5 py-4 md:flex-row md:items-center">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-semibold text-ink">{c.name}</p>
+                      <StatusBadge variant={badge.variant} dot>
+                        {badge.label}
+                      </StatusBadge>
+                    </div>
+                    <p className="mt-0.5 text-xs leading-relaxed text-subtle">{c.role}</p>
+                    <p className="mono-num mt-0.5 text-xs text-subtle">
+                      {c.registryName}
+                      {c.localBuildPresent ? " · local build present" : ""}
+                      {!c.localBuildPresent && c.manifestMatched ? " · manifest hash matched" : ""}
+                    </p>
                   </div>
-                  <p className="mt-0.5 text-xs leading-relaxed text-subtle">{c.role}</p>
-                  <p className="mono-num mt-0.5 text-xs text-subtle">{c.registryName}</p>
-                </div>
-                <div className="flex flex-wrap gap-2 md:shrink-0 md:flex-col md:items-end">
-                  <AddressPill label="ID" address={c.contractId} explorerUrl={c.explorerUrl} prefixChars={5} suffixChars={4} />
-                  {c.wasmSha256 ? (
-                    <AddressPill label="WASM" address={c.wasmSha256} prefixChars={5} suffixChars={4} />
-                  ) : null}
-                </div>
-              </li>
-            ))}
+                  <div className="flex flex-wrap gap-2 md:shrink-0 md:flex-col md:items-end">
+                    <AddressPill label="ID" address={c.contractId} explorerUrl={c.explorerUrl} prefixChars={5} suffixChars={4} />
+                    {displayedWasm ? (
+                      <AddressPill label="On-chain WASM" address={displayedWasm} prefixChars={5} suffixChars={4} />
+                    ) : null}
+                    {c.verificationStatus === "mismatch" && c.publishedWasmSha256 ? (
+                      <AddressPill label="Manifest" address={c.publishedWasmSha256} prefixChars={5} suffixChars={4} />
+                    ) : null}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         ) : (
           <EmptyState title="Unavailable" description="Press Verify again to retry." />
@@ -363,7 +454,7 @@ export function ProofPage() {
         ) : (
           <EmptyState
             title={effectiveScope === "session" ? "Nothing run in this tab yet" : "Nothing recorded yet"}
-            description="Transactions you make appear here. Verified runs from before are listed below."
+            description="Transactions you make appear here. Fixed historical baseline runs are listed below."
             action={
               effectiveScope === "session" && accountTxs.length > 0 ? (
                 <Button
@@ -387,7 +478,7 @@ export function ProofPage() {
             <Disclosure
               key={phaseKey}
               title={group.label}
-              meta={`${group.transactions.length} verified transactions`}
+              meta={`Fixed baseline · ${group.transactions.length} transactions`}
             >
               {group.smartAccountId ? (
                 <AddressPill
@@ -413,7 +504,7 @@ export function ProofPage() {
 
       <Card
         title="What works, and what doesn't yet"
-        subtitle="Shipped features are backed by live Testnet transactions. The rest is marked roadmap."
+        subtitle="Shipped Testnet capabilities, explicit trust boundaries & demo helpers, and roadmap items."
         padding="none"
       >
         <ul className="divide-y divide-line">
@@ -432,9 +523,7 @@ export function ProofPage() {
                       "h-2 w-2 shrink-0 rounded-full",
                       row.status === "Working on Testnet"
                         ? "bg-ok"
-                        : row.status === "Detection / Read-Only"
-                          ? "bg-accent"
-                          : "border border-subtle"
+                        : "border border-subtle"
                     )}
                   />
                   <span className="min-w-0 flex-1 text-[13px] font-medium text-ink">{row.capability}</span>
@@ -480,10 +569,17 @@ export function ProofPage() {
             </DetailRow>
             {proof.parityDeFiRouter ? (
               <DetailRow label="DeFi router (parity pool)">
-                <AddressPill
-                  address={proof.parityDeFiRouter.contractId}
-                  explorerUrl={proof.parityDeFiRouter.explorerUrl}
-                />
+                <span className="inline-flex flex-wrap items-center justify-end gap-2">
+                  {parityBadge ? (
+                    <StatusBadge variant={parityBadge.variant} dot>
+                      {parityBadge.label}
+                    </StatusBadge>
+                  ) : null}
+                  <AddressPill
+                    address={proof.parityDeFiRouter.contractId}
+                    explorerUrl={proof.parityDeFiRouter.explorerUrl}
+                  />
+                </span>
               </DetailRow>
             ) : null}
           </div>

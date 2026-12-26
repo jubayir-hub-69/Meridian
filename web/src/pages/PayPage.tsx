@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
@@ -13,6 +13,7 @@ import {
   fetchOracles,
   type FaucetCreateSupplierResponse,
   type OraclesResponseData,
+  type SoroswapPoolInfo,
 } from "../lib/api";
 import {
   accountExplorerUrl,
@@ -34,12 +35,13 @@ import {
   Segmented,
   Skeleton,
   SmartAccountRequiredBanner,
+  Spinner,
   Toast,
   TxHashLink,
   cx,
 } from "../components/UiPrimitives";
 
-const AMOUNT_PRESETS = ["0.01", "0.05", "0.10"] as const;
+const AMOUNT_PRESETS = ["0.01", "0.10", "1.00", "5.00"] as const;
 
 interface ActionNotice {
   tone: "info" | "success" | "warning" | "error";
@@ -48,6 +50,135 @@ interface ActionNotice {
   rawDetails?: string;
   txHash?: string;
   explorerUrl?: string;
+}
+
+interface ComputedPayQuote {
+  amountInRaw: bigint;
+  amountInUsdc: number;
+  amountOutRaw: bigint;
+  amountOutEurc: number;
+  amountOutFormatted: string;
+  effectiveRate: number;
+  priceImpactPct: number;
+  effectiveDeviationBps: number;
+  oracleFairOutEurc: number;
+  oracleMinOutEurc: number;
+  oracleMinOutFormatted: string;
+  passesGuard: boolean;
+  source: "live_server" | "instant_reserves";
+}
+
+function parsePositiveUsdcStroops(rawInput: string): bigint | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  try {
+    const stroops = toStroops(trimmed, 7);
+    return stroops > 0n ? stroops : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Computes an instant constant-product Soroswap v1 (0.3% fee) EURC quote from
+ * live parity pool reserves & 3-oracle median prices so typing has zero lag,
+ * seamlessly upgrading to the exact live server quote once the debounced
+ * `GET /api/oracles?amountUsdc=...&slippageBps=...` response arrives.
+ */
+function computeDynamicPayQuote(
+  amountUsdc: string,
+  slippageBps: number,
+  parityPool: SoroswapPoolInfo | null,
+  oracles: OraclesResponseData | null
+): ComputedPayQuote | null {
+  if (!parityPool || !oracles) return null;
+  const amountInRaw = parsePositiveUsdcStroops(amountUsdc);
+  if (amountInRaw === null) return null;
+
+  const liveReq = parityPool.quotes.forRequestedAmount;
+  if (
+    liveReq &&
+    BigInt(liveReq.amountInRaw) === amountInRaw &&
+    liveReq.requestedSlippageBps === slippageBps
+  ) {
+    const oracleFairOutRaw = BigInt(liveReq.oracleFairOutRaw || "0");
+    const oracleMinOutRaw = BigInt(liveReq.oracleMinOutRaw || "0");
+    return {
+      amountInRaw,
+      amountInUsdc: liveReq.amountInUsdc,
+      amountOutRaw: BigInt(liveReq.amountOutRaw),
+      amountOutEurc: liveReq.amountOutEurc,
+      amountOutFormatted: liveReq.amountOutFormatted,
+      effectiveRate: liveReq.effectiveRateEurcPerUsdc,
+      priceImpactPct: liveReq.priceImpactBps / 100,
+      effectiveDeviationBps: liveReq.effectiveDeviationBps,
+      oracleFairOutEurc: Number(oracleFairOutRaw) / 1e7,
+      oracleMinOutEurc: Number(oracleMinOutRaw) / 1e7,
+      oracleMinOutFormatted: liveReq.oracleMinOutFormatted,
+      passesGuard: liveReq.passesAtRequestedSlippage,
+      source: "live_server",
+    };
+  }
+
+  const reserveIn = BigInt(parityPool.reserves.usdcRaw || "0");
+  const reserveOut = BigInt(parityPool.reserves.eurcRaw || "0");
+  if (reserveIn <= 0n || reserveOut <= 0n) return null;
+
+  const amountInWithFee = amountInRaw * 997n;
+  const denom = reserveIn * 1000n + amountInWithFee;
+  if (denom <= 0n) return null;
+  const amountOutRaw = (amountInWithFee * reserveOut) / denom;
+
+  const amountInUsdc = Number(amountInRaw) / 1e7;
+  const amountOutEurc = Number(amountOutRaw) / 1e7;
+  const effectiveRate = amountInUsdc > 0 ? amountOutEurc / amountInUsdc : 0;
+  const spotRate =
+    parityPool.spotRateEurcPerUsdc > 0
+      ? parityPool.spotRateEurcPerUsdc
+      : Number(reserveOut) / Number(reserveIn);
+  const priceImpactPct =
+    spotRate > 0 ? Math.max(0, ((spotRate - effectiveRate) / spotRate) * 100) : 0;
+
+  const usdcPriceRaw = BigInt(oracles.assets.USDC.medianPriceRaw || "0");
+  const eurcPriceRaw = BigInt(oracles.assets.EURC.medianPriceRaw || "0");
+  let oracleFairOutRaw: bigint;
+  if (usdcPriceRaw > 0n && eurcPriceRaw > 0n) {
+    oracleFairOutRaw = (amountInRaw * usdcPriceRaw) / eurcPriceRaw;
+  } else {
+    oracleFairOutRaw = BigInt(
+      Math.max(0, Math.round(amountInUsdc * parityPool.oracleFairRateEurcPerUsdc * 1e7))
+    );
+  }
+  const oracleMinOutRaw =
+    (oracleFairOutRaw * BigInt(10_000 - slippageBps)) / 10_000n;
+  const effectiveDeviationBps =
+    oracleFairOutRaw > 0n
+      ? Math.round(
+          ((Number(amountOutRaw) - Number(oracleFairOutRaw)) /
+            Number(oracleFairOutRaw)) *
+            10_000
+        )
+      : 0;
+
+  return {
+    amountInRaw,
+    amountInUsdc,
+    amountOutRaw,
+    amountOutEurc,
+    amountOutFormatted: fromStroops(amountOutRaw, 7),
+    effectiveRate,
+    priceImpactPct,
+    effectiveDeviationBps,
+    oracleFairOutEurc: Number(oracleFairOutRaw) / 1e7,
+    oracleMinOutEurc: Number(oracleMinOutRaw) / 1e7,
+    oracleMinOutFormatted: fromStroops(oracleMinOutRaw, 7),
+    passesGuard:
+      oracles.assets.USDC.healthy &&
+      oracles.assets.EURC.healthy &&
+      oracleMinOutRaw > 0n &&
+      amountOutRaw >= oracleMinOutRaw,
+    source: "instant_reserves",
+  };
 }
 
 function formatSwapErrorForUser(err: unknown, slippageBps: number): {
@@ -128,13 +259,13 @@ export function PayPage() {
   const [oracles, setOracles] = useState<OraclesResponseData | null>(null);
   const [oraclesLedger, setOraclesLedger] = useState<number | null>(null);
   const [loadingOracles, setLoadingOracles] = useState<boolean>(true);
+  const [quotingLive, setQuotingLive] = useState<boolean>(false);
   const [oraclesError, setOraclesError] = useState<string | null>(null);
 
   // Payment form inputs
   const [recipient, setRecipient] = useState<string>("");
-  const [amountUsdc, setAmountUsdc] = useState<string>("0.01");
-  const [slippageBps, setSlippageBps] = useState<number>(500);
-  const [slippageTouched, setSlippageTouched] = useState<boolean>(false);
+  const [amountUsdc, setAmountUsdc] = useState<string>("1.00");
+  const [slippageBps, setSlippageBps] = useState<number>(250);
 
   // Supplier creation + action states
   const [creatingSupplier, setCreatingSupplier] = useState<boolean>(false);
@@ -147,6 +278,8 @@ export function PayPage() {
   const [swapReceipt, setSwapReceipt] = useState<SwapReceipt | null>(null);
   const [notice, setNotice] = useState<ActionNotice | null>(null);
   const noticeAccountRef = useRef<string | null>(activeAccount?.contractId ?? null);
+  const quoteReqIdRef = useRef<number>(0);
+  const mountedRef = useRef<boolean>(false);
 
   useEffect(() => {
     const currId = activeAccount?.contractId ?? null;
@@ -158,32 +291,65 @@ export function PayPage() {
     }
   }, [activeAccount?.contractId]);
 
-  const loadOracles = useCallback(async () => {
-    setLoadingOracles(true);
-    setOraclesError(null);
-    try {
-      const res = await fetchOracles();
-      setOracles(res.data);
-      setOraclesLedger(res.ledger ?? null);
-      if (!slippageTouched) {
-        const passes250 =
-          res.data.pools.paritySeeded.quotes.for001Usdc.passesAt250Bps;
-        setSlippageBps(passes250 ? 250 : 500);
+  const loadOracles = useCallback(
+    async (
+      requestedAmount?: string,
+      requestedSlippage?: number,
+      { silent = false }: { silent?: boolean } = {}
+    ) => {
+      const reqId = ++quoteReqIdRef.current;
+      if (silent) {
+        setQuotingLive(true);
+      } else {
+        setLoadingOracles(true);
       }
-    } catch (err) {
-      setOraclesError(
-        err instanceof Error
-          ? err.message
-          : "Unable to load live Soroswap pool vs 3-oracle quotes."
-      );
-    } finally {
-      setLoadingOracles(false);
-    }
-  }, [slippageTouched]);
+      setOraclesError(null);
 
+      try {
+        const cleanAmount =
+          requestedAmount && parsePositiveUsdcStroops(requestedAmount) !== null
+            ? requestedAmount.trim()
+            : "1.00";
+        const cleanBps = requestedSlippage ?? 250;
+        const res = await fetchOracles({
+          amountUsdc: cleanAmount,
+          slippageBps: cleanBps,
+        });
+        if (reqId !== quoteReqIdRef.current) return;
+        setOracles(res.data);
+        setOraclesLedger(res.ledger ?? null);
+      } catch (err) {
+        if (reqId !== quoteReqIdRef.current) return;
+        setOraclesError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load live Soroswap pool vs 3-oracle quotes."
+        );
+      } finally {
+        if (reqId === quoteReqIdRef.current) {
+          setLoadingOracles(false);
+          setQuotingLive(false);
+        }
+      }
+    },
+    []
+  );
+
+  // Initial load immediately; debounced live quote refresh whenever typed amount or slippage changes
   useEffect(() => {
-    void loadOracles();
-  }, [loadOracles]);
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      void loadOracles(amountUsdc, slippageBps, { silent: false });
+      return;
+    }
+    const validStroops = parsePositiveUsdcStroops(amountUsdc);
+    if (validStroops === null) return;
+
+    const timer = window.setTimeout(() => {
+      void loadOracles(amountUsdc, slippageBps, { silent: true });
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [amountUsdc, slippageBps, loadOracles]);
 
   const handleCreateAndFund = async () => {
     setNotice(null);
@@ -266,7 +432,7 @@ export function PayPage() {
         tone: "error",
         title: "Valid Stellar EURC recipient required",
         message:
-          'Enter a valid Stellar G... or C... address with an official Circle Testnet EURC trustline, or click "Create Real Testnet EURC Supplier" above.',
+          'Enter a valid Stellar G... or C... address with an official Circle Testnet EURC trustline, or click "Create a test supplier" above.',
       });
       return null;
     }
@@ -417,7 +583,7 @@ export function PayPage() {
         explorerUrl: res.explorerUrl,
       });
 
-      void loadOracles();
+      void loadOracles(amountUsdc, slippageBps, { silent: true });
     } catch (err) {
       const formatted = formatSwapErrorForUser(err, slippageBps);
       setNotice({
@@ -433,20 +599,18 @@ export function PayPage() {
 
   const skewedPool = oracles?.pools.publicSkewed ?? null;
   const parityPool = oracles?.pools.paritySeeded ?? null;
-  const fxQuote = oracles?.swapQuoteUsdcToEurc ?? null;
 
-  const amountNumber = Number(amountUsdc);
-  const estimate =
-    fxQuote && Number.isFinite(amountNumber) && amountNumber > 0
-      ? amountNumber * fxQuote.fairOutEurc
-      : null;
-  const quote = parityPool?.quotes.for001Usdc ?? null;
-  const passesGuard = quote
-    ? slippageBps <= 250
-      ? quote.passesAt250Bps
-      : quote.passesAt500Bps
-    : null;
+  const activeQuote = useMemo(
+    () => computeDynamicPayQuote(amountUsdc, slippageBps, parityPool, oracles),
+    [amountUsdc, slippageBps, parityPool, oracles]
+  );
+
   const firstLoad = loadingOracles && !oracles;
+  const typedAmountClean = amountUsdc.trim() || "0";
+  const hasPoolCapacity =
+    parityPool !== null &&
+    Number.isFinite(parityPool.maxUsdcAt250Bps) &&
+    Number.isFinite(parityPool.maxUsdcAt500Bps);
 
   return (
     <div className="space-y-5">
@@ -459,7 +623,7 @@ export function PayPage() {
             size="sm"
             loading={loadingOracles}
             icon={<RefreshCw className="h-3.5 w-3.5" />}
-            onClick={() => void loadOracles()}
+            onClick={() => void loadOracles(amountUsdc, slippageBps, { silent: false })}
           >
             Refresh rates
           </Button>
@@ -531,37 +695,68 @@ export function PayPage() {
                   />
                   <span className="text-lg font-medium text-subtle">USDC</span>
                 </div>
-                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex gap-1.5">
-                    {AMOUNT_PRESETS.map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setAmountUsdc(preset)}
-                        className={cx(
-                          "rounded-full px-3 py-1 text-xs font-medium tabular-nums transition-colors",
-                          amountUsdc === preset
-                            ? "bg-accent-soft text-accent"
-                            : "bg-sunken text-muted hover:text-ink"
-                        )}
-                      >
-                        {preset}
-                      </button>
-                    ))}
+                <div className="mt-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      {AMOUNT_PRESETS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setAmountUsdc(preset)}
+                          className={cx(
+                            "rounded-full px-3 py-1 text-xs font-medium tabular-nums transition-colors",
+                            amountUsdc === preset
+                              ? "bg-accent-soft text-accent"
+                              : "bg-sunken text-muted hover:text-ink"
+                          )}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[13px] text-subtle">
+                      {firstLoad ? (
+                        <Skeleton className="h-4 w-44" />
+                      ) : activeQuote ? (
+                        <>
+                          {quotingLive ? <Spinner size="xs" /> : null}
+                          <span>
+                            ≈{" "}
+                            <span className="font-semibold text-ink tabular-nums">
+                              {activeQuote.amountOutEurc.toFixed(4)} EURC
+                            </span>{" "}
+                            <span
+                              className={cx(
+                                "tabular-nums text-xs",
+                                activeQuote.passesGuard
+                                  ? "text-subtle"
+                                  : "font-medium text-bad"
+                              )}
+                            >
+                              · {activeQuote.priceImpactPct.toFixed(2)}% impact
+                            </span>
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-xs text-subtle">
+                          Enter a positive USDC amount to quote
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-[13px] text-subtle">
-                    {firstLoad ? (
-                      <Skeleton className="h-4 w-32" />
-                    ) : estimate !== null ? (
-                      <>
-                        ≈ <span className="font-medium text-ink tabular-nums">{estimate.toFixed(4)} EURC</span> at
-                        the reference rate
-                      </>
-                    ) : null}
-                  </div>
-                  <p className="text-xs text-subtle">
-                    This Testnet pool is small: 0.01 USDC keeps price impact low.
-                  </p>
+                  {hasPoolCapacity ? (
+                    <p className="text-xs tabular-nums text-subtle">
+                      Pool capacity: passes up to{" "}
+                      <span className="font-medium text-muted">
+                        {parityPool.maxUsdcAt250Bps.toFixed(2)} USDC
+                      </span>{" "}
+                      at 2.5% ·{" "}
+                      <span className="font-medium text-muted">
+                        {parityPool.maxUsdcAt500Bps.toFixed(2)} USDC
+                      </span>{" "}
+                      at 5%
+                    </p>
+                  ) : null}
                 </div>
               </div>
 
@@ -615,10 +810,7 @@ export function PayPage() {
                 <Segmented
                   ariaLabel="Maximum price slippage"
                   value={slippageBps}
-                  onChange={(v) => {
-                    setSlippageTouched(true);
-                    setSlippageBps(v);
-                  }}
+                  onChange={(v) => setSlippageBps(v)}
                   options={[
                     { value: 250, label: "2.5%" },
                     { value: 500, label: "5%" },
@@ -634,16 +826,31 @@ export function PayPage() {
                   disabled={!canSign || testingRefusal}
                   onClick={() => void handleExecuteParitySwap()}
                 >
-                  {executingSwap ? "Paying…" : `Swap & pay ${amountUsdc || "0"} USDC`}
+                  {executingSwap ? "Paying…" : `Swap & pay ${typedAmountClean} USDC`}
                 </Button>
-                {passesGuard === false ? (
-                  <p className="text-center text-xs text-warn">
-                    The current quote is outside this limit, so the payment would be refused.
-                  </p>
-                ) : passesGuard ? (
-                  <p className="flex items-center justify-center gap-1.5 text-xs text-subtle">
-                    <ShieldCheck className="h-3.5 w-3.5 text-ok" />
-                    Price check passes for 0.01 USDC. Larger payments can still be refused.
+                {activeQuote ? (
+                  activeQuote.passesGuard ? (
+                    <p className="flex items-center justify-center gap-1.5 text-center text-xs text-subtle">
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-ok" />
+                      <span className="tabular-nums">
+                        Passes live 3-oracle {slippageBps / 100}% check for {typedAmountClean} USDC
+                        {" · "}min {activeQuote.oracleMinOutEurc.toFixed(4)} EURC
+                      </span>
+                    </p>
+                  ) : (
+                    <p className="flex items-start justify-center gap-1.5 rounded-xl bg-warn-soft px-3 py-2 text-xs leading-relaxed text-warn">
+                      <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span className="tabular-nums">
+                        Refused at {slippageBps / 100}% (#7021): {typedAmountClean} USDC quotes{" "}
+                        {activeQuote.amountOutEurc.toFixed(4)} EURC (
+                        {activeQuote.priceImpactPct.toFixed(2)}% price impact), below the oracle
+                        floor of {activeQuote.oracleMinOutEurc.toFixed(4)} EURC.
+                      </span>
+                    </p>
+                  )
+                ) : !firstLoad ? (
+                  <p className="text-center text-xs text-subtle">
+                    Enter a valid USDC amount above 0 to check live oracle price protection.
                   </p>
                 ) : null}
               </div>
@@ -740,7 +947,7 @@ export function PayPage() {
             </Expander>
           </Card>
 
-          {skewedPool && parityPool && quote ? (
+          {skewedPool && parityPool ? (
             <Disclosure
               title="Pool details"
               meta={oraclesLedger ? `Ledger ${oraclesLedger.toLocaleString()}` : null}
@@ -776,22 +983,31 @@ export function PayPage() {
                   </div>
                 ))}
                 <div className="divide-y divide-line border-t border-line">
-                  <DetailRow label="Quote for 0.01 USDC">
-                    <span className="tabular-nums">
-                      {quote.amountOutFormatted} EURC
-                      {quote.effectiveDeviationBps !== undefined
-                        ? ` (${quote.effectiveDeviationBps > 0 ? "+" : ""}${quote.effectiveDeviationBps} bps)`
-                        : ""}
-                    </span>
-                  </DetailRow>
-                  <DetailRow label={`Lowest accepted (${slippageBps} bps)`}>
-                    <span className="tabular-nums">
-                      {slippageBps <= 250
-                        ? quote.oracleMinOut250BpsFormatted || fromStroops(quote.oracleMinOut250BpsRaw, 7)
-                        : quote.oracleMinOut500BpsFormatted || fromStroops(quote.oracleMinOut500BpsRaw, 7)}{" "}
-                      EURC
-                    </span>
-                  </DetailRow>
+                  {activeQuote ? (
+                    <>
+                      <DetailRow label={`Parity quote (${typedAmountClean} USDC)`}>
+                        <span className="tabular-nums">
+                          {activeQuote.amountOutEurc.toFixed(4)} EURC (
+                          {activeQuote.effectiveDeviationBps > 0 ? "+" : ""}
+                          {activeQuote.effectiveDeviationBps} bps ·{" "}
+                          {activeQuote.priceImpactPct.toFixed(2)}% impact)
+                        </span>
+                      </DetailRow>
+                      <DetailRow label={`Lowest accepted (${slippageBps} bps)`}>
+                        <span className="tabular-nums">
+                          {activeQuote.oracleMinOutEurc.toFixed(4)} EURC
+                        </span>
+                      </DetailRow>
+                    </>
+                  ) : null}
+                  {hasPoolCapacity ? (
+                    <DetailRow label="Parity pool capacity">
+                      <span className="tabular-nums">
+                        {parityPool.maxUsdcAt250Bps.toFixed(2)} USDC (2.5%) ·{" "}
+                        {parityPool.maxUsdcAt500Bps.toFixed(2)} USDC (5%)
+                      </span>
+                    </DetailRow>
+                  ) : null}
                   <DetailRow label="Skewed pool deviation">
                     <span className="tabular-nums">
                       {skewedPool.spotDeviationBps > 0 ? "+" : ""}

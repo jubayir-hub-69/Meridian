@@ -51,7 +51,7 @@ export interface DocApiRoute {
 
 export interface DocStatusItem {
   capability: string;
-  status: 'Working on Testnet' | 'Detection / Read-Only' | 'Roadmap';
+  status: 'Working on Testnet' | 'Roadmap';
   notes: string;
 }
 
@@ -183,11 +183,11 @@ export const VERIFIED_CONTRACTS: DocContractSpec[] = [
       {
         signature: 'record_muxed_settlement(owner, invoice_id, payer, paid_amount, tx_hash_ref: BytesN<32>) -> Result<InvoiceReceipt, InvoiceError>',
         description:
-          'Rail 1 reconciliation: owner settles an observed direct W... SAC transfer into Paid state with SettledTx(tx_hash_ref) replay protection.',
+          'Rail 1 owner-attested reconciliation: after verifying a direct W... SAC transfer via live RPC getEvents (Soroban contracts cannot inspect historical SAC transfers directly), the owner records Paid status with SettledTx(tx_hash_ref) replay protection (#5010).',
       },
       {
         signature: 'cancel_invoice(owner, invoice_id) -> Result<(), InvoiceError>',
-        description: 'Cancels an Open invoice (owner auth required).',
+        description: 'Cancels an Open invoice on-chain (owner auth required; wired on /invoices with inline confirmation).',
       },
       {
         signature: 'get_invoice / get_receipt / list_owner_invoices / is_tx_settled / next_invoice_id / get_muxed_address / get_muxed_strkey',
@@ -205,7 +205,7 @@ export const VERIFIED_CONTRACTS: DocContractSpec[] = [
     wasmSha256: '52e27dd427e48c71a5bbc974f60ec3ba37f863b9869f8b8b94949235f3069fff',
     errorRange: '#5001–#5014 (contract-scoped)',
     summary:
-      'Fail-closed 3-oracle median, staleness, sanity-bounds, and cross-oracle spread guard querying live Testnet feeds (USDC/XLM: Reflector CEX + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy).',
+      'Fail-closed 3-oracle median, staleness, sanity-bounds, and cross-oracle spread guard querying live Testnet feeds (USDC/XLM: Reflector CEX + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy). Admin-managed feed configuration (unlike zero-admin MeridianDeFiRouter).',
     entrypoints: [
       {
         signature: 'assert_price(asset: Address) -> GuardedPrice',
@@ -300,22 +300,23 @@ export const API_ROUTES: DocApiRoute[] = [
     method: 'GET',
     path: '/api/account/:contractId/summary',
     group: 'Indexer & Proof',
-    summary: 'Live Circle USDC, Circle EURC, and XLM balances (zero-fee RPC sim), OZ v0.8.0 Smart Account context rules/signers/policies, and live XOXNO Lending positions + APY.',
-    responseShape: '{ ok: true, data: { address, addressType, balances: { USDC, EURC, XLM }, smartAccount: { isSmartAccount, rules, hasPasskeySigner, hasPqRecoverySigner, hasAgentSessionRule }, yield: { activePosition, totalCollateralUsdc, xoxnoUsdcMarket } }, fetchedAt, ledger }',
+    summary: 'Live Circle USDC, Circle EURC, and XLM balances (zero-fee RPC sim), OZ v0.8.0 Smart Account context rules/signers/policies, live XOXNO Lending positions + APY, and recentTransfers (live on-chain USDC/EURC SAC transfer events from Soroban RPC merged into Dashboard Activity).',
+    responseShape: '{ ok: true, data: { address, addressType, balances: { USDC, EURC, XLM }, smartAccount: { isSmartAccount, rules, hasPasskeySigner, hasPqRecoverySigner, hasAgentSessionRule }, yield: { activePosition, totalCollateralUsdc, xoxnoUsdcMarket }, recentTransfers: [{ txHash, direction, assetSymbol, amountFormatted, counterparty, muxedId, ledger, timestamp }] }, fetchedAt, ledger }',
   },
   {
     method: 'GET',
     path: '/api/invoices/:owner',
     group: 'Indexer & Proof',
-    summary: 'Reads owner invoices from InvoiceRouter, computes CAP-84 W... strkeys + SEP-7 payment URIs, and scans live Soroban RPC getEvents for matching SAC to_muxed_id transfers with mutually exclusive KPI counts.',
-    responseShape: '{ ok: true, data: { owner, totalInvoices, openCount, awaitingPaymentCount, readyToReconcileCount, paidCount, cancelledCount, invoices: [{ id, label, status, muxedAddress, sep7Uri, expectedAmountFormatted, paymentLedger, reconciledLedger, detectedMuxedEvents, readyForReconciliation, reconciliationState, receipt }] }, fetchedAt, ledger }',
+    summary: 'Reads owner invoices from InvoiceRouter, computes CAP-84 W... strkeys + SEP-7 payment URIs, and scans live Soroban RPC getEvents across the available RPC retention window (from earliest open invoice) with coversAllOpenInvoices and per-invoice olderThanScanWindow flags.',
+    responseShape: '{ ok: true, data: { owner, totalInvoices, openCount, awaitingPaymentCount, readyToReconcileCount, paidCount, cancelledCount, invoices: [{ id, label, status, muxedAddress, sep7Uri, expectedAmountFormatted, paymentLedger, reconciledLedger, olderThanScanWindow, readyForReconciliation, reconciliationState, receipt }], scanWindow: { startLedger, latestLedger, coversAllOpenInvoices, pagesFetched, truncated } }, fetchedAt, ledger }',
   },
   {
     method: 'GET',
     path: '/api/oracles',
     group: 'Indexer & Proof',
-    summary: 'Live OracleGuard.inspect_asset for USDC, XLM (Reflector CEX + RedStone + Chainlink Proxy) and EURC (Reflector CEX + Reflector FX + Chainlink Proxy) plus skewed public vs seeded parity Soroswap pool quotes.',
-    responseShape: '{ ok: true, data: { assets: { USDC, XLM, EURC }, swapQuote, pools: { publicSkewed, paritySeeded } }, fetchedAt, ledger }',
+    summary: 'Live OracleGuard.inspect_asset for USDC, XLM, and EURC plus dynamic per-amount Soroswap quotes (?amountUsdc=<decimal>&slippageBps=<int>) with forRequestedAmount, priceImpactBps, and live pool capacity limits (maxUsdcAt250Bps, maxUsdcAt500Bps).',
+    requestShape: 'Query params (optional): ?amountUsdc=1.00&slippageBps=250',
+    responseShape: '{ ok: true, data: { assets: { USDC, XLM, EURC }, requestedQuote, pools: { publicSkewed, paritySeeded: { maxUsdcAt250Bps, maxUsdcAt500Bps, quotes: { forRequestedAmount, for1Usdc, for001Usdc } } } }, fetchedAt, ledger }',
   },
   {
     method: 'GET',
@@ -328,8 +329,8 @@ export const API_ROUTES: DocApiRoute[] = [
     method: 'GET',
     path: '/api/proof',
     group: 'Indexer & Proof',
-    summary: 'Live proof manifest: verifies 5/5 contract WASM hashes directly via RPC getLedgerEntries, SEP-58 source_sha256, external protocol addresses, and verified Phase 1/2/3 Stellar Expert Tx links.',
-    responseShape: '{ ok: true, data: { network, sep58, stellarRegistry, contracts: [{ contractId, registryName, wasmSha256, wasmVerifiedOnChain }], parityDeFiRouter, openZeppelin, externalProtocols, verifiedProofs }, fetchedAt, ledger }',
+    summary: 'Live proof manifest with honest WASM comparison: compares on-chain WASM hashes against local build artifacts when present (matched_local) and against published release manifest hashes (matched_manifest), returning localBuildPresent, manifestMatched, publishedWasmSha256, verificationStatus, SEP-58 source_sha256, and fixed baseline Stellar Expert proofs.',
+    responseShape: '{ ok: true, data: { network, sep58, stellarRegistry, contracts: [{ contractId, registryName, wasmSha256, publishedWasmSha256, localBuildPresent, manifestMatched, wasmVerifiedOnChain, verificationStatus }], parityDeFiRouter, openZeppelin, externalProtocols, verifiedProofs }, fetchedAt, ledger }',
   },
   // Gasless Relayer (3)
   {
@@ -416,7 +417,7 @@ export const API_ROUTES: DocApiRoute[] = [
     method: 'POST',
     path: '/api/x402/agent/pay',
     group: 'Live x402 Paid API & Agent',
-    summary: 'Zero-secret browser-signed x402 Step 2: validates USDC_SAC.transfer, runs enforcing sim (authMode: "enforce"), and settles the browser-signed signedTxXdr (or paymentSignatureHeader) via live x402 facilitator. (Legacy CLI-only Mode C agentSecretKey exists solely for local loopback scripts.)',
+    summary: 'Zero-secret browser-signed x402 Step 2: validates USDC_SAC.transfer, runs enforcing sim (authMode: "enforce"), and settles the browser-signed signedTxXdr (or paymentSignatureHeader) via live x402 facilitator. Legacy raw secret-key HTTP mode has been removed and is rejected with HTTP 400 secret_not_allowed.',
     requestShape: '{ endpoint: "fx-brief" | "yield-brief", smartAccountId: "C...", contextRuleId: 1, signedTxXdr: "<base64>", paymentRequiredHeader?, maxAmountUsdc?, bypassClientSimCheck? }',
     responseShape: '{ ok: true, status: 200, txHash, explorerUrl, settlement, paidData }  // OR  { ok: false, status: 402, errorCode: 4019, errorName: "PerTxCapExceeded" }',
   },
@@ -453,7 +454,7 @@ export const DOC_CHAPTERS: DocChapter[] = [
             callout: {
               tone: 'note',
               title: 'Real On-Chain Settlement & Counterparty Disclosure',
-              body: 'Real Stellar Testnet on-chain settlement — simulated/seeded Testnet counterparties (client invoice payer, treasury faucet, supplier keeper, seeded parity AMM pool, localStorage session key) explicitly disclosed. Every balance, CAP-84 W... invoice event, 3-oracle median, XOXNO supply APY, Soroswap pool quote, x402 settlement, and ML-DSA-65 transfer executes live on Stellar Testnet and resolves to real Stellar Expert transaction hashes.',
+              body: 'Real Stellar Testnet on-chain settlement — simulated/seeded Testnet helpers (remote client invoice payer, treasury USDC faucet, reusable EURC supplier, seeded parity AMM pool, UI-triggered agent payment demo buttons, fixed baseline proof history, and localStorage session keys with JSON backup/restore) are explicitly disclosed. Every balance, CAP-84 W... invoice event, 3-oracle median, XOXNO supply APY, Soroswap pool quote, x402 settlement, and ML-DSA-65 transfer executes live on Stellar Testnet and resolves to real Stellar Expert transaction hashes.',
             },
           },
         ],
@@ -468,23 +469,23 @@ export const DOC_CHAPTERS: DocChapter[] = [
             items: [
               {
                 lead: 'Receive (CAP-84 W... Invoices):',
-                text: 'Create an on-chain invoice in InvoiceRouter and share a unique Protocol 30 CAP-84 W... muxed contract address and SEP-7 QR code. Direct Circle USDC payments from any client wallet are detected automatically via live RPC getEvents (to_muxed_id) and reconciled on-chain with replay protection — or settled atomically via pay_invoice.',
+                text: 'Create or cancel on-chain invoices in InvoiceRouter and share a unique Protocol 30 CAP-84 W... muxed contract address and SEP-7 QR code. Note that CAP-84 W... and SEP-7 QR support varies across Testnet wallets; live settlement is verified via direct SAC transfers and the disclosed Testnet client payer, detected via live RPC getEvents (to_muxed_id) across the RPC retention window, and settled via owner-attested record_muxed_settlement (with #5010 tx-hash replay protection) or atomically via pay_invoice.',
               },
               {
                 lead: 'Protect (3-Oracle Fail-Closed Guard + ML-DSA-65 PQ Recovery):',
-                text: 'OracleGuard enforces a live 3-oracle median & spread consensus (USDC/XLM: Reflector CEX + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy) before any yield supply or FX swap moves funds. For account longevity, MeridianMlDsaVerifier attaches a Protocol 30 CAP-87 FIPS-204 ML-DSA-65 post-quantum recovery signer directly to the Smart Account.',
+                text: 'OracleGuard (admin-configured feeds) enforces a live 3-oracle median & spread consensus (USDC/XLM: Reflector CEX + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy) before any yield supply or FX swap moves funds. For account security, MeridianMlDsaVerifier registers a Protocol 30 CAP-87 FIPS-204 ML-DSA-65 signing rule alongside Rule #0 (proving native ML-DSA-65 verification, with safe rotation confirmation, non-Rule-#0 rule removal, and JSON account backup/restore on /recovery).',
               },
               {
                 lead: 'Grow (Non-Custodial, Zero-Admin XOXNO Lending Yield Buffer):',
-                text: 'Keep an explicit liquid Circle USDC operating buffer in the Smart Account and sweep only idle surplus into live XOXNO Lending (Hub 1 Core) through the Yield Router (CDZUMBFK...) — with partial or full clean exit directly back to the Smart Account.',
+                text: 'Keep an explicit liquid Circle USDC operating buffer in the Smart Account, lend full excess or any custom amount (transparently updating set_buffer then calling supply_excess), renew position TTL on-chain (renew_position), or perform partial/full clean exit directly back to the Smart Account via Yield Router (CDZUMBFK...).',
               },
               {
                 lead: 'Pay (Oracle-Guarded USDC → EURC Swap-and-Pay):',
-                text: 'Pay European suppliers in Circle EURC directly from a Circle USDC balance in one atomic call. MeridianDeFiRouter checks OracleGuard before and after the Soroswap swap, refusing distorted public pools (#7021 via Public Skewed Router CDZUMBFK..., verified via live enforcing RPC simulation) and delivering EURC straight to the supplier via Parity Swap Router (CBYJB3D5...).',
+                text: 'Pay European suppliers in Circle EURC directly from a Circle USDC balance with dynamic per-amount quotes, live price impact %, and live pool capacity limits. MeridianDeFiRouter checks OracleGuard before and after the Soroswap swap, refusing distorted public pools (#7021 via Public Skewed Router CDZUMBFK..., verified via live enforcing RPC simulation) and delivering EURC straight to the supplier via Parity Swap Router (CBYJB3D5...).',
               },
               {
                 lead: 'Delegate (x402 Bounded Autonomous Agents — Zero-Secret Browser Signing):',
-                text: 'Issue an expiring Ed25519 agent session key bound to MeridianAgentPolicy (per-tx cap, rolling 24h budget, merchant allowlist, owner instant revoke). The browser signs x402 AuthEntries locally via POST /api/x402/agent/prepare + POST /api/x402/agent/pay so agentSecretKey never leaves the browser, while enforce() emits ZERO contract events for public @x402/stellar facilitator compatibility.',
+                text: 'Issue an expiring Ed25519 agent session key bound to MeridianAgentPolicy (per-tx cap, rolling 24h budget, merchant allowlist, inline update_policy limit editing, owner instant revoke, and remove_context_rule cleanup). The browser signs x402 AuthEntries locally via POST /api/x402/agent/prepare + POST /api/x402/agent/pay (legacy HTTP raw secret mode removed and rejected with HTTP 400), while enforce() emits ZERO contract events for public @x402/stellar facilitator compatibility.',
               },
             ],
           },
@@ -571,7 +572,7 @@ export const DOC_CHAPTERS: DocChapter[] = [
               },
               {
                 lead: 'OracleGuard (28,805 B):',
-                text: 'Shared, reusable multi-oracle price consensus and swap-quote gate consumed by MeridianDeFiRouter (and inspectable off-chain without panicking via inspect_asset).',
+                text: 'Shared, reusable multi-oracle price consensus and swap-quote gate consumed by MeridianDeFiRouter (and inspectable off-chain without panicking via inspect_asset). Disclosure: OracleGuard has an admin address to configure oracle feeds, whereas MeridianDeFiRouter is zero-admin and immutable.',
               },
               {
                 lead: 'MeridianDeFiRouter (22,349 B):',
@@ -600,8 +601,7 @@ export const DOC_CHAPTERS: DocChapter[] = [
               ['smart-account-kit', '0.11.1 (pre-1.0)', 'Browser WebAuthn Passkey Smart Account creation & signing'],
               ['@x402/stellar (+ core, express, fetch)', '2.35.0', 'HTTP 402 payment middleware and Stellar exact payment scheme'],
               ['@noble/post-quantum', '0.8.1', 'FIPS-204 ML-DSA-65 keypair generation and signing (browser & Node)'],
-              ['@stellar/varial-sdk', '7.0.0', 'Optional external browser wallet detection & public-key read only (not browser tx signing)'],
-              ['Frontend Stack', 'React 19.3 + Vite 7.3 + Tailwind 4.3', 'Strict TypeScript SPA served via Vite dev proxy or Express web/dist'],
+              ['Frontend Stack', 'React 19.3 + Vite 7.3 + Tailwind 4.3', 'Strict TypeScript SPA served on 127.0.0.1:3000 (Vite dev proxy) or Express web/dist'],
             ],
           },
         ],
@@ -859,7 +859,7 @@ export const DOC_CHAPTERS: DocChapter[] = [
           },
           {
             type: 'paragraph',
-            text: 'Under Stellar Protocol 30 CAP-84, any contract address (C...) can be combined with a 64-bit multiplexing ID to produce a native W... muxed contract address (ScAddress::MuxedContract). When any Stellar wallet sends Circle USDC to a W... address, the SAC credits the underlying C... Smart Account balance without running a receive hook, and emits a SAC transfer event whose data map includes { amount: i128, to_muxed_id: u64 }.',
+            text: 'Under Stellar Protocol 30 CAP-84, any contract address (C...) can be combined with a 64-bit multiplexing ID to produce a native W... muxed contract address (ScAddress::MuxedContract). When a CAP-84-capable Stellar client or direct SAC transfer sends Circle USDC to a W... address, the SAC credits the underlying C... Smart Account balance without running a receive hook, and emits a SAC transfer event whose data map includes { amount: i128, to_muxed_id: u64 }. Note: third-party Testnet wallet support for W... addresses and SEP-7 QR links varies across wallets, so Meridian verifies Rail 1 live via direct SAC transfer and the disclosed Testnet client payer.',
           },
           {
             type: 'code',
@@ -880,8 +880,8 @@ Example (Invoice #1003 on Smart Account CBXIY7BL...):
             type: 'bullets',
             items: [
               {
-                lead: 'Rail 1 — Direct W... Transfer + Live RPC Event Reconciliation:',
-                text: 'Clients scan a SEP-7 QR code and send Circle USDC straight to W... from any CAP-84-capable wallet. Meridian\'s indexer queries Soroban RPC getEvents on the USDC SAC, matches to_muxed_id == invoice_id, surfaces ready_to_reconcile with the exact Tx hash, and the owner finalizes on-chain via record_muxed_settlement (replay-protected by SettledTx(tx_hash_ref) -> #5010 TxAlreadySettled).',
+                lead: 'Rail 1 — Direct W... Transfer + Owner-Attested RPC Reconciliation:',
+                text: 'Direct Circle USDC SAC transfers to W... (verified live via direct SAC calls and the disclosed Testnet client payer; external Testnet wallet W.../SEP-7 support varies) are detected by scanning Soroban RPC getEvents across the RPC retention window (flagging olderThanScanWindow when an open invoice predates retention). Because Soroban contracts cannot inspect historical SAC transfers directly, clicking Reconcile signs an owner-attested record_muxed_settlement receipt replay-protected on-chain by SettledTx(tx_hash_ref) -> #5010 TxAlreadySettled. Open invoices can also be cancelled on-chain via InvoiceRouter.cancel_invoice.',
               },
               {
                 lead: 'Rail 2 — Atomic InvoiceRouter.pay_invoice:',
@@ -1019,8 +1019,8 @@ Example (Invoice #1003 on Smart Account CBXIY7BL...):
                 text: 'Simulations touching MeridianDeFiRouter / XOXNO automatically attach instructionLeeway: { cpuInstructions: 2_000_000 } to help avoid resource-bound failures when compound interest accrues between simulation and ledger inclusion.',
               },
               {
-                lead: 'Sponsor Anti-Spoofing, Rate Limits & Secret Scrubbing:',
-                text: 'Blocks transactions whose source is the server sponsor G-account, enforces IP rate limits (60 req/min on relayer, 30 req/min on faucet), restricts /api/x402/agent/pay strictly to loopback /api/x402/paid/* (SSRF protection), and scrubs TESTNET_DEPLOYER_SECRET / OZ_API_KEY from all logs and error responses.',
+                lead: 'Sponsor Anti-Spoofing, Loopback Dev Binding, Rate Limits & Secret Scrubbing:',
+                text: 'Blocks transactions whose source is the server sponsor G-account; derives client IP from req.socket.remoteAddress (only enabling Express trust proxy when MERIDIAN_TRUST_PROXY is explicitly set, never trusting raw x-forwarded-for); enforces 60 req/min on relayer plus a stricter dedicated faucetRateLimiter (12 req/min per IP, 10s per-target-contract cooldown on /api/faucet/fund-account, optional MERIDIAN_FAUCET_TOKEN header gate); binds Vite dev/preview strictly to 127.0.0.1; restricts /api/x402/agent/pay to loopback /api/x402/paid/* with HTTP 400 rejection of raw secret fields; and scrubs TESTNET_DEPLOYER_SECRET / OZ_API_KEY from all logs and error responses.',
               },
             ],
           },
@@ -1036,14 +1036,14 @@ Example (Invoice #1003 on Smart Account CBXIY7BL...):
             id: 'x402-zero-secret',
             title: 'Zero-Secret Browser-Signed x402 v2 Protocol',
             summary:
-              'Animated sequence diagram proving agentSecretKey stays inside the browser vault during prepare, local Ed25519 AuthEntry signing, and live x402 settlement.',
+              'Animated sequence diagram proving the ephemeral Ed25519 agent secret stays inside the browser vault during prepare, local Ed25519 AuthEntry signing, and live x402 settlement.',
           },
           {
             type: 'callout',
             callout: {
               tone: 'security',
-              title: 'Legacy CLI-Only Threat Model Disclosure',
-              body: 'The browser UI strictly uses the zero-secret prepare + local browser signing flow above. For local automated CLI tests (npm run e2e:phase3), POST /api/x402/agent/pay retains a legacy loopback-only CLI agentSecretKey option that trusts the local Node process with an ephemeral Testnet key; it is never used by the web app and must not be exposed on a shared remote server.',
+              title: 'Raw Secret HTTP Mode Removed (HTTP 400 secret_not_allowed)',
+              body: 'POST /api/x402/agent/pay strictly requires browser-signed signedTxXdr or paymentSignatureHeader and rejects any raw secret-key field with HTTP 400 secret_not_allowed. Both the web UI and automated Phase 3 E2E suites use the zero-secret prepare + local Ed25519 signing flow; the offline Node helper in server/x402-agent.mjs is never exposed over HTTP.',
             },
           },
           {
@@ -1223,9 +1223,9 @@ stellar contract build archive --dry-run`,
               ['Smart Account Signers', 'Scoped OZ v0.8.0 Context Rules (Default Owner vs CallContract(USDC_SAC) Agent vs CAP-87 ML-DSA Recovery)', 'Agent key physically cannot call revoke(), InvoiceRouter, DeFiRouter, or any token other than Circle USDC.'],
               ['MeridianMlDsaVerifier', 'Stateless, zero storage, no admin, non-upgradeable, mandatory "meridian-mldsa-v1" context', 'Any length mismatch (#4100/#4101), pk hash mismatch (#4102), or 1-bit signature flip aborts auth.'],
               ['MeridianAgentPolicy', 'Enforces asset, fn=="transfer", from==SA, merchant allowlist, per-tx cap, rolling budget, expiry, revoke', 'Reverts with typed #4001–#4021 error; zero events emitted on enforce().'],
-              ['OracleGuard', 'USDC/XLM: Reflector CEX + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy (24h heartbeat windows)', 'Aborts on < min_sources (#5005), staleness (#5006), future skew (#5007), out-of-bounds (#5009), or spread (#5010).'],
+              ['OracleGuard', 'Admin-configured feeds — USDC/XLM: Reflector CEX + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy (24h heartbeat windows)', 'Aborts on < min_sources (#5005), staleness (#5006), future skew (#5007), out-of-bounds (#5009), or spread (#5010). Note: OracleGuard has an admin role for feed updates.'],
               ['MeridianDeFiRouter', 'Non-custodial, zero-admin routing: immutable constructor wiring, no upgrade key, no sweep, isolated XOXNO Position NFTs', 'Refuses yield supply if OracleGuard fails; refuses skewed AMM swaps (#7021) before pulling funds.'],
-              ['Backend Relayer & x402', '15-contract allowlist + live OZ WASM verification, zero-secret browser x402 AuthEntry signing, IP rate limit, loopback SSRF guard, secret redaction', 'Rogue contracts return 403 UNAUTHORIZED; uninitialized x402 paid routes fail closed 503.'],
+              ['Backend Relayer & x402', '15-contract allowlist + live OZ WASM verification, zero-secret browser x402 AuthEntry signing (HTTP 400 on raw secret), opt-in trust proxy, dedicated faucet rate limiter, loopback dev binding, SSRF guard, secret redaction', 'Rogue contracts return 403 UNAUTHORIZED; raw secret fields return 400 secret_not_allowed; uninitialized x402 paid routes fail closed 503.'],
             ],
           },
         ],
@@ -1239,44 +1239,44 @@ stellar contract build archive --dry-run`,
             type: 'statusMatrix',
             items: [
               {
-                capability: 'Canonical OZ v0.8.0 Smart Account (default Gasless Testnet Ed25519 in localStorage + optional WebAuthn Passkey)',
+                capability: 'Canonical OZ v0.8.0 Smart Account (default Gasless Testnet Ed25519 + optional Passkey + JSON Backup/Restore)',
                 status: 'Working on Testnet',
-                notes: 'Default 0-XLM Ed25519 onboarding verified live via /api/relayer. Optional hardware WebAuthn Passkey (smart-account-kit@0.11.1, pre-1.0) is non-displacing (Account Switcher) and auto-funded with 15 Testnet USDC.',
+                notes: 'Default 0-XLM Ed25519 onboarding verified live via /api/relayer with JSON backup export/restore in Account Panel & /recovery, plus live on-chain recentTransfers merged into Dashboard Activity. Optional hardware WebAuthn Passkey (smart-account-kit@0.11.1, pre-1.0) is non-displacing.',
               },
               {
                 capability: 'Protocol 30 CAP-87 FIPS-204 ML-DSA-65 Post-Quantum Recovery (MeridianMlDsaVerifier)',
                 status: 'Working on Testnet',
-                notes: 'Published under unverified/meridian-mldsa-verifier; verified via 1 Circle USDC Phase 1 baseline transfer (fdd03545...bd90), 0.50 Circle USDC in the 5-Min Live Tour Step 7, and customizable transfers on /recovery — all authorized exclusively by ML-DSA-65.',
+                notes: 'Published under unverified/meridian-mldsa-verifier; registers a CAP-87 post-quantum signing rule alongside Rule #0 (proves native Protocol 30 ML-DSA-65 verification on live USDC transfers; Rule #0 remains Ed25519 unless removed/replaced). Safe key rotation preserves existing keys until registered on-chain; non-Rule-#0 rules can be removed via remove_context_rule.',
               },
               {
                 capability: 'Zero-Event x402 Agent Policy (MeridianAgentPolicy) + Zero-Secret Browser-Signed Paid APIs',
                 status: 'Working on Testnet',
-                notes: 'Browser signs x402 AuthEntries locally via /api/x402/agent/prepare -> /api/x402/agent/pay (agentSecretKey never leaves browser). Live $0.01 settlement + #4019 & #4009 refusals verified.',
+                notes: 'Browser signs x402 AuthEntries locally via /api/x402/agent/prepare -> /api/x402/agent/pay (legacy HTTP raw secret mode removed and rejected with HTTP 400). Supports inline Edit Limits (update_policy), Remove Rule (remove_context_rule), and multi-rule local key preservation. Demonstrates policy-constrained UI-triggered API payments (no autonomous background LLM).',
               },
               {
-                capability: 'Protocol 30 CAP-84 W... Muxed Invoices & Live RPC to_muxed_id Reconciliation (InvoiceRouter)',
+                capability: 'Protocol 30 CAP-84 W... Muxed Invoices & Owner-Attested RPC Reconciliation (InvoiceRouter)',
                 status: 'Working on Testnet',
-                notes: 'Both Rail 1 (direct W... + reconcile) and Rail 2 (atomic pay_invoice) + SEP-7 QR verified (1-click client payment uses disclosed Testnet counterparty).',
+                notes: 'Supports create_invoice, cancel_invoice, atomic pay_invoice, and owner-attested record_muxed_settlement verified from live RPC getEvents (with olderThanScanWindow notice and #5010 replay protection). CAP-84 W... & SEP-7 wallet support varies across Testnet wallets; verified live via direct SAC transfer and the disclosed Testnet client payer.',
               },
               {
-                capability: 'Fail-Closed 3-Oracle Guard (OracleGuard)',
+                capability: 'Fail-Closed 3-Oracle Guard (OracleGuard — Admin-Managed Feeds)',
                 status: 'Working on Testnet',
-                notes: 'USDC/XLM: Reflector CEX + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy (Reflector CEX/FX share a provider; Chainlink is Testnet proxy; 24h push heartbeat windows).',
+                notes: 'USDC/XLM: Reflector CEX + RedStone + Chainlink Proxy; EURC: Reflector CEX + Reflector FX + Chainlink Proxy (Reflector CEX/FX share a provider; Chainlink is Testnet proxy; 24h push heartbeat windows). Disclosure: OracleGuard has an admin address to configure feeds (unlike zero-admin MeridianDeFiRouter).',
               },
               {
                 capability: 'Non-Custodial, Zero-Admin XOXNO Lending Yield Buffer (MeridianDeFiRouter CDZUMBFK...)',
                 status: 'Working on Testnet',
-                notes: 'Live supply_excess and full clean withdraw_yield on XOXNO Hub 1 Core.',
+                notes: 'Live set_buffer, custom-amount supply (2-step set_buffer + supply_excess), renew_position TTL extension, and partial/full clean withdraw_yield on XOXNO Hub 1 Core.',
               },
               {
-                capability: 'Oracle-Guarded USDC → EURC Swap-and-Pay (CDZUMBFK... Skewed vs CBYJB3D5... Parity)',
+                capability: 'Oracle-Guarded USDC → EURC Swap-and-Pay (Dynamic Quotes & Pool Capacity)',
                 status: 'Working on Testnet',
-                notes: 'Public Skewed Router fails closed (#7021); Parity Swap Router (same WASM hash 73a0d618..., unaudited) delivers real Circle EURC via canonical Soroswap v1 pool seeded at live 3-oracle parity (maintained within OracleGuard bounds by AMM rebalance keeper).',
+                notes: 'Public Skewed Router fails closed (#7021); Parity Swap Router (same WASM hash 73a0d618..., unaudited) delivers real Circle EURC via a canonical Soroswap v1 pool seeded at live 3-oracle parity, with live per-amount quotes, price impact %, and pool capacity limits.',
               },
               {
-                capability: 'Optional Varial Wallet Integration (@stellar/varial-sdk)',
-                status: 'Detection / Read-Only',
-                notes: 'Optional browser extension detection and classic public-key read ONLY (not browser transaction signing).',
+                capability: 'Honest WASM Proof Verification & Disclosed Testnet Demo Helpers',
+                status: 'Working on Testnet',
+                notes: 'GET /api/proof reports matched_local ONLY when local .wasm builds match on-chain, and matched_manifest when local artifacts are absent. Disclosed Testnet helpers (client payer, treasury faucet, reusable supplier, seeded parity pool, fixed baseline proofs) are protected by loopback dev binding and stricter rate limits. Read-only Varial wallet detection has been removed.',
               },
               {
                 capability: 'Confidential Tokens / Privacy-Preserving Shielded Balances',
@@ -1312,7 +1312,7 @@ stellar contract build archive --dry-run`,
             callout: {
               tone: 'fail-closed',
               title: 'Explicit Hackathon Prototype Limits',
-              body: 'Meridian is a Stellar Testnet-only, unaudited hackathon prototype (all 5 contracts published under unverified/ on Stellar Registry; both DeFiRouter instances share WASM hash 73a0d618..., unaudited) — do NOT deploy to Mainnet or use with real funds. Default onboarding stores a Testnet Ed25519 session keypair in browser localStorage (meridian_testnet_accounts_v2) strictly for Testnet evaluation; any prior or external C... Smart Account can be inspected read-only in Account Switcher, though session keys from cleared or pre-v2 browser storage cannot be recovered. Optional hardware Passkeys use smart-account-kit@0.11.1 (pre-1.0); optional Varial integration is detection/public-key read only.',
+              body: 'Meridian is a Stellar Testnet-only, unaudited hackathon prototype (all 5 contracts published under unverified/ on Stellar Registry; both DeFiRouter instances share WASM hash 73a0d618..., unaudited) — do NOT deploy to Mainnet or use with real funds. OracleGuard has an admin address to configure feeds (unlike zero-admin MeridianDeFiRouter), and InvoiceRouter.record_muxed_settlement is owner-attested reconciliation verified via live RPC getEvents. Default onboarding stores a Testnet Ed25519 session keypair in browser localStorage (meridian_testnet_accounts_v2) with JSON backup/restore strictly for Testnet evaluation; optional hardware Passkeys use smart-account-kit@0.11.1 (pre-1.0); retired read-only Varial wallet detection has been removed.',
             },
           },
           {

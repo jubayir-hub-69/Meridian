@@ -15,6 +15,7 @@ import {
 } from "../lib/api";
 import {
   MAX_I128,
+  buildRenewPositionCall,
   buildSetBufferCall,
   buildSupplyExcessCall,
   buildWithdrawYieldCall,
@@ -58,6 +59,24 @@ function formatMaxAgeWindow(maxAgeSecs: number): string {
   if (!Number.isFinite(maxAgeSecs) || maxAgeSecs <= 0) return "—";
   if (maxAgeSecs < 3600) return `${Math.round(maxAgeSecs / 60)}m max`;
   return `${Math.round(maxAgeSecs / 3600)}h heartbeat max`;
+}
+
+function parseOptionalStroops(raw: string): bigint | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    return toStroops(trimmed, 7);
+  } catch {
+    return null;
+  }
+}
+
+function formatStroopsShort(raw: bigint): string {
+  const n = Number(fromStroops(raw, 7));
+  if (!Number.isFinite(n)) return fromStroops(raw, 7);
+  const two = n.toFixed(2);
+  if (toStroops(two, 7) === raw) return two;
+  return fromStroops(raw, 7).replace(/0+$/, "").replace(/\.$/, "");
 }
 
 function OracleAssetRows({ asset }: { asset: OracleAssetInspection }) {
@@ -125,9 +144,12 @@ export function GrowPage() {
 
   // Action inputs
   const [bufferInput, setBufferInput] = useState<string>("5.00");
+  const [supplyInput, setSupplyInput] = useState<string>("");
+  const [supplyInputTouched, setSupplyInputTouched] = useState<boolean>(false);
+  const [supplyProgress, setSupplyProgress] = useState<string | null>(null);
   const [withdrawInput, setWithdrawInput] = useState<string>("1.00");
   const [busyAction, setBusyAction] = useState<
-    "buffer" | "supply" | "withdraw_partial" | "withdraw_all" | null
+    "buffer" | "supply" | "withdraw_partial" | "withdraw_all" | "renew" | null
   >(null);
   const [notice, setNotice] = useState<ActionNotice | null>(null);
   const [tab, setTab] = useState<"supply" | "withdraw" | "buffer">("supply");
@@ -137,6 +159,9 @@ export function GrowPage() {
     const currId = activeAccount?.contractId ?? null;
     if (noticeAccountRef.current !== currId) {
       setNotice(null);
+      setSupplyInput("");
+      setSupplyInputTouched(false);
+      setSupplyProgress(null);
       noticeAccountRef.current = currId;
     }
   }, [activeAccount?.contractId]);
@@ -199,6 +224,34 @@ export function GrowPage() {
   const bufferRaw = BigInt(primaryPosition?.buffer?.raw ?? "0");
   const collateralRaw = BigInt(primaryPosition?.currentCollateral?.raw ?? "0");
   const excessRaw = usdcBalanceRaw > bufferRaw ? usdcBalanceRaw - bufferRaw : 0n;
+
+  // Auto-sync supply amount input to full current excess until user types a custom amount
+  useEffect(() => {
+    if (!supplyInputTouched) {
+      setSupplyInput(excessRaw > 0n ? formatStroopsShort(excessRaw) : "");
+    }
+  }, [excessRaw, supplyInputTouched]);
+
+  const parsedCustomSupply = parseOptionalStroops(supplyInput);
+  const effectiveSupplyStroops =
+    supplyInput.trim() === ""
+      ? excessRaw
+      : parsedCustomSupply !== null
+        ? parsedCustomSupply
+        : 0n;
+  const supplyExceedsBalance =
+    parsedCustomSupply !== null && parsedCustomSupply > usdcBalanceRaw;
+  const supplyInvalidFormat =
+    supplyInput.trim() !== "" &&
+    (parsedCustomSupply === null || parsedCustomSupply <= 0n);
+  const needsTwoStepBufferAdjust =
+    !supplyInvalidFormat &&
+    !supplyExceedsBalance &&
+    effectiveSupplyStroops > 0n &&
+    effectiveSupplyStroops !== excessRaw;
+  const targetBufferForCustomSupply = needsTwoStepBufferAdjust
+    ? usdcBalanceRaw - effectiveSupplyStroops
+    : bufferRaw;
 
   const usdcOracle = oracles?.assets.USDC ?? null;
   const usdcOracleHealthy = Boolean(usdcOracle?.healthy);
@@ -269,6 +322,7 @@ export function GrowPage() {
         txCategory: "yield",
       });
 
+      setSupplyInputTouched(false);
       setNotice({
         tone: "success",
         title: `Liquid Buffer Updated to ${fromStroops(stroops)} USDC`,
@@ -291,24 +345,123 @@ export function GrowPage() {
     }
   };
 
-  const handleSupplyExcess = async () => {
+  const handleSupply = async () => {
     if (!activeAccount || !canSign) return;
-    if (excessRaw <= 0n) {
+
+    if (supplyInvalidFormat) {
+      setNotice({
+        tone: "error",
+        title: "Invalid lend amount",
+        message: "Enter a positive USDC amount (up to 7 decimal places).",
+      });
+      return;
+    }
+    if (supplyExceedsBalance) {
+      setNotice({
+        tone: "error",
+        title: "Amount exceeds available USDC",
+        message: `You currently have ${fromStroops(usdcBalanceRaw)} USDC available in your Smart Account.`,
+      });
+      return;
+    }
+    if (effectiveSupplyStroops <= 0n) {
       setNotice({
         tone: "warning",
-        title: "No idle excess above liquid buffer",
-        message: `Your Smart Account currently holds ${fromStroops(usdcBalanceRaw)} USDC and your liquid buffer is ${fromStroops(bufferRaw)} USDC. Lower your buffer or fund more Circle USDC first.`,
+        title: "No USDC selected to supply",
+        message: `Your Smart Account currently holds ${fromStroops(usdcBalanceRaw)} USDC and your liquid buffer is ${fromStroops(bufferRaw)} USDC. Enter a custom amount up to ${fromStroops(usdcBalanceRaw)} USDC or add more Circle USDC first.`,
       });
       return;
     }
 
+    const amountDisplay = formatStroopsShort(effectiveSupplyStroops);
+    const requiresBufferStep = effectiveSupplyStroops !== excessRaw;
+    const nextBufferStroops = usdcBalanceRaw - effectiveSupplyStroops;
+
     setBusyAction("supply");
     setNotice(null);
+    let step1TxHash: string | undefined;
+    let step1ExplorerUrl: string | undefined;
+
     try {
-      const call = buildSupplyExcessCall({
+      if (requiresBufferStep) {
+        setSupplyProgress(
+          `Step 1/2: Setting Keep ready buffer to ${formatStroopsShort(nextBufferStroops)} USDC…`
+        );
+        const bufferCall = buildSetBufferCall({
+          smartAccountId: activeAccount.contractId,
+          bufferStroops: nextBufferStroops,
+          contracts,
+        });
+        const bufferRes = await executeSmartAccountCall({
+          contractId: bufferCall.contractId,
+          method: bufferCall.method,
+          args: bufferCall.args,
+          txLabel: `Adjust Liquid USDC Buffer to ${formatStroopsShort(nextBufferStroops)} USDC`,
+          txCategory: "yield",
+          skipSummaryRefresh: true,
+        });
+        step1TxHash = bufferRes.hash;
+        step1ExplorerUrl = bufferRes.explorerUrl;
+        setSupplyProgress(`Step 2/2: Supplying ${amountDisplay} USDC to XOXNO…`);
+      } else {
+        setSupplyProgress(`Supplying ${amountDisplay} USDC to XOXNO…`);
+      }
+
+      const supplyCall = buildSupplyExcessCall({
         smartAccountId: activeAccount.contractId,
         hubId: 1,
         spokeId: 1,
+        contracts,
+      });
+      const res = await executeSmartAccountCall({
+        contractId: supplyCall.contractId,
+        method: supplyCall.method,
+        args: supplyCall.args,
+        cpuLeeway: 2_000_000,
+        txLabel: `Supply ${amountDisplay} Circle USDC to Live XOXNO Lending`,
+        txCategory: "yield",
+      });
+
+      setSupplyInputTouched(false);
+      setNotice({
+        tone: "success",
+        title: `Supplied ${amountDisplay} Circle USDC to Live XOXNO Lending`,
+        message: requiresBufferStep
+          ? `Completed 2 on-chain steps: updated liquid buffer to ${formatStroopsShort(nextBufferStroops)} USDC via set_buffer, then verified live 3-oracle USDC consensus and supplied ${amountDisplay} USDC into XOXNO Core Hub 1.`
+          : "OracleGuard verified live 3-oracle USDC consensus before MeridianDeFiRouter supplied your idle surplus into XOXNO Core Hub 1.",
+        txHash: res.hash,
+        explorerUrl: res.explorerUrl,
+      });
+    } catch (err) {
+      if (step1TxHash) {
+        void refreshSummary(activeAccount.contractId);
+      }
+      setNotice({
+        tone: "error",
+        title: step1TxHash
+          ? "Step 1 (set_buffer) confirmed, Step 2 (supply_excess) failed"
+          : "Supply to XOXNO failed",
+        message:
+          err instanceof Error
+            ? err.message
+            : "MeridianDeFiRouter.supply_excess failed.",
+        txHash: step1TxHash,
+        explorerUrl: step1ExplorerUrl,
+      });
+    } finally {
+      setBusyAction(null);
+      setSupplyProgress(null);
+    }
+  };
+
+  const handleRenewPosition = async () => {
+    if (!activeAccount || !canSign || !hasPosition) return;
+    setBusyAction("renew");
+    setNotice(null);
+
+    try {
+      const call = buildRenewPositionCall({
+        smartAccountId: activeAccount.contractId,
         contracts,
       });
       const res = await executeSmartAccountCall({
@@ -316,26 +469,27 @@ export function GrowPage() {
         method: call.method,
         args: call.args,
         cpuLeeway: 2_000_000,
-        txLabel: `Supply ${fromStroops(excessRaw)} Excess Circle USDC to Live XOXNO Lending`,
+        txLabel: `Renew XOXNO Yield Position #${primaryPosition?.xoxnoAccountId ?? ""} TTL`,
         txCategory: "yield",
       });
 
       setNotice({
         tone: "success",
-        title: `Supplied ${fromStroops(excessRaw)} Circle USDC to Live XOXNO Lending`,
+        title: `Renewed XOXNO Position #${primaryPosition?.xoxnoAccountId ?? ""}`,
         message:
-          "OracleGuard verified live 3-oracle USDC consensus before MeridianDeFiRouter supplied your idle surplus into XOXNO Core Hub 1.",
+          "Extended on-chain storage TTL for your MeridianDeFiRouter yield record and active XOXNO Lending account.",
         txHash: res.hash,
         explorerUrl: res.explorerUrl,
       });
+      void refreshSummary(activeAccount.contractId);
     } catch (err) {
       setNotice({
         tone: "error",
-        title: "Supply to XOXNO failed",
+        title: "Position renewal failed",
         message:
           err instanceof Error
             ? err.message
-            : "MeridianDeFiRouter.supply_excess failed.",
+            : "MeridianDeFiRouter.renew_position failed.",
       });
     } finally {
       setBusyAction(null);
@@ -396,6 +550,7 @@ export function GrowPage() {
         txCategory: "yield",
       });
 
+      setSupplyInputTouched(false);
       setNotice({
         tone: "success",
         title: fullExit
@@ -429,6 +584,13 @@ export function GrowPage() {
   const excess = Number(fromStroops(excessRaw));
   const buffer = Number(fromStroops(bufferRaw));
   const hasPosition = Boolean(primaryPosition && primaryPosition.xoxnoAccountId !== "0");
+  const canSubmitSupply =
+    canSign &&
+    busyAction === null &&
+    usdcOracleHealthy &&
+    !supplyInvalidFormat &&
+    !supplyExceedsBalance &&
+    effectiveSupplyStroops > 0n;
 
   return (
     <div className="space-y-5">
@@ -516,6 +678,29 @@ export function GrowPage() {
                   <dd className="mt-0.5 text-sm font-medium tabular-nums text-ink">{buffer.toFixed(2)}</dd>
                 </div>
               </dl>
+
+              {hasPosition ? (
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-ink">
+                      XOXNO Position #{primaryPosition?.xoxnoAccountId}
+                    </p>
+                    <p className="text-xs text-subtle">
+                      Extend on-chain storage TTL for this position
+                    </p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    loading={busyAction === "renew"}
+                    disabled={!canSign || busyAction !== null}
+                    icon={<RefreshCw className="h-3.5 w-3.5" />}
+                    onClick={() => void handleRenewPosition()}
+                  >
+                    Renew position
+                  </Button>
+                </div>
+              ) : null}
             </>
           )}
         </Card>
@@ -537,22 +722,112 @@ export function GrowPage() {
             {tab === "supply" ? (
               <div className="space-y-4">
                 <div>
-                  <p className="text-xs text-subtle">Available to supply</p>
-                  <p className="text-2xl font-semibold tabular-nums text-ink">{excess.toFixed(2)} USDC</p>
-                  <p className="mt-1 text-[13px] leading-relaxed text-subtle">
-                    {excessRaw > 0n
-                      ? `Keeps ${buffer.toFixed(2)} USDC in your account.`
-                      : "Add USDC or lower the amount you keep ready."}
-                  </p>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <label htmlFor="grow-supply-amount" className="field-label">
+                      Choose amount to lend (USDC)
+                    </label>
+                    <span className="text-xs tabular-nums text-subtle">
+                      Available {liquid.toFixed(2)} USDC
+                    </span>
+                  </div>
+                  <input
+                    id="grow-supply-amount"
+                    type="text"
+                    inputMode="decimal"
+                    value={supplyInput}
+                    onChange={(e) => {
+                      setSupplyInputTouched(true);
+                      setSupplyInput(e.target.value);
+                    }}
+                    placeholder={excessRaw > 0n ? formatStroopsShort(excessRaw) : "0.00"}
+                    className="field mono-num"
+                  />
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    {excessRaw > 0n ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSupplyInputTouched(false);
+                          setSupplyInput(formatStroopsShort(excessRaw));
+                        }}
+                        className={cx(
+                          "rounded-full px-3 py-1 text-xs font-medium tabular-nums transition-colors",
+                          effectiveSupplyStroops === excessRaw && !supplyInvalidFormat
+                            ? "bg-accent-soft text-accent"
+                            : "bg-sunken text-muted hover:text-ink"
+                        )}
+                      >
+                        Excess ({excess.toFixed(2)})
+                      </button>
+                    ) : null}
+                    {usdcBalanceRaw > 0n && usdcBalanceRaw !== excessRaw ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSupplyInputTouched(true);
+                          setSupplyInput(formatStroopsShort(usdcBalanceRaw));
+                        }}
+                        className={cx(
+                          "rounded-full px-3 py-1 text-xs font-medium tabular-nums transition-colors",
+                          effectiveSupplyStroops === usdcBalanceRaw && !supplyInvalidFormat
+                            ? "bg-accent-soft text-accent"
+                            : "bg-sunken text-muted hover:text-ink"
+                        )}
+                      >
+                        Max ({liquid.toFixed(2)})
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
+
+                {supplyExceedsBalance ? (
+                  <p className="text-xs text-bad">
+                    Amount exceeds your available {liquid.toFixed(2)} USDC balance.
+                  </p>
+                ) : supplyInvalidFormat ? (
+                  <p className="text-xs text-bad">
+                    Enter a valid positive USDC amount.
+                  </p>
+                ) : needsTwoStepBufferAdjust ? (
+                  <p className="rounded-xl bg-accent-soft px-3 py-2 text-xs leading-relaxed text-ink">
+                    <span className="font-semibold">2 on-chain steps:</span> (1) set your liquid
+                    buffer to{" "}
+                    <span className="font-medium tabular-nums">
+                      {formatStroopsShort(targetBufferForCustomSupply)} USDC
+                    </span>{" "}
+                    via <code className="mono-num text-[11px]">set_buffer</code>, then (2) supply{" "}
+                    <span className="font-medium tabular-nums">
+                      {formatStroopsShort(effectiveSupplyStroops)} USDC
+                    </span>{" "}
+                    via <code className="mono-num text-[11px]">supply_excess</code>.
+                  </p>
+                ) : effectiveSupplyStroops > 0n ? (
+                  <p className="text-xs leading-relaxed text-subtle">
+                    Keeps {buffer.toFixed(2)} USDC in your account and supplies full excess in 1
+                    on-chain step.
+                  </p>
+                ) : (
+                  <p className="text-xs leading-relaxed text-subtle">
+                    {usdcBalanceRaw > 0n
+                      ? "All USDC is currently reserved by your buffer. Enter a custom amount above to adjust buffer and supply."
+                      : "Add Circle USDC to your Smart Account to start earning."}
+                  </p>
+                )}
+
                 <Button
                   size="lg"
                   fullWidth
                   loading={busyAction === "supply"}
-                  disabled={!canSign || busyAction !== null || !usdcOracleHealthy || excessRaw <= 0n}
-                  onClick={() => void handleSupplyExcess()}
+                  disabled={!canSubmitSupply}
+                  onClick={() => void handleSupply()}
                 >
-                  {excessRaw > 0n ? `Supply ${excess.toFixed(2)} USDC` : "Nothing to supply"}
+                  {supplyProgress
+                    ? supplyProgress
+                    : effectiveSupplyStroops > 0n && !supplyExceedsBalance && !supplyInvalidFormat
+                      ? needsTwoStepBufferAdjust
+                        ? `Adjust buffer & supply ${formatStroopsShort(effectiveSupplyStroops)} USDC`
+                        : `Supply ${formatStroopsShort(effectiveSupplyStroops)} USDC`
+                      : "Nothing to supply"}
                 </Button>
                 <p
                   className={cx(
@@ -677,7 +952,7 @@ export function GrowPage() {
       >
         <p className="mb-4 text-[13px] text-subtle">
           Supplying only works while three independent price feeds agree. Reflector CEX and FX share a
-          provider; Chainlink is a Testnet proxy.
+          provider; Chainlink is a Testnet proxy; OracleGuard has an admin address to configure feeds.
           {oraclesLedger ? ` Read at ledger ${oraclesLedger.toLocaleString()}.` : ""}
         </p>
         {oracles ? (

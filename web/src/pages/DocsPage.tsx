@@ -33,13 +33,18 @@ import {
   X,
 } from "lucide-react";
 import { useMeridian } from "../context/MeridianContext";
-import type { ProofContractItem, ProofManifestData } from "../lib/api";
+import type {
+  ProofContractItem,
+  ProofManifestData,
+  WasmVerificationStatus,
+} from "../lib/api";
 import { contractExplorerUrl } from "../lib/stellar";
 import {
   AddressPill,
   EmptyState,
   StatusBadge,
   truncateMiddle,
+  type StatusBadgeVariant,
 } from "../components/UiPrimitives";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
 import { DocInteractiveDiagram } from "../components/DocsDiagrams";
@@ -407,6 +412,28 @@ function DocDataTable({ table }: { table: DocTable }) {
   );
 }
 
+function getDocsVerificationBadge(status?: WasmVerificationStatus): {
+  variant: StatusBadgeVariant;
+  label: string;
+} {
+  switch (status) {
+    case "matched_local":
+      return { variant: "emerald", label: "Matched Local Build" };
+    case "matched_manifest":
+      return {
+        variant: "indigo",
+        label: "On-Chain (Manifest Matched · Local Not Compared)",
+      };
+    case "mismatch":
+      return { variant: "rose", label: "WASM Mismatch" };
+    case "missing_on_chain":
+      return { variant: "rose", label: "Missing On-Chain" };
+    case "not_compared":
+    default:
+      return { variant: "amber", label: "Local Build Not Compared" };
+  }
+}
+
 function ContractsReferenceGrid({
   proof,
   liveContractIds,
@@ -480,10 +507,13 @@ function ContractsReferenceGrid({
             ? proof?.parityDeFiRouter?.onChainWasmSha256
             : null) ||
           spec.wasmSha256;
-        const verifiedOnChain =
+        const liveStatus: WasmVerificationStatus | undefined =
           spec.key === "defiRouterParity"
-            ? Boolean(proof?.parityDeFiRouter?.onChainWasmSha256)
-            : Boolean(liveProofItem?.wasmVerifiedOnChain);
+            ? proof?.parityDeFiRouter?.verificationStatus
+            : liveProofItem?.verificationStatus;
+        const statusBadge = liveStatus
+          ? getDocsVerificationBadge(liveStatus)
+          : null;
         const explorerHref =
           liveProofItem?.explorerUrl || contractExplorerUrl(contractId);
 
@@ -500,9 +530,9 @@ function ContractsReferenceGrid({
                     {spec.name}
                   </h4>
                   <StatusBadge variant="neutral">{spec.errorRange}</StatusBadge>
-                  {verifiedOnChain ? (
-                    <StatusBadge variant="emerald" dot>
-                      WASM Verified On-Chain
+                  {statusBadge ? (
+                    <StatusBadge variant={statusBadge.variant} dot>
+                      {statusBadge.label}
                     </StatusBadge>
                   ) : null}
                 </div>
@@ -674,10 +704,6 @@ function StatusMatrixList({ items }: { items: DocStatusItem[] }) {
                     {item.status === "Working on Testnet" ? (
                       <StatusBadge variant="emerald" dot>
                         Working on Testnet
-                      </StatusBadge>
-                    ) : item.status === "Detection / Read-Only" ? (
-                      <StatusBadge variant="indigo" dot>
-                        Detection / Read-Only
                       </StatusBadge>
                     ) : (
                       <StatusBadge variant="amber">
@@ -935,9 +961,50 @@ export function DocsPage() {
     }
   };
 
-  const verifiedCount = proof
-    ? proof.contracts.filter((c) => c.wasmVerifiedOnChain).length
+  const totalContracts = proof?.contracts.length ?? 5;
+  const localVerifiedCount = proof
+    ? proof.contracts.filter((c) => c.verificationStatus === "matched_local").length
     : null;
+  const manifestMatchedCount = proof
+    ? proof.contracts.filter((c) => c.verificationStatus === "matched_manifest").length
+    : 0;
+  const mismatchCount = proof
+    ? proof.contracts.filter(
+        (c) =>
+          c.verificationStatus === "mismatch" ||
+          c.verificationStatus === "missing_on_chain"
+      ).length
+    : 0;
+
+  let heroProofBadge: { variant: StatusBadgeVariant; label: string } | null = null;
+  if (proof && localVerifiedCount !== null) {
+    if (mismatchCount > 0) {
+      heroProofBadge = {
+        variant: "rose",
+        label: `${mismatchCount}/${totalContracts} WASM Mismatch`,
+      };
+    } else if (localVerifiedCount === totalContracts) {
+      heroProofBadge = {
+        variant: "emerald",
+        label: `${localVerifiedCount}/${totalContracts} Local Builds Verified`,
+      };
+    } else if (localVerifiedCount > 0) {
+      heroProofBadge = {
+        variant: "emerald",
+        label: `${localVerifiedCount}/${totalContracts} Local Verified · ${manifestMatchedCount} Manifest`,
+      };
+    } else if (manifestMatchedCount === totalContracts) {
+      heroProofBadge = {
+        variant: "indigo",
+        label: `${manifestMatchedCount}/${totalContracts} On-Chain · Local Not Compared`,
+      };
+    } else {
+      heroProofBadge = {
+        variant: "amber",
+        label: `${manifestMatchedCount}/${totalContracts} Manifest · Local Not Compared`,
+      };
+    }
+  }
 
   return (
     <div className="docs-root min-h-screen bg-canvas text-ink">
@@ -1003,9 +1070,9 @@ export function DocsPage() {
                   <BookOpen className="h-3 w-3" />
                   Technical Reference · 7 Chapters
                 </span>
-                {verifiedCount !== null ? (
-                  <StatusBadge variant="emerald" dot>
-                    {verifiedCount}/{proof?.contracts.length ?? 5} Contracts Verified Live
+                {heroProofBadge ? (
+                  <StatusBadge variant={heroProofBadge.variant} dot>
+                    {heroProofBadge.label}
                   </StatusBadge>
                 ) : (
                   <StatusBadge variant="indigo">Stellar Testnet · Protocol 30</StatusBadge>

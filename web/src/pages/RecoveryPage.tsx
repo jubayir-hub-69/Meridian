@@ -2,26 +2,30 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
+  AlertTriangle,
   Bot,
   Check,
   CheckCircle2,
   ChevronDown,
   Coins,
   Copy,
+  Download,
   Fingerprint,
   KeyRound,
   Lock,
   RefreshCw,
   Shield,
   ShieldCheck,
+  Trash2,
+  Upload,
   UserPlus,
-  Wallet,
 } from "lucide-react";
 import { createSupplierFaucet } from "../lib/api";
 import {
   MLDSA_CONTEXT,
   accountExplorerUrl,
   buildAddContextRuleTx,
+  buildRemoveContextRuleCall,
   buildUsdcTransferCall,
   contractExplorerUrl,
   fromStroops,
@@ -118,7 +122,7 @@ function ruleCategoryBadge(category: string) {
     case "pq_recovery":
       return (
         <StatusBadge variant="indigo" dot>
-          ML-DSA-65 PQ Recovery
+          ML-DSA-65 PQ Signer
         </StatusBadge>
       );
     case "agent_session":
@@ -151,16 +155,19 @@ export function RecoveryPage() {
     canSign,
     summary,
     summaryLoading,
-    varialWallet,
     accountActionBusy,
     createFreshAccount,
     createPasskeyAccount,
     connectPasskeyAccount,
-    connectVarial,
     fundActiveAccount,
     updateActiveAccount,
+    getAgentSessionForRule,
+    removeAgentSessionForRule,
+    exportAccountBackupJson,
+    importAccountBackupJson,
     executeSmartAccountCall,
     refreshSummary,
+    refreshSummaryAfterTx,
     recordSessionTx,
   } = useMeridian();
 
@@ -168,8 +175,25 @@ export function RecoveryPage() {
   const [ephemeralMlDsa, setEphemeralMlDsa] = useState<MlDsaKeypairHex | null>(
     null
   );
+  // Safe key rotation state: candidate keypair held separately until on-chain registration succeeds
+  const [rotateConfirmOpen, setRotateConfirmOpen] = useState<boolean>(false);
+  const [backupDownloadedBeforeRotate, setBackupDownloadedBeforeRotate] =
+    useState<boolean>(false);
+  const [pendingMldsaKeypair, setPendingMldsaKeypair] =
+    useState<MlDsaKeypairHex | null>(null);
+  const [previousRotatedRuleId, setPreviousRotatedRuleId] = useState<
+    number | null
+  >(null);
+
   const { copied, copy } = useCopy();
   const [openRuleId, setOpenRuleId] = useState<number | null>(null);
+  const [confirmRemoveRuleId, setConfirmRemoveRuleId] = useState<number | null>(
+    null
+  );
+  const [removingRuleId, setRemovingRuleId] = useState<number | null>(null);
+  const [recentlyRemovedRuleIds, setRecentlyRemovedRuleIds] = useState<
+    number[]
+  >([]);
 
   // Registration & PQ transfer form state
   const [registeringPq, setRegisteringPq] = useState<boolean>(false);
@@ -186,30 +210,41 @@ export function RecoveryPage() {
     sponsorMode: string;
   } | null>(null);
 
-  // Passkey & Varial state
+  // Passkey & rules filter state
   const [passkeyName, setPasskeyName] = useState<string>("meridian-owner");
-  const [passkeyBusy, setPasskeyBusy] = useState<"create" | "connect" | "fund" | null>(
-    null
-  );
+  const [passkeyBusy, setPasskeyBusy] = useState<
+    "create" | "connect" | "fund" | null
+  >(null);
   const [passkeyStatus, setPasskeyStatus] = useState<string | null>(null);
-  const [varialBusy, setVarialBusy] = useState<boolean>(false);
-  const [varialCheckedAt, setVarialCheckedAt] = useState<string | null>(null);
   const [ruleView, setRuleView] = useState<"active" | "all">("active");
 
+  // Backup & restore file input ref
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
   const [notice, setNotice] = useState<ActionNotice | null>(null);
-  const noticeAccountRef = useRef<string | null>(activeAccount?.contractId ?? null);
+  const noticeAccountRef = useRef<string | null>(
+    activeAccount?.contractId ?? null
+  );
 
   const webAuthnSupported = useMemo(() => isWebAuthnSupported(), []);
   const mldsaKeypair = activeAccount?.mldsaKeypair ?? ephemeralMlDsa;
 
   // Always refresh live on-chain signer & policy statuses when entering /recovery,
-  // and clear stale notices/receipts whenever the user switches or disconnects accounts.
+  // and clear stale notices/receipts/rotation state whenever the user switches accounts.
   useEffect(() => {
     const currId = activeAccount?.contractId ?? null;
     if (noticeAccountRef.current !== currId) {
       setNotice(null);
       setPasskeyStatus(null);
       setLastPqTransfer(null);
+      setRotateConfirmOpen(false);
+      setBackupDownloadedBeforeRotate(false);
+      setPendingMldsaKeypair(null);
+      setPreviousRotatedRuleId(null);
+      setOpenRuleId(null);
+      setConfirmRemoveRuleId(null);
+      setRemovingRuleId(null);
+      setRecentlyRemovedRuleIds([]);
       noticeAccountRef.current = currId;
     }
     if (currId) {
@@ -217,9 +252,16 @@ export function RecoveryPage() {
     }
   }, [activeAccount?.contractId, refreshSummary]);
 
+  // Filter out rules just removed in this session to prevent 1-ledger RPC replica flicker
+  const rules = useMemo(() => {
+    const raw = summary?.smartAccount.rules ?? [];
+    if (recentlyRemovedRuleIds.length === 0) return raw;
+    const removed = new Set(recentlyRemovedRuleIds);
+    return raw.filter((r) => !removed.has(r.id));
+  }, [summary?.smartAccount.rules, recentlyRemovedRuleIds]);
+
   // Match local ML-DSA keypair against live on-chain rules to detect registered rule ID
   const matchedOnChainPqRule = useMemo(() => {
-    const rules = summary?.smartAccount.rules ?? [];
     if (!mldsaKeypair) return null;
     const expectedHash = mldsaKeypair.keyHashHex.toLowerCase();
     for (const rule of rules) {
@@ -231,14 +273,42 @@ export function RecoveryPage() {
       if (hasMatch) return rule;
     }
     return null;
-  }, [summary?.smartAccount.rules, mldsaKeypair]);
+  }, [rules, mldsaKeypair]);
+
+  const onChainRuleForStoredId = useMemo(() => {
+    if (activeAccount?.mldsaRuleId === undefined) return null;
+    return rules.find((r) => r.id === activeAccount.mldsaRuleId) ?? null;
+  }, [rules, activeAccount?.mldsaRuleId]);
 
   const effectiveMldsaRuleId =
-    matchedOnChainPqRule?.id ?? activeAccount?.mldsaRuleId ?? null;
+    matchedOnChainPqRule?.id ??
+    (summary
+      ? onChainRuleForStoredId?.id ?? null
+      : activeAccount?.mldsaRuleId ?? null);
+
   const isLocalKeyRegisteredOnChain = Boolean(
     matchedOnChainPqRule ||
-      (activeAccount?.mldsaKeypair && activeAccount?.mldsaRuleId !== undefined)
+      (activeAccount?.mldsaKeypair &&
+        activeAccount?.mldsaRuleId !== undefined &&
+        (!summary || Boolean(onChainRuleForStoredId)))
   );
+
+  // Clear post-rotation removal banner and recently-removed IDs once live summary catches up
+  useEffect(() => {
+    if (!summary) return;
+    const liveIds = new Set(summary.smartAccount.rules.map((r) => r.id));
+    if (previousRotatedRuleId !== null && !liveIds.has(previousRotatedRuleId)) {
+      setPreviousRotatedRuleId(null);
+    }
+    if (recentlyRemovedRuleIds.length > 0) {
+      const stillPending = recentlyRemovedRuleIds.filter((id) =>
+        liveIds.has(id)
+      );
+      if (stillPending.length !== recentlyRemovedRuleIds.length) {
+        setRecentlyRemovedRuleIds(stillPending);
+      }
+    }
+  }, [previousRotatedRuleId, recentlyRemovedRuleIds, summary]);
 
   const handleCreateAndFund = async () => {
     setNotice(null);
@@ -268,8 +338,83 @@ export function RecoveryPage() {
     }
   };
 
-  const handleGenerateMlDsaKeypair = () => {
+  const handleDownloadBackup = (fromRotationWarning = false) => {
     setNotice(null);
+    try {
+      const json = exportAccountBackupJson();
+      const shortId = activeAccount
+        ? activeAccount.contractId.slice(0, 8).toLowerCase()
+        : "account";
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `meridian-testnet-backup-${shortId}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      if (fromRotationWarning) {
+        setBackupDownloadedBeforeRotate(true);
+      }
+      setNotice({
+        tone: "success",
+        title: "Testnet account backup downloaded",
+        message: `Saved meridian-testnet-backup-${shortId}.json with your current Testnet keys.`,
+      });
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        title: "Backup export failed",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Unable to export Testnet account backup.",
+      });
+    }
+  };
+
+  const handleRestoreBackupFile = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setNotice(null);
+    try {
+      const raw = await file.text();
+      const restored = importAccountBackupJson(raw);
+      noticeAccountRef.current = restored.contractId;
+      setRotateConfirmOpen(false);
+      setPendingMldsaKeypair(null);
+      setPreviousRotatedRuleId(null);
+      setNotice({
+        tone: "success",
+        title: "Testnet account restored",
+        message: `Loaded "${restored.label}" (${truncateMiddle(restored.contractId, 6, 4)}) and refreshed on-chain rules.`,
+      });
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        title: "Could not restore backup",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Select a valid Meridian Testnet JSON backup file.",
+      });
+    }
+  };
+
+  const handleRequestMlDsaKeygen = () => {
+    setNotice(null);
+
+    // Audit #1: Never overwrite an already-registered ML-DSA keypair without explicit confirmation.
+    if (isLocalKeyRegisteredOnChain) {
+      setBackupDownloadedBeforeRotate(false);
+      setRotateConfirmOpen(true);
+      return;
+    }
+
     try {
       const kp = generateMlDsa65Keypair();
       setEphemeralMlDsa(kp);
@@ -283,7 +428,7 @@ export function RecoveryPage() {
       setNotice({
         tone: "info",
         title: "FIPS-204 ML-DSA-65 Keypair Generated in Browser",
-        message: `Generated a real 1,952-byte ML-DSA-65 public key and 32-byte sha256(pk) commitment (${kp.keyHashHex.slice(0, 14)}...) using @noble/post-quantum.`,
+        message: `Generated a 1,952-byte ML-DSA-65 public key and 32-byte sha256(pk) commitment (${kp.keyHashHex.slice(0, 14)}...) using @noble/post-quantum.`,
       });
     } catch (err) {
       setNotice({
@@ -295,8 +440,35 @@ export function RecoveryPage() {
     }
   };
 
-  const handleRegisterPqRule = async () => {
-    if (!activeAccount || !canSign || !mldsaKeypair) return;
+  const handleConfirmGenerateCandidateKey = () => {
+    setNotice(null);
+    try {
+      const kp = generateMlDsa65Keypair();
+      // Hold the candidate key in local component state only;
+      // activeAccount.mldsaKeypair and activeAccount.mldsaRuleId stay untouched until on-chain registration succeeds.
+      setPendingMldsaKeypair(kp);
+      setRotateConfirmOpen(false);
+      setNotice({
+        tone: "info",
+        title: "Candidate ML-DSA-65 Key Ready to Register",
+        message: `Your existing Rule #${effectiveMldsaRuleId ?? "?"} key is untouched. Register the new candidate (${kp.keyHashHex.slice(0, 12)}...) on-chain to switch over.`,
+      });
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        title: "ML-DSA-65 key generation failed",
+        message:
+          err instanceof Error ? err.message : "Unexpected cryptographic error.",
+      });
+    }
+  };
+
+  const handleRegisterPqRule = async (
+    keypairOverride?: MlDsaKeypairHex,
+    options?: { isRotation?: boolean; previousRuleId?: number | null }
+  ) => {
+    const targetKeypair = keypairOverride ?? mldsaKeypair;
+    if (!activeAccount || !canSign || !targetKeypair) return;
     setRegisteringPq(true);
     setNotice(null);
 
@@ -304,7 +476,7 @@ export function RecoveryPage() {
       const call = buildAddContextRuleTx({
         mode: "mldsa",
         smartAccountId: activeAccount.contractId,
-        mldsaKeyHashHex: mldsaKeypair.keyHashHex,
+        mldsaKeyHashHex: targetKeypair.keyHashHex,
         ruleName: "pq-recovery",
         contracts,
       });
@@ -314,52 +486,177 @@ export function RecoveryPage() {
         method: call.method,
         args: call.args,
         ruleId: 0,
-        txLabel: "Register Protocol 30 ML-DSA-65 Post-Quantum Recovery Rule",
+        txLabel: options?.isRotation
+          ? "Rotate Protocol 30 ML-DSA-65 Post-Quantum Signer Rule"
+          : "Register Protocol 30 ML-DSA-65 Post-Quantum Signer Rule",
         txCategory: "recovery",
         skipSummaryRefresh: true,
       });
 
       let assignedRuleId = extractRuleIdFromReturnValue(res.returnValue);
-      const refreshedSummary = await refreshSummary(activeAccount.contractId);
-      if (assignedRuleId === null && refreshedSummary) {
-        const expected = mldsaKeypair.keyHashHex.toLowerCase();
-        const found = refreshedSummary.smartAccount.rules.find((r) =>
+      let refreshedSummary = await refreshSummaryAfterTx(
+        activeAccount.contractId,
+        res.ledger
+      );
+      const expected = targetKeypair.keyHashHex.toLowerCase();
+      for (let attempt = 1; attempt <= 3 && assignedRuleId === null; attempt += 1) {
+        const found = refreshedSummary?.smartAccount.rules.find((r) =>
           r.signers.some(
             (s) =>
               s.role === "pq_recovery" &&
               s.keyDataHex?.toLowerCase() === expected
           )
         );
-        if (found) assignedRuleId = found.id;
+        if (found) {
+          assignedRuleId = found.id;
+          break;
+        }
+        if (attempt < 3) {
+          await new Promise((r) => setTimeout(r, 1200));
+          refreshedSummary = await refreshSummary(activeAccount.contractId);
+        }
       }
       if (assignedRuleId === null) {
-        assignedRuleId =
-          (refreshedSummary?.smartAccount.contextRulesCount ?? 2) - 1;
+        const existingMax = (refreshedSummary?.smartAccount.rules ?? []).reduce(
+          (max, r) => (r.id > max ? r.id : max),
+          0
+        );
+        assignedRuleId = existingMax + 1;
       }
 
+      // Only replace stored ML-DSA keypair & rule ID AFTER add_context_rule succeeds on-chain
       updateActiveAccount({
-        mldsaKeypair,
+        mldsaKeypair: targetKeypair,
         mldsaRuleId: assignedRuleId,
       });
+      setEphemeralMlDsa(null);
+
+      if (options?.isRotation) {
+        setPendingMldsaKeypair(null);
+        setRotateConfirmOpen(false);
+        setLastPqTransfer(null);
+        if (
+          options.previousRuleId !== null &&
+          options.previousRuleId !== undefined &&
+          options.previousRuleId !== assignedRuleId
+        ) {
+          setPreviousRotatedRuleId(options.previousRuleId);
+        }
+      }
 
       setNotice({
         tone: "success",
-        title: `ML-DSA-65 Post-Quantum Signer Registered (Rule #${assignedRuleId})`,
-        message: `Attached Signer::External(MeridianMlDsaVerifier, sha256(pk)) on your Smart Account via gasless relayer. You can now authorize real Circle USDC transfers exclusively with ML-DSA-65.`,
+        title: options?.isRotation
+          ? `New ML-DSA-65 Signer Active (Rule #${assignedRuleId})`
+          : `ML-DSA-65 Post-Quantum Signer Registered (Rule #${assignedRuleId})`,
+        message: options?.isRotation
+          ? `Switched your active local ML-DSA-65 key to Rule #${assignedRuleId}. You can remove the previous rule on-chain if you no longer need it.`
+          : `Attached Signer::External(MeridianMlDsaVerifier, sha256(pk)) alongside Rule #0 via gasless relayer. You can now authorize real Circle USDC transfers with ML-DSA-65.`,
         txHash: res.hash,
         explorerUrl: res.explorerUrl,
       });
     } catch (err) {
       setNotice({
         tone: "error",
-        title: "Failed to register ML-DSA-65 signer",
+        title: options?.isRotation
+          ? "Failed to register new ML-DSA-65 key"
+          : "Failed to register ML-DSA-65 signer",
         message:
           err instanceof Error
             ? err.message
-            : "add_context_rule failed on-chain.",
+            : "add_context_rule failed on-chain. Your existing key was not modified.",
       });
     } finally {
       setRegisteringPq(false);
+    }
+  };
+
+  const handleRemoveRuleById = async (ruleId: number) => {
+    if (!activeAccount || !canSign || ruleId === 0) return;
+    setRemovingRuleId(ruleId);
+    setNotice(null);
+
+    const ruleFromSummary =
+      summary?.smartAccount.rules.find((r) => r.id === ruleId) ?? null;
+
+    try {
+      const call = buildRemoveContextRuleCall({
+        smartAccountId: activeAccount.contractId,
+        contextRuleId: ruleId,
+      });
+
+      const res = await executeSmartAccountCall({
+        contractId: call.contractId,
+        method: call.method,
+        args: call.args,
+        ruleId: 0,
+        txLabel: `Remove Smart Account Rule #${ruleId}`,
+        txCategory: "recovery",
+        skipSummaryRefresh: true,
+      });
+
+      // Clean up local ML-DSA / agent session references if they belonged to the removed rule
+      const matchesActiveLocalMldsa =
+        activeAccount.mldsaRuleId === ruleId ||
+        Boolean(
+          activeAccount.mldsaKeypair &&
+            ruleFromSummary?.signers.some(
+              (s) =>
+                s.role === "pq_recovery" &&
+                s.keyDataHex?.toLowerCase() ===
+                  activeAccount.mldsaKeypair?.keyHashHex?.toLowerCase()
+            )
+        );
+
+      if (matchesActiveLocalMldsa) {
+        updateActiveAccount({
+          mldsaKeypair: undefined,
+          mldsaRuleId: undefined,
+        });
+        setEphemeralMlDsa(null);
+        setLastPqTransfer(null);
+        setRotateConfirmOpen(false);
+      }
+
+      if (previousRotatedRuleId === ruleId) {
+        setPreviousRotatedRuleId(null);
+      }
+
+      if (getAgentSessionForRule(ruleId)) {
+        removeAgentSessionForRule(ruleId);
+      }
+
+      if (confirmRemoveRuleId === ruleId) {
+        setConfirmRemoveRuleId(null);
+      }
+      if (openRuleId === ruleId) {
+        setOpenRuleId(null);
+      }
+
+      setRecentlyRemovedRuleIds((prev) =>
+        prev.includes(ruleId) ? prev : [...prev, ruleId]
+      );
+
+      await refreshSummaryAfterTx(activeAccount.contractId, res.ledger);
+
+      setNotice({
+        tone: "success",
+        title: `Rule #${ruleId} removed on-chain`,
+        message: `Removed Rule #${ruleId} from your smart account via Rule #0 and cleaned up any matching local key reference.`,
+        txHash: res.hash,
+        explorerUrl: res.explorerUrl,
+      });
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        title: `Failed to remove Rule #${ruleId}`,
+        message:
+          err instanceof Error
+            ? err.message
+            : "remove_context_rule failed on-chain.",
+      });
+    } finally {
+      setRemovingRuleId(null);
     }
   };
 
@@ -411,13 +708,14 @@ export function RecoveryPage() {
     const target = pqRecipient.trim();
     if (
       !target ||
-      (!StrKey.isValidEd25519PublicKey(target) && !StrKey.isValidContract(target))
+      (!StrKey.isValidEd25519PublicKey(target) &&
+        !StrKey.isValidContract(target))
     ) {
       setNotice({
         tone: "error",
         title: "Valid recipient address required",
         message:
-          'Enter a valid Stellar G... or C... address with a Circle USDC trustline, or click "Create Testnet Recipient".',
+          'Enter a valid Stellar G... or C... address with a Circle USDC trustline, or click "Create a test recipient".',
       });
       return;
     }
@@ -492,7 +790,9 @@ export function RecoveryPage() {
   const handleCreatePasskey = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasskeyBusy("create");
-    setPasskeyStatus("Waiting for your browser/device Passkey creation prompt...");
+    setPasskeyStatus(
+      "Waiting for your browser/device Passkey creation prompt..."
+    );
     setNotice(null);
     try {
       const { account, deployTxHash, fundResult, fundWarning } =
@@ -586,17 +886,6 @@ export function RecoveryPage() {
     }
   };
 
-  const handleConnectVarial = async () => {
-    setVarialBusy(true);
-    try {
-      await connectVarial();
-      setVarialCheckedAt(new Date().toLocaleTimeString());
-    } finally {
-      setVarialBusy(false);
-    }
-  };
-
-  const rules = summary?.smartAccount.rules ?? [];
   // Security invariant: NEVER hide active on-chain signers (including all active permanent PQ rules).
   // `activeRules` matches Overview's `activeContextRulesCount` exactly; only revoked/expired rules collapse.
   const { activeRules, inactiveRulesCount } = useMemo(() => {
@@ -625,11 +914,11 @@ export function RecoveryPage() {
     <div className="space-y-5">
       <PageHeader
         title="Security"
-        subtitle="Choose who can move your money, and add a second key that quantum computers can't forge."
+        subtitle="Manage who can sign for your smart account, and register a CAP-87 ML-DSA-65 post-quantum signing rule alongside Rule #0."
         badge={
           summary?.smartAccount.hasPqRecoverySigner ? (
             <StatusBadge variant="emerald" dot>
-              Quantum-safe key added
+              ML-DSA-65 rule added
             </StatusBadge>
           ) : null
         }
@@ -650,7 +939,7 @@ export function RecoveryPage() {
 
       {!canSign ? (
         <SmartAccountRequiredBanner
-          featureName="a quantum-safe key"
+          featureName="an ML-DSA-65 signer rule"
           onCreateAndFund={handleCreateAndFund}
           busy={accountActionBusy}
           readOnlyMode={activeAccount?.mode === "inspect"}
@@ -661,12 +950,15 @@ export function RecoveryPage() {
 
       <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
         <div className="min-w-0 lg:col-span-7">
-          <Card title="Quantum-safe key" subtitle="ML-DSA-65, a NIST post-quantum signature.">
+          <Card
+            title="Post-quantum signer (ML-DSA-65)"
+            subtitle="Registers a second CAP-87 post-quantum signing rule alongside Rule #0 — proves native Protocol 30 ML-DSA verification (not standalone quantum protection while Rule #0 remains Ed25519)."
+          >
             <ol className="pt-1">
               <Step
                 number={1}
                 title="Create the key"
-                description="Generated in your browser. It stays here."
+                description="Generated in your browser. It stays on this device."
                 done={step1Done}
                 active={!step1Done}
               >
@@ -674,15 +966,131 @@ export function RecoveryPage() {
                   variant={mldsaKeypair ? "outline" : "primary"}
                   size="sm"
                   className="mt-3"
+                  disabled={Boolean(pendingMldsaKeypair) || registeringPq}
                   icon={<KeyRound className="h-3.5 w-3.5" />}
-                  onClick={handleGenerateMlDsaKeypair}
+                  onClick={handleRequestMlDsaKeygen}
                 >
                   {mldsaKeypair ? "Make a new key" : "Create key"}
                 </Button>
+
+                {rotateConfirmOpen && isLocalKeyRegisteredOnChain ? (
+                  <div
+                    role="region"
+                    aria-label="Confirm ML-DSA key rotation"
+                    className="mt-3 animate-rise space-y-2.5 rounded-xl bg-warn-soft p-3.5 text-xs"
+                  >
+                    <p className="flex items-start gap-2 font-semibold text-ink">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warn" />
+                      <span>Rotate your registered ML-DSA-65 key?</span>
+                    </p>
+                    <p className="leading-relaxed text-muted">
+                      Rule #{effectiveMldsaRuleId} is currently registered on-chain. Rotating creates
+                      a new candidate key without touching your existing key until you register the
+                      new one on-chain.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        icon={
+                          backupDownloadedBeforeRotate ? (
+                            <Check className="h-3.5 w-3.5 text-ok" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )
+                        }
+                        onClick={() => handleDownloadBackup(true)}
+                      >
+                        {backupDownloadedBeforeRotate
+                          ? "Backup downloaded"
+                          : "Download backup first"}
+                      </Button>
+                      <Button
+                        size="sm"
+                        icon={<KeyRound className="h-3.5 w-3.5" />}
+                        onClick={handleConfirmGenerateCandidateKey}
+                      >
+                        Generate candidate key
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setRotateConfirmOpen(false)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+
+                {pendingMldsaKeypair ? (
+                  <div className="mt-3 animate-rise space-y-2.5 rounded-xl border border-line bg-sunken p-3.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-ink">
+                        New candidate key (not registered yet)
+                      </span>
+                      <StatusBadge variant="amber" dot>
+                        Pending rotation
+                      </StatusBadge>
+                    </div>
+                    <p className="leading-relaxed text-muted">
+                      Your existing key on Rule #{effectiveMldsaRuleId} stays active and untouched
+                      until registration succeeds on-chain.
+                    </p>
+                    <div className="flex items-start gap-2">
+                      <p className="mono-num min-w-0 flex-1 break-all text-ink">
+                        0x{pendingMldsaKeypair.keyHashHex}
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        icon={
+                          copied === "pendingKeyHash" ? (
+                            <Check className="h-3.5 w-3.5 animate-pop text-ok" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )
+                        }
+                        onClick={() =>
+                          void copy(
+                            pendingMldsaKeypair.keyHashHex,
+                            "pendingKeyHash"
+                          )
+                        }
+                      >
+                        {copied === "pendingKeyHash" ? "Copied" : "Copy"}
+                      </Button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <Button
+                        size="sm"
+                        loading={registeringPq}
+                        disabled={!canSign}
+                        onClick={() =>
+                          void handleRegisterPqRule(pendingMldsaKeypair, {
+                            isRotation: true,
+                            previousRuleId: effectiveMldsaRuleId,
+                          })
+                        }
+                      >
+                        Register new key
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={registeringPq}
+                        onClick={() => setPendingMldsaKeypair(null)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
+
                 {mldsaKeypair ? (
                   <details className="mt-3 animate-rise">
                     <summary className="text-[13px] font-medium text-muted hover:text-ink">
-                      Key details
+                      {pendingMldsaKeypair ? "Current active key details" : "Key details"}
                     </summary>
                     <div className="mt-2 space-y-2 rounded-xl bg-sunken p-3 text-xs">
                       <p className="text-subtle">
@@ -726,8 +1134,8 @@ export function RecoveryPage() {
                 title="Register the key"
                 description={
                   step2Done
-                    ? `Registered on rule #${effectiveMldsaRuleId}.`
-                    : "Adds the key to your account. No fee."
+                    ? `Registered on Rule #${effectiveMldsaRuleId} alongside Rule #0.`
+                    : "Adds a CAP-87 ML-DSA-65 rule to your account via Rule #0. No fee."
                 }
                 done={step2Done}
                 active={step1Done && !step2Done}
@@ -740,15 +1148,50 @@ export function RecoveryPage() {
                     disabled={!canSign || !mldsaKeypair}
                     onClick={() => void handleRegisterPqRule()}
                   >
-                    Turn on
+                    Register key
                   </Button>
+                ) : null}
+
+                {previousRotatedRuleId !== null &&
+                previousRotatedRuleId !== effectiveMldsaRuleId ? (
+                  <div className="mt-3 animate-rise space-y-2 rounded-xl bg-accent-soft p-3.5 text-xs">
+                    <p className="font-semibold text-ink">
+                      Previous ML-DSA rule (#{previousRotatedRuleId}) is still active on-chain
+                    </p>
+                    <p className="leading-relaxed text-muted">
+                      Your new key is active on Rule #{effectiveMldsaRuleId}. Remove the previous
+                      rule via Rule #0 if you no longer want the old key to sign.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        loading={removingRuleId === previousRotatedRuleId}
+                        disabled={!canSign || removingRuleId !== null}
+                        icon={<Trash2 className="h-3.5 w-3.5" />}
+                        onClick={() =>
+                          void handleRemoveRuleById(previousRotatedRuleId)
+                        }
+                      >
+                        Remove previous Rule #{previousRotatedRuleId}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={removingRuleId === previousRotatedRuleId}
+                        onClick={() => setPreviousRotatedRuleId(null)}
+                      >
+                        Keep both
+                      </Button>
+                    </div>
+                  </div>
                 ) : null}
               </Step>
 
               <Step
                 number={3}
                 title="Send a test payment with it"
-                description="Signed only by the quantum-safe key."
+                description="Signed exclusively by your ML-DSA-65 key (Protocol 30 CAP-87)."
                 done={step3Done}
                 active={step2Done && !step3Done}
                 last
@@ -817,7 +1260,10 @@ export function RecoveryPage() {
                         explorerUrl={accountExplorerUrl(lastPqTransfer.recipient)}
                         className="bg-surface"
                       />
-                      <TxHashLink hash={lastPqTransfer.txHash} explorerUrl={lastPqTransfer.explorerUrl} />
+                      <TxHashLink
+                        hash={lastPqTransfer.txHash}
+                        explorerUrl={lastPqTransfer.explorerUrl}
+                      />
                     </div>
                     <p className="text-muted">
                       Rule #{lastPqTransfer.ruleId} · fees paid by {lastPqTransfer.sponsorMode}
@@ -876,7 +1322,10 @@ export function RecoveryPage() {
                 </Button>
               ) : null}
               {passkeyStatus ? (
-                <p role="status" className="flex animate-rise items-center gap-2 rounded-lg bg-accent-soft px-3 py-2 text-xs text-ink">
+                <p
+                  role="status"
+                  className="flex animate-rise items-center gap-2 rounded-lg bg-accent-soft px-3 py-2 text-xs text-ink"
+                >
                   <Spinner size="xs" />
                   {passkeyStatus}
                 </p>
@@ -927,6 +1376,8 @@ export function RecoveryPage() {
           <ul key={ruleView} className="stagger divide-y divide-line">
             {displayedRules.map((rule) => {
               const open = openRuleId === rule.id;
+              const confirmingRemove = confirmRemoveRuleId === rule.id;
+              const removingThis = removingRuleId === rule.id;
               const RuleIcon =
                 rule.category === "agent_session"
                   ? Bot
@@ -940,7 +1391,12 @@ export function RecoveryPage() {
                   <button
                     type="button"
                     aria-expanded={open}
-                    onClick={() => setOpenRuleId(open ? null : rule.id)}
+                    onClick={() => {
+                      setOpenRuleId(open ? null : rule.id);
+                      if (open && confirmRemoveRuleId === rule.id) {
+                        setConfirmRemoveRuleId(null);
+                      }
+                    }}
                     className="flex w-full items-center gap-3 px-5 py-3.5 text-left transition-colors hover:bg-sunken/60"
                   >
                     <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-sunken text-muted">
@@ -987,11 +1443,16 @@ export function RecoveryPage() {
                     {open ? (
                       <div className="space-y-3 px-5 pb-4">
                         {rule.signers.map((signer, idx) => (
-                          <div key={`${rule.id}-signer-${idx}`} className="rounded-xl bg-sunken px-3.5 py-2.5 text-xs">
+                          <div
+                            key={`${rule.id}-signer-${idx}`}
+                            className="rounded-xl bg-sunken px-3.5 py-2.5 text-xs"
+                          >
                             <p className="font-medium text-ink">
                               {signer.label || signer.kind}
                               {signer.keyDataLength ? (
-                                <span className="ml-2 font-normal text-subtle">{signer.keyDataLength} bytes</span>
+                                <span className="ml-2 font-normal text-subtle">
+                                  {signer.keyDataLength} bytes
+                                </span>
                               ) : null}
                             </p>
                             <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -1013,7 +1474,10 @@ export function RecoveryPage() {
                               ) : null}
                             </div>
                             {signer.keyDataHex ? (
-                              <p className="mono-num mt-1.5 truncate text-subtle" title={signer.keyDataHex}>
+                              <p
+                                className="mono-num mt-1.5 truncate text-subtle"
+                                title={signer.keyDataHex}
+                              >
                                 0x{truncateMiddle(signer.keyDataHex, 10, 8)}
                               </p>
                             ) : null}
@@ -1035,6 +1499,60 @@ export function RecoveryPage() {
                             <DetailRow label="Spending limit">None</DetailRow>
                           )}
                         </div>
+
+                        {rule.id !== 0 ? (
+                          <div className="border-t border-line pt-3">
+                            {confirmingRemove ? (
+                              <div className="animate-rise space-y-2.5 rounded-xl bg-bad-soft p-3 text-xs">
+                                <p className="font-medium text-ink">
+                                  Remove Rule #{rule.id} on-chain?
+                                </p>
+                                <p className="leading-relaxed text-muted">
+                                  This calls <span className="mono-num">remove_context_rule({rule.id})</span>{" "}
+                                  via Rule #0 and immediately revokes this rule&apos;s access.
+                                </p>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Button
+                                    variant="danger"
+                                    size="sm"
+                                    loading={removingThis}
+                                    disabled={!canSign || removingRuleId !== null}
+                                    onClick={() => void handleRemoveRuleById(rule.id)}
+                                  >
+                                    Remove
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={removingThis}
+                                    onClick={() => setConfirmRemoveRuleId(null)}
+                                  >
+                                    Cancel
+                                  </Button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs text-subtle">
+                                  Owner Rule #0 can delete this rule on-chain.
+                                </span>
+                                <Button
+                                  variant="danger"
+                                  size="sm"
+                                  disabled={!canSign || removingRuleId !== null}
+                                  icon={<Trash2 className="h-3.5 w-3.5" />}
+                                  onClick={() => setConfirmRemoveRuleId(rule.id)}
+                                >
+                                  Remove rule
+                                </Button>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="border-t border-line pt-2.5 text-xs text-subtle">
+                            Primary owner rule (#0) is protected from removal so your account stays recoverable.
+                          </p>
+                        )}
                       </div>
                     ) : null}
                   </Expander>
@@ -1046,43 +1564,45 @@ export function RecoveryPage() {
       </Card>
 
       <Disclosure
-        title="Browser wallet (read-only)"
-        meta={varialWallet.connected ? "Connected" : varialWallet.installed ? "Detected" : "Not installed"}
+        title="Backup & restore"
+        meta={activeAccount ? "Testnet JSON" : "Restore file"}
       >
         <div className="space-y-3">
           <p className="text-[13px] leading-relaxed text-muted">
-            {varialWallet.message} Varial is only detected and read; it never signs transactions here.
+            Your Testnet keys are stored only in this browser. Download a JSON backup before
+            clearing browser storage or rotating keys, or restore an existing Testnet backup file.
           </p>
-          {varialWallet.connected && varialWallet.publicKey ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <AddressPill
-                label="Varial key"
-                address={varialWallet.publicKey}
-                explorerUrl={accountExplorerUrl(varialWallet.publicKey)}
-              />
-              {varialWallet.network ? (
-                <StatusBadge variant="emerald">{varialWallet.network}</StatusBadge>
-              ) : null}
-            </div>
-          ) : null}
           <div className="flex flex-wrap items-center gap-2.5">
             <Button
               variant="outline"
               size="sm"
-              loading={varialBusy}
-              icon={<Wallet className="h-3.5 w-3.5" />}
-              onClick={() => void handleConnectVarial()}
+              disabled={!activeAccount}
+              icon={<Download className="h-3.5 w-3.5" />}
+              onClick={() => handleDownloadBackup(false)}
             >
-              {varialWallet.connected
-                ? "Refresh public key"
-                : varialWallet.installed
-                  ? "Read public key"
-                  : "Check again"}
+              Download JSON backup
             </Button>
-            {varialCheckedAt && !varialWallet.installed ? (
-              <span className="text-xs text-subtle">Checked {varialCheckedAt}, not found.</span>
-            ) : null}
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<Upload className="h-3.5 w-3.5" />}
+              onClick={() => restoreInputRef.current?.click()}
+            >
+              Restore from JSON
+            </Button>
+            <input
+              ref={restoreInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              aria-label="Restore Testnet account from JSON backup"
+              onChange={(e) => void handleRestoreBackupFile(e)}
+            />
           </div>
+          <p className="text-xs text-subtle">
+            Stellar Testnet only. Backups include local Ed25519, ML-DSA-65, and agent session keys
+            saved for the active account.
+          </p>
         </div>
       </Disclosure>
 

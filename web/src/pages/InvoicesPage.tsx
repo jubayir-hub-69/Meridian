@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import QRCode from "qrcode";
 import {
+  AlertTriangle,
+  Ban,
   Check,
   ChevronDown,
   Clock,
@@ -20,6 +22,7 @@ import {
   type InvoicesResponseData,
 } from "../lib/api";
 import {
+  buildInvoiceCancelCall,
   buildInvoiceCreateCall,
   buildInvoiceReconcileCall,
   contractExplorerUrl,
@@ -106,6 +109,9 @@ function invoiceState(invoice: InvoiceRecord, paymentSent: boolean) {
   if (invoice.reconciledOnChain || invoice.status === "Paid") {
     return { label: "Paid", tone: "bg-ok-soft text-ok", Icon: Check };
   }
+  if (invoice.status === "Cancelled") {
+    return { label: "Cancelled", tone: "bg-sunken text-subtle", Icon: Ban };
+  }
   if (invoice.reconciliationState === "ready_to_reconcile") {
     return { label: "Payment received, ready to reconcile", tone: "bg-warn-soft text-warn", Icon: Radio };
   }
@@ -114,9 +120,6 @@ function invoiceState(invoice: InvoiceRecord, paymentSent: boolean) {
   }
   if (invoice.reconciliationState === "underpaid_detected") {
     return { label: "Partly paid", tone: "bg-warn-soft text-warn", Icon: Radio };
-  }
-  if (invoice.status === "Cancelled") {
-    return { label: "Cancelled", tone: "bg-sunken text-subtle", Icon: Clock };
   }
   return { label: "Waiting for payment", tone: "bg-accent-soft text-accent", Icon: Clock };
 }
@@ -139,10 +142,10 @@ export function InvoicesPage() {
   const [loading, setLoading] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Create invoice form state
-  const [label, setLabel] = useState<string>("Design Sprint — Milestone 1");
-  const [expectedAmount, setExpectedAmount] = useState<string>("1.00");
-  const [memoNote, setMemoNote] = useState<string>("INV-2026-001");
+  // Create invoice form state (empty by default with clean placeholders)
+  const [label, setLabel] = useState<string>("");
+  const [expectedAmount, setExpectedAmount] = useState<string>("");
+  const [memoNote, setMemoNote] = useState<string>("");
   const [creating, setCreating] = useState<boolean>(false);
   const [syncingNewInvoiceId, setSyncingNewInvoiceId] = useState<string | null>(
     null
@@ -154,6 +157,10 @@ export function InvoicesPage() {
   const [reconcilingInvoiceId, setReconcilingInvoiceId] = useState<
     string | null
   >(null);
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const [cancellingInvoiceId, setCancellingInvoiceId] = useState<string | null>(
+    null
+  );
   const { copied, copy } = useCopy();
   const [formOpen, setFormOpen] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -176,6 +183,7 @@ export function InvoicesPage() {
   useEffect(() => {
     setInvoicesData(null);
     setExpandedId(null);
+    setConfirmCancelId(null);
     setFilter("all");
     const currId = activeAccount?.contractId ?? null;
     if (noticeAccountRef.current !== currId) {
@@ -310,6 +318,9 @@ export function InvoicesPage() {
         explorerUrl: res.explorerUrl,
       });
 
+      setLabel("");
+      setExpectedAmount("");
+      setMemoNote("");
       setCreating(false);
       setFormOpen(false);
       setFilter("all");
@@ -444,13 +455,12 @@ export function InvoicesPage() {
       setNotice({
         tone: "success",
         title: `Invoice #${invoice.id} Reconciled & Marked Paid On-Chain`,
-        message: `InvoiceRouter.record_muxed_settlement recorded the replay-protected receipt for ${invoice.expectedAmountFormatted} USDC.`,
+        message: `Recorded owner-attested settlement for ${invoice.expectedAmountFormatted} USDC via InvoiceRouter.record_muxed_settlement (verified against live RPC getEvents; replay-protected by tx hash #5010).`,
         txHash: res.hash,
         explorerUrl: res.explorerUrl,
       });
 
       const loaded = await loadInvoices(activeAccount.contractId);
-      // If RPC replica hasn't caught up with the reconciled Paid state yet, poll cleanly up to 3x
       const updatedInv = loaded?.invoices.find((i) => i.id === invoice.id);
       if (!updatedInv?.reconciledOnChain) {
         for (let attempt = 1; attempt <= 3; attempt += 1) {
@@ -473,12 +483,66 @@ export function InvoicesPage() {
     }
   };
 
+  const handleCancelInvoice = async (invoice: InvoiceRecord) => {
+    if (!activeAccount || !canSign || invoice.status !== "Open") return;
+    setCancellingInvoiceId(invoice.id);
+    setNotice(null);
+
+    try {
+      const call = buildInvoiceCancelCall({
+        owner: activeAccount.contractId,
+        invoiceId: invoice.id,
+        contracts,
+      });
+
+      const res = await executeSmartAccountCall({
+        contractId: call.contractId,
+        method: call.method,
+        args: call.args,
+        txLabel: `Cancel CAP-84 Invoice #${invoice.id}`,
+        txCategory: "invoice",
+        skipSummaryRefresh: true,
+      });
+
+      setConfirmCancelId(null);
+      setNotice({
+        tone: "success",
+        title: `Invoice #${invoice.id} cancelled on-chain`,
+        message: `InvoiceRouter.cancel_invoice marked "${invoice.label}" as Cancelled.`,
+        txHash: res.hash,
+        explorerUrl: res.explorerUrl,
+      });
+
+      const loaded = await loadInvoices(activeAccount.contractId);
+      const updatedInv = loaded?.invoices.find((i) => i.id === invoice.id);
+      if (updatedInv?.status !== "Cancelled") {
+        for (let attempt = 1; attempt <= 3; attempt += 1) {
+          await new Promise((r) => setTimeout(r, 1500));
+          const retry = await loadInvoices(activeAccount.contractId, true);
+          if (retry?.invoices.find((i) => i.id === invoice.id)?.status === "Cancelled") break;
+        }
+      }
+    } catch (err) {
+      setNotice({
+        tone: "error",
+        title: `Couldn't cancel Invoice #${invoice.id}`,
+        message:
+          err instanceof Error
+            ? err.message
+            : "Could not execute InvoiceRouter.cancel_invoice.",
+      });
+    } finally {
+      setCancellingInvoiceId(null);
+    }
+  };
+
   const sortedInvoices = [...(invoicesData?.invoices ?? [])].sort(
     (a, b) => Number(b.id) - Number(a.id)
   );
 
   const isPaid = (i: InvoiceRecord) => i.reconciledOnChain || i.status === "Paid";
-  const isReady = (i: InvoiceRecord) => !isPaid(i) && Boolean(i.readyForReconciliation);
+  const isReady = (i: InvoiceRecord) =>
+    i.status === "Open" && !isPaid(i) && Boolean(i.readyForReconciliation);
   const isOpen = (i: InvoiceRecord) => i.status === "Open" && !isReady(i) && !isPaid(i);
   const matches: Record<Filter, (i: InvoiceRecord) => boolean> = {
     all: () => true,
@@ -496,7 +560,7 @@ export function InvoicesPage() {
     <div className="space-y-5">
       <PageHeader
         title="Receive"
-        subtitle="Request USDC with a QR code or link. Each invoice gets its own address, so payments match themselves."
+        subtitle="Request USDC with a unique CAP-84 W… address and SEP-7 QR. External wallet support for W… varies on Testnet; verified live via direct SAC transfer."
         actions={
           activeAccount ? (
             <>
@@ -581,7 +645,7 @@ export function InvoicesPage() {
                   required
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
-                  placeholder="Product design retainer"
+                  placeholder="Design Sprint — Milestone 1"
                   className="field"
                 />
               </div>
@@ -595,7 +659,7 @@ export function InvoicesPage() {
                   maxLength={128}
                   value={memoNote}
                   onChange={(e) => setMemoNote(e.target.value)}
-                  placeholder="PO number"
+                  placeholder="INV-2026-001"
                   className="field"
                 />
               </div>
@@ -682,23 +746,35 @@ export function InvoicesPage() {
                   const isPolling = pollingInvoiceId === inv.id;
                   const isPaying = payingInvoiceId === inv.id;
                   const isReconciling = reconcilingInvoiceId === inv.id;
+                  const isCancelling = cancellingInvoiceId === inv.id;
+                  const confirmingCancel = confirmCancelId === inv.id;
                   const remotePayment = remotePayments[inv.id];
                   const state = invoiceState(inv, Boolean(remotePayment));
                   const expanded = expandedId === inv.id;
                   const detected = inv.readyForReconciliation || Boolean(inv.latestMuxedEvent);
                   const paymentLedger = inv.paymentLedger ?? inv.latestMuxedEvent?.ledger ?? null;
+                  const canReconcileNow =
+                    inv.status === "Open" &&
+                    inv.readyForReconciliation &&
+                    Boolean(inv.reconcileSuggestion);
 
                   return (
                     <li key={inv.id}>
-                      <div className="flex items-center gap-2 pr-4 transition-colors hover:bg-sunken/60">
+                      <div className="flex items-center gap-2 transition-colors hover:bg-sunken/60">
                         <button
                           type="button"
                           aria-expanded={expanded}
-                          onClick={() => setExpandedId(expanded ? null : inv.id)}
-                          className="flex min-w-0 flex-1 items-center gap-3 py-3.5 pl-5 text-left"
+                          onClick={() => {
+                            if (expanded) setConfirmCancelId(null);
+                            setExpandedId(expanded ? null : inv.id);
+                          }}
+                          className={cx(
+                            "flex min-w-0 flex-1 items-center gap-3 py-3.5 pl-5 text-left",
+                            canReconcileNow ? "pr-2" : "pr-4"
+                          )}
                         >
                           <span className={cx("flex h-9 w-9 shrink-0 items-center justify-center rounded-full", state.tone)}>
-                            {isPolling || isPaying || isReconciling ? (
+                            {isPolling || isPaying || isReconciling || isCancelling ? (
                               <Spinner size="sm" />
                             ) : (
                               <state.Icon className="h-4 w-4" />
@@ -714,25 +790,27 @@ export function InvoicesPage() {
                             {Number(inv.expectedAmountFormatted).toFixed(2)}
                             <span className="ml-1 font-normal text-subtle">{inv.assetSymbol}</span>
                           </span>
+                          <ChevronDown
+                            aria-hidden="true"
+                            className={cx(
+                              "ml-1 h-4 w-4 shrink-0 text-subtle transition-transform duration-300",
+                              expanded && "rotate-180"
+                            )}
+                          />
                         </button>
-                        {inv.status === "Open" && inv.readyForReconciliation && inv.reconcileSuggestion ? (
-                          <Button
-                            variant="emerald"
-                            size="sm"
-                            loading={isReconciling}
-                            disabled={!canSign}
-                            onClick={() => void handleReconcile(inv)}
-                          >
-                            Reconcile
-                          </Button>
+                        {canReconcileNow ? (
+                          <div className="shrink-0 pr-4">
+                            <Button
+                              variant="emerald"
+                              size="sm"
+                              loading={isReconciling}
+                              disabled={!canSign || isCancelling}
+                              onClick={() => void handleReconcile(inv)}
+                            >
+                              Reconcile
+                            </Button>
+                          </div>
                         ) : null}
-                        <ChevronDown
-                          aria-hidden="true"
-                          className={cx(
-                            "h-4 w-4 shrink-0 text-subtle transition-transform duration-300",
-                            expanded && "rotate-180"
-                          )}
-                        />
                       </div>
 
                       <Expander open={expanded}>
@@ -828,6 +906,19 @@ export function InvoicesPage() {
                                 </DetailRow>
                               </div>
 
+                              {inv.olderThanScanWindow && inv.status === "Open" && !inv.reconciledOnChain ? (
+                                <p className="mt-3 flex items-start gap-2 rounded-xl bg-warn-soft px-3 py-2 text-xs leading-relaxed text-warn">
+                                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                  <span>
+                                    This invoice predates the current RPC event retention window
+                                    {invoicesData?.scanWindow
+                                      ? ` (starts at ledger ${invoicesData.scanWindow.startLedger.toLocaleString()})`
+                                      : ""}
+                                    . Earlier direct transfers may not appear in live getEvents scans.
+                                  </span>
+                                </p>
+                              ) : null}
+
                               {isPolling ? (
                                 <p role="status" className="mt-3 flex items-center gap-2 text-xs text-subtle">
                                   <Spinner size="xs" />
@@ -835,21 +926,91 @@ export function InvoicesPage() {
                                 </p>
                               ) : null}
 
-                              {inv.status === "Open" && !detected && !remotePayment ? (
-                                <div className="mt-4 space-y-1.5">
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    loading={isPaying}
-                                    disabled={isPolling}
-                                    icon={<Send className="h-3.5 w-3.5" />}
-                                    onClick={() => void handleSimulateRemoteClientPayment(inv)}
-                                  >
-                                    Simulate client payment
-                                  </Button>
-                                  <p className="text-xs text-subtle">
-                                    A disclosed Testnet wallet sends real Testnet USDC to this address.
+                              {canReconcileNow ? (
+                                <div className="mt-4 space-y-2 rounded-xl bg-sunken p-3">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <Button
+                                      variant="emerald"
+                                      size="sm"
+                                      loading={isReconciling}
+                                      disabled={!canSign || isCancelling}
+                                      onClick={() => void handleReconcile(inv)}
+                                    >
+                                      Reconcile on-chain
+                                    </Button>
+                                  </div>
+                                  <p className="text-xs leading-relaxed text-subtle">
+                                    Records an owner-attested settlement via{" "}
+                                    <code className="mono-num text-[11px]">record_muxed_settlement</code>{" "}
+                                    verified from live Soroban RPC <code className="mono-num text-[11px]">getEvents</code>{" "}
+                                    (Soroban contracts cannot inspect historical SAC transfers directly;
+                                    duplicate tx hashes are blocked on-chain via #5010).
                                   </p>
+                                </div>
+                              ) : null}
+
+                              {inv.status === "Open" ? (
+                                <div className="mt-4 space-y-3">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    {!detected && !remotePayment ? (
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        loading={isPaying}
+                                        disabled={isPolling || isCancelling}
+                                        icon={<Send className="h-3.5 w-3.5" />}
+                                        onClick={() => void handleSimulateRemoteClientPayment(inv)}
+                                      >
+                                        Simulate client payment
+                                      </Button>
+                                    ) : null}
+                                    {canSign && !confirmingCancel ? (
+                                      <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        disabled={isPaying || isPolling || isReconciling || isCancelling}
+                                        icon={<Ban className="h-3.5 w-3.5" />}
+                                        onClick={() => setConfirmCancelId(inv.id)}
+                                      >
+                                        Cancel invoice
+                                      </Button>
+                                    ) : null}
+                                  </div>
+
+                                  {!detected && !remotePayment ? (
+                                    <p className="text-xs text-subtle">
+                                      A disclosed Testnet wallet sends real Testnet USDC directly to this W… address.
+                                    </p>
+                                  ) : null}
+
+                                  {confirmingCancel ? (
+                                    <div className="space-y-2.5 rounded-xl bg-bad-soft p-3">
+                                      <p className="text-xs leading-relaxed text-ink">
+                                        Cancel invoice #{inv.id} on-chain via{" "}
+                                        <code className="mono-num text-[11px]">InvoiceRouter.cancel_invoice</code>?
+                                        This marks it Cancelled and cannot be undone.
+                                      </p>
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <Button
+                                          variant="danger"
+                                          size="sm"
+                                          loading={isCancelling}
+                                          disabled={!canSign}
+                                          onClick={() => void handleCancelInvoice(inv)}
+                                        >
+                                          Cancel invoice
+                                        </Button>
+                                        <Button
+                                          variant="outline"
+                                          size="sm"
+                                          disabled={isCancelling}
+                                          onClick={() => setConfirmCancelId(null)}
+                                        >
+                                          Keep
+                                        </Button>
+                                      </div>
+                                    </div>
+                                  ) : null}
                                 </div>
                               ) : null}
                             </div>
@@ -876,6 +1037,9 @@ export function InvoicesPage() {
             <span className="tabular-nums">
               Scanned ledgers {invoicesData.scanWindow.startLedger.toLocaleString()}–
               {invoicesData.scanWindow.latestLedger.toLocaleString()}
+              {invoicesData.scanWindow.coversAllOpenInvoices === false
+                ? " (older open invoices predate RPC retention)"
+                : ""}
             </span>
           ) : null}
         </span>
