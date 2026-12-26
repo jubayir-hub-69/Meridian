@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: meridian-stellar
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    branch: main
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: MERIDIAN_TRUST_PROXY
+        value: "1"
+      - key: TESTNET_DEPLOYER_SECRET
+        sync: false
+      - key: OZ_API_KEY
+        sync: false
