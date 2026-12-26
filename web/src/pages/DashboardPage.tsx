@@ -118,6 +118,14 @@ function Welcome({
 }) {
   return (
     <section className="rounded-3xl border border-line bg-surface px-6 py-12 text-center shadow-card sm:px-12 sm:py-16">
+      <img
+        src="/meridian-logo.png"
+        alt="Meridian"
+        width={72}
+        height={72}
+        fetchPriority="high"
+        className="mx-auto mb-5 h-[72px] w-[72px] rounded-2xl shadow-card"
+      />
       <h1 className="mx-auto max-w-lg text-3xl font-semibold tracking-[-0.03em] text-balance text-ink sm:text-4xl">
         One account to get paid, earn, and pay on Stellar
       </h1>

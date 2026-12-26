@@ -69,22 +69,14 @@ const REPO_URL = "https://github.com/jubayir-hub-69/Meridian/blob/main";
 function Logo() {
   return (
     <span className="flex items-center gap-2.5">
-      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-primary text-white">
-        <svg
-          viewBox="0 0 24 24"
-          className="h-[18px] w-[18px]"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="12" r="9" />
-          <path d="M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18" />
-          <path d="M3 12h18" />
-        </svg>
-      </span>
+      <img
+        src="/meridian-logo-mark.png"
+        alt=""
+        width={32}
+        height={32}
+        decoding="async"
+        className="h-8 w-8 shrink-0 rounded-[9px] shadow-xs"
+      />
       <span className="text-[15px] font-semibold tracking-[-0.01em] text-ink">Meridian</span>
     </span>
   );

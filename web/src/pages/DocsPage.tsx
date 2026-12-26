@@ -1021,8 +1021,16 @@ export function DocsPage() {
             </Link>
 
             <div className="hidden min-w-0 items-center gap-2 border-l border-slate-200 pl-3.5 sm:flex">
+              <img
+                src="/meridian-logo-mark.png"
+                alt=""
+                width={26}
+                height={26}
+                decoding="async"
+                className="h-[26px] w-[26px] shrink-0 rounded-[7px]"
+              />
               <span className="truncate text-sm font-semibold tracking-tight text-slate-900">
-                Documentation
+                Meridian Docs
               </span>
               <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-[#1E3A8A]">
                 Protocol 30
