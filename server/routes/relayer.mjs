@@ -5,6 +5,7 @@ import {
   RelayerHttpError,
   getRelayerStatus,
   handleRelayerSubmission,
+  isTransientRpcError,
   redactSecrets,
   sponsorTransactionXdr,
 } from "../relayer.mjs";
@@ -22,7 +23,7 @@ import {
  * - Otherwise uses `req.socket?.remoteAddress` directly and ignores spoofable
  *   `x-forwarded-for` headers.
  */
-function resolveClientIp(req) {
+export function resolveClientIp(req) {
   const trustProxyEnabled = Boolean(req.app?.get?.("trust proxy"));
   if (trustProxyEnabled && req.ip) {
     return req.ip;
@@ -204,8 +205,14 @@ export const fundAccountCooldown = createFundAccountCooldownMiddleware({
 });
 
 function sendErrorResponse(res, err) {
+  if (res.headersSent) {
+    return undefined;
+  }
+
   if (err instanceof RelayerHttpError) {
-    return res.status(err.status).json({
+    const safeStatus =
+      err.status === 502 ? 503 : Number.isInteger(err.status) ? err.status : 500;
+    return res.status(safeStatus).json({
       success: false,
       code: err.code,
       errorCode: err.code,
@@ -221,7 +228,9 @@ function sendErrorResponse(res, err) {
   }
 
   if (err instanceof FaucetError) {
-    return res.status(err.status).json({
+    const safeStatus =
+      err.status === 502 ? 503 : Number.isInteger(err.status) ? err.status : 500;
+    return res.status(safeStatus).json({
       success: false,
       error: err.message,
       message: err.message,
@@ -230,6 +239,21 @@ function sendErrorResponse(res, err) {
   }
 
   const safeMessage = redactSecrets(err?.message || "Internal relayer error");
+  if (isTransientRpcError(err)) {
+    return res.status(503).json({
+      success: false,
+      code: RelayerErrorCodes.SPONSOR_UNAVAILABLE,
+      errorCode: RelayerErrorCodes.SPONSOR_UNAVAILABLE,
+      error: safeMessage,
+      message: safeMessage,
+      data: {
+        code: RelayerErrorCodes.SPONSOR_UNAVAILABLE,
+        message: safeMessage,
+        retryable: true,
+      },
+    });
+  }
+
   return res.status(500).json({
     success: false,
     code: "INTERNAL_ERROR",

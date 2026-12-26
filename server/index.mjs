@@ -11,20 +11,201 @@
  * and boots directly when executed via `node server/index.mjs` (`npm run server:dev`).
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import cors from "cors";
 import { config } from "./config.mjs";
+import { getProofManifest } from "./indexer.mjs";
 import { createAccountRouter } from "./routes/account.mjs";
 import { relayerRouter, faucetRouter } from "./routes/relayer.mjs";
 import x402Router, { initX402Server } from "./routes/x402.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const WEB_DIST_DIR = path.resolve(__dirname, "..", "web", "dist");
+const WEB_DIR = path.resolve(__dirname, "..", "web");
+const WEB_DIST_DIR = path.join(WEB_DIR, "dist");
 const WEB_INDEX_HTML = path.join(WEB_DIST_DIR, "index.html");
+const WEB_DEV_INDEX_HTML = path.join(WEB_DIR, "index.html");
+
+const DEFAULT_CONNECT_ORIGINS = Object.freeze([
+  "https://soroban-testnet.stellar.org",
+  "https://horizon-testnet.stellar.org",
+]);
+
+/**
+ * Extracts exact CSP `'sha256-...'` hashes for all inline executable `<script>` blocks
+ * in an HTML document (normalizing CRLF/CR to LF per WHATWG HTML parsing rules).
+ */
+export function extractInlineScriptHashes(html) {
+  if (typeof html !== "string" || html.length === 0) {
+    return [];
+  }
+
+  const hashes = new Set();
+  const scriptRegex = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  let match;
+  while ((match = scriptRegex.exec(html)) !== null) {
+    const attrs = match[1] ?? "";
+    const content = match[2] ?? "";
+
+    // Skip external scripts (`src=...`) and empty scripts
+    if (/\bsrc\s*=/i.test(attrs) || content.length === 0) {
+      continue;
+    }
+
+    // Skip non-executable script types (e.g., application/json, application/ld+json)
+    const typeMatch = attrs.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    if (typeMatch) {
+      const scriptType = (typeMatch[1] ?? typeMatch[2] ?? typeMatch[3] ?? "")
+        .trim()
+        .toLowerCase();
+      if (
+        scriptType &&
+        scriptType !== "module" &&
+        scriptType !== "text/javascript" &&
+        scriptType !== "application/javascript"
+      ) {
+        continue;
+      }
+    }
+
+    const normalized = content.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    const digest = crypto
+      .createHash("sha256")
+      .update(normalized, "utf8")
+      .digest("base64");
+    hashes.add(`'sha256-${digest}'`);
+  }
+
+  return [...hashes];
+}
+
+export function resolveIndexHtmlPath({
+  distIndexPath = WEB_INDEX_HTML,
+  devIndexPath = WEB_DEV_INDEX_HTML,
+} = {}) {
+  if (fs.existsSync(distIndexPath)) {
+    return distIndexPath;
+  }
+  if (fs.existsSync(devIndexPath)) {
+    return devIndexPath;
+  }
+  return null;
+}
+
+function getConfiguredConnectOrigins() {
+  const origins = new Set(DEFAULT_CONNECT_ORIGINS);
+  for (const candidate of [config.sorobanRpcUrl, config.horizonUrl]) {
+    try {
+      if (candidate) {
+        const origin = new URL(candidate).origin;
+        if (origin && origin !== "null") {
+          origins.add(origin);
+        }
+      }
+    } catch {
+      // Ignore malformed custom URL
+    }
+  }
+  return [...origins];
+}
+
+/**
+ * Builds Meridian's strict Content-Security-Policy header value.
+ * Never uses `'unsafe-inline'` or `'unsafe-eval'` in `script-src`.
+ */
+export function buildContentSecurityPolicy({
+  scriptHashes = [],
+  connectOrigins = getConfiguredConnectOrigins(),
+} = {}) {
+  const uniqueHashes = [...new Set(scriptHashes.filter(Boolean))];
+  const uniqueConnect = [...new Set(connectOrigins.filter(Boolean))];
+
+  const directives = [
+    "default-src 'self'",
+    ["script-src 'self'", ...uniqueHashes].join(" "),
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob:",
+    ["connect-src 'self'", ...uniqueConnect].join(" "),
+    "frame-ancestors 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "object-src 'none'",
+  ];
+
+  return directives.join("; ");
+}
+
+/**
+ * Builds the complete set of HTTP security headers applied to all Meridian responses.
+ * Explicitly keeps WebAuthn Passkey features (`publickey-credentials-get` and
+ * `publickey-credentials-create`) unblocked in `Permissions-Policy`.
+ */
+export function buildSecurityHeaders({
+  indexHtmlPath = resolveIndexHtmlPath(),
+  scriptHashes,
+  connectOrigins,
+} = {}) {
+  let resolvedHashes = scriptHashes;
+  if (!Array.isArray(resolvedHashes)) {
+    resolvedHashes = [];
+    if (indexHtmlPath && fs.existsSync(indexHtmlPath)) {
+      try {
+        const html = fs.readFileSync(indexHtmlPath, "utf8");
+        resolvedHashes = extractInlineScriptHashes(html);
+      } catch {
+        resolvedHashes = [];
+      }
+    }
+  }
+
+  return Object.freeze({
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy":
+      "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "Content-Security-Policy": buildContentSecurityPolicy({
+      scriptHashes: resolvedHashes,
+      ...(connectOrigins ? { connectOrigins } : {}),
+    }),
+  });
+}
+
+export function createSecurityHeadersMiddleware(options = {}) {
+  const headers = buildSecurityHeaders(options);
+  return function securityHeadersMiddleware(_req, res, next) {
+    for (const [name, value] of Object.entries(headers)) {
+      res.setHeader(name, value);
+    }
+    next();
+  };
+}
+
+export function parseTrustProxySetting(raw = process.env.MERIDIAN_TRUST_PROXY) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed || trimmed === "0" || trimmed.toLowerCase() === "false") {
+    return false;
+  }
+  if (trimmed.toLowerCase() === "true") {
+    return true;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    return Number.parseInt(trimmed, 10);
+  }
+  return trimmed;
+}
+
+export function isFreshQueryParam(query) {
+  const raw = query?.fresh;
+  if (raw === true) return true;
+  const val = String(raw ?? "").trim().toLowerCase();
+  return val === "1" || val === "true";
+}
 
 const ENDPOINT_DIRECTORY = Object.freeze([
   "GET  /api/health",
@@ -109,24 +290,20 @@ function requestLogger(req, res, next) {
 /**
  * Builds and configures the Express application without binding a network port.
  */
-export function createApp({ enableLogging = true } = {}) {
+export function createApp({
+  enableLogging = true,
+  trustProxy = parseTrustProxySetting(),
+  securityHeadersOptions = {},
+} = {}) {
   const app = express();
   app.disable("x-powered-by");
 
-  const rawTrustProxy = String(process.env.MERIDIAN_TRUST_PROXY ?? "").trim();
-  if (
-    rawTrustProxy &&
-    rawTrustProxy !== "0" &&
-    rawTrustProxy.toLowerCase() !== "false"
-  ) {
-    if (rawTrustProxy.toLowerCase() === "true") {
-      app.set("trust proxy", true);
-    } else if (/^\d+$/.test(rawTrustProxy)) {
-      app.set("trust proxy", Number.parseInt(rawTrustProxy, 10));
-    } else {
-      app.set("trust proxy", rawTrustProxy);
-    }
+  if (trustProxy !== false) {
+    app.set("trust proxy", trustProxy);
   }
+
+  // Apply strict HTTP security headers & CSP to EVERY response (SPA, /api/*, 4xx/5xx)
+  app.use(createSecurityHeadersMiddleware(securityHeadersOptions));
 
   app.use(cors(buildCorsOptionsDelegate(config.corsOrigin)));
   app.use(express.json({ limit: "1mb" }));
@@ -148,6 +325,35 @@ export function createApp({ enableLogging = true } = {}) {
       });
     });
   }
+
+  // Wire `/api/proof` with 15-second TTL cache and `?fresh=1` live bypass
+  app.get("/api/proof", async (req, res) => {
+    try {
+      const fresh = isFreshQueryParam(req.query);
+      const result = await getProofManifest({ fresh });
+      if (result.cacheStatus) {
+        res.setHeader("X-Meridian-Cache", result.cacheStatus);
+      }
+      return res.json({
+        ok: true,
+        data: result.data,
+        fetchedAt: new Date().toISOString(),
+        ledger: result.ledger ?? null,
+      });
+    } catch (err) {
+      const statusCode =
+        Number.isInteger(err?.statusCode) && err.statusCode >= 400
+          ? err.statusCode
+          : 500;
+      const code = err?.code ?? "PROOF_MANIFEST_FAILED";
+      const message = err instanceof Error ? err.message : String(err);
+      return res.status(statusCode).json({
+        ok: false,
+        error: message,
+        code,
+      });
+    }
+  });
 
   // Mount feature routers
   app.use("/api/relayer", relayerRouter);

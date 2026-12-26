@@ -24,7 +24,6 @@ import {
 } from "../x402-server.mjs";
 import {
   AGENT_POLICY_ERRORS,
-  payX402FromSmartAccount,
   prepareX402ForSmartAccount,
   settleSignedX402FromSmartAccount,
   submitX402PaymentSignatureHeader,
@@ -388,7 +387,6 @@ export {
   ensureX402Merchant,
   getX402ServerInfo,
   initX402Server,
-  payX402FromSmartAccount,
   prepareX402ForSmartAccount,
   settleSignedX402FromSmartAccount,
   submitX402PaymentSignatureHeader,

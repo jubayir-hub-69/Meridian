@@ -20,7 +20,85 @@ const DUMMY_SIM_SOURCE = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAW
 const DEFI_CPU_LEEWAY = 2_000_000;
 const BASE_INCLUSION_FEE = "1000"; // 0.0001 XLM inclusion fee for reliable Testnet landing
 const MAX_FEE_BUMP_PER_OP_STROOPS = 50_000_000; // 5 XLM safety cap per op
-const OZ_CHANNELS_TIMEOUT_MS = 45_000;
+const DEFAULT_OZ_CHANNELS_TIMEOUT_MS = 15_000;
+const CONFIRM_MAX_ATTEMPTS = 20;
+const CONFIRM_POLL_INTERVAL_MS = 1_000;
+
+export { DEFAULT_OZ_CHANNELS_TIMEOUT_MS };
+
+export function getOzChannelsTimeoutMs(raw = process.env.OZ_CHANNELS_TIMEOUT_MS) {
+  if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
+    const parsed = Number.parseInt(String(raw).trim(), 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return DEFAULT_OZ_CHANNELS_TIMEOUT_MS;
+}
+
+export const OZ_CHANNELS_TIMEOUT_MS = getOzChannelsTimeoutMs();
+
+export function isTransientUpstreamStatus(status) {
+  return (
+    status === 408 ||
+    status === 429 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    (typeof status === "number" && status >= 500)
+  );
+}
+
+export function isTransientRpcError(err) {
+  if (!err) return false;
+  const status = err?.response?.status ?? err?.status;
+  if (isTransientUpstreamStatus(status)) {
+    return true;
+  }
+  const name = String(err?.name ?? "");
+  if (name === "AbortError" || name === "TimeoutError") {
+    return true;
+  }
+  const msg = String(err?.message || err || "");
+  return /fetch failed|network|timeout|timed out|aborted|socket hang up|econnreset|etimedout|enotfound|econnrefused|temporarily unavailable|bad gateway|gateway timeout|service unavailable|try_again_later|\b(408|429|502|503|504)\b/i.test(
+    msg
+  );
+}
+
+export function shouldFallbackFromOzChannels(ozResult) {
+  return Boolean(ozResult && !ozResult.ok);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function retryRpcOperation(fn, { attempts = 2, baseDelayMs = 350 } = {}) {
+  let lastErr;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < attempts && isTransientRpcError(err)) {
+        await sleep(baseDelayMs * attempt);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
+function isTxBadSeqResult(sendRes) {
+  try {
+    const codeName = sendRes?.errorResult?.result?.()?.switch?.()?.name;
+    if (codeName === "txBadSeq") return true;
+  } catch {
+    // Ignore decode errors
+  }
+  return false;
+}
 
 export const RelayerErrorCodes = Object.freeze({
   INVALID_PARAMS: "INVALID_PARAMS",
@@ -143,7 +221,10 @@ async function isAllowedContract(contractId) {
   }
 
   try {
-    const instance = await rpcServer.getContractInstance(contractId);
+    const instance = await retryRpcOperation(
+      () => rpcServer.getContractInstance(contractId),
+      { attempts: 2, baseDelayMs: 300 }
+    );
     if (
       instance?.executable?.type === "contractExecutableWasm" &&
       instance.executable.wasmHash
@@ -442,48 +523,83 @@ function buildSuccessResponse({ hash: txHash, transactionId, status = "SUCCESS",
   };
 }
 
-async function confirmTransactionLedger(txHash, maxAttempts = 25) {
-  try {
-    const quick = await rpcServer.getTransaction(txHash);
-    if (quick.status === rpc.Api.GetTransactionStatus.SUCCESS) {
-      return { status: "SUCCESS", ledger: quick.ledger };
+async function confirmTransactionLedger(
+  txHash,
+  maxAttempts = CONFIRM_MAX_ATTEMPTS,
+  { intervalMs = CONFIRM_POLL_INTERVAL_MS } = {}
+) {
+  let lastError = null;
+  const attempts = Math.max(1, maxAttempts);
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const info = await rpcServer.getTransaction(txHash);
+      if (info.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+        return { status: "SUCCESS", ledger: info.ledger };
+      }
+      if (info.status === rpc.Api.GetTransactionStatus.FAILED) {
+        return {
+          status: "FAILED",
+          ledger: info.ledger,
+          resultXdr: info.resultXdr?.toXdr?.("base64"),
+        };
+      }
+    } catch (err) {
+      lastError = err;
     }
-    if (quick.status === rpc.Api.GetTransactionStatus.FAILED) {
-      return {
-        status: "FAILED",
-        ledger: quick.ledger,
-        resultXdr: quick.resultXdr?.toXdr?.("base64"),
-      };
+
+    if (attempt < attempts) {
+      await sleep(intervalMs);
     }
-  } catch {
-    // Fall through to poll
   }
 
-  const polled = await rpcServer.pollTransaction(txHash, { attempts: maxAttempts });
   return {
-    status: polled.status,
-    ledger: polled.ledger,
-    resultXdr: polled.resultXdr?.toXdr?.("base64"),
+    status: "TIMEOUT",
+    error: lastError
+      ? redactSecrets(lastError?.message || "Soroban RPC confirmation timed out")
+      : "Transaction confirmation timed out on Soroban RPC",
   };
 }
 
 /**
  * Attempt submission via OpenZeppelin Relayer Channels Testnet REST API.
- * Returns { ok: true, result } on success or { ok: false, status, code, error } on failure.
+ * Returns { ok: true, hash, transactionId, status } on success or
+ * { ok: false, status, code, error, timedOut, transient, fallback: true } on failure.
  */
-async function submitViaOzChannels(body) {
-  if (!config.ozApiKey || !config.ozChannelsUrl) {
-    return { ok: false, status: 503, code: RelayerErrorCodes.SPONSOR_UNAVAILABLE, error: "OZ Channels not configured" };
+export async function submitViaOzChannels(
+  body,
+  {
+    fetchImpl = fetch,
+    timeoutMs = getOzChannelsTimeoutMs(),
+    ozApiKey = config.ozApiKey,
+    ozChannelsUrl = config.ozChannelsUrl,
+  } = {}
+) {
+  if (!ozApiKey || !ozChannelsUrl) {
+    return {
+      ok: false,
+      status: 503,
+      code: RelayerErrorCodes.SPONSOR_UNAVAILABLE,
+      error: "OZ Channels not configured",
+      timedOut: false,
+      transient: true,
+      fallback: true,
+    };
   }
 
+  const effectiveTimeoutMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : getOzChannelsTimeoutMs();
+
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), OZ_CHANNELS_TIMEOUT_MS);
+  const timeoutId = setTimeout(() => controller.abort(), effectiveTimeoutMs);
   try {
-    const response = await fetch(config.ozChannelsUrl, {
+    const response = await fetchImpl(ozChannelsUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${config.ozApiKey}`,
+        Authorization: `Bearer ${ozApiKey}`,
       },
       body: JSON.stringify(body),
       signal: controller.signal,
@@ -503,33 +619,136 @@ async function submitViaOzChannels(body) {
         return {
           ok: true,
           hash: txHash,
-          transactionId: typeof data.transactionId === "string" ? data.transactionId : crypto.randomUUID(),
+          transactionId:
+            typeof data.transactionId === "string"
+              ? data.transactionId
+              : crypto.randomUUID(),
           status: typeof data.status === "string" ? data.status : "SUCCESS",
         };
       }
+      return {
+        ok: false,
+        status: 502,
+        code: RelayerErrorCodes.POOL_CAPACITY,
+        error: "OZ Channels returned an invalid transaction response",
+        timedOut: false,
+        transient: true,
+        fallback: true,
+      };
     }
 
+    const transient = isTransientUpstreamStatus(response.status);
     const code =
       json?.data?.code ||
       json?.code ||
       json?.errorCode ||
       (response.status === 401 || response.status === 403
         ? RelayerErrorCodes.UNAUTHORIZED
-        : RelayerErrorCodes.SIMULATION_FAILED);
+        : transient
+          ? RelayerErrorCodes.POOL_CAPACITY
+          : RelayerErrorCodes.SIMULATION_FAILED);
     const errMsg = redactSecrets(
-      json?.message || json?.error || json?.data?.message || `OZ Channels returned HTTP ${response.status}`
+      json?.message ||
+        json?.error ||
+        json?.data?.message ||
+        `OZ Channels returned HTTP ${response.status}`
     );
-    return { ok: false, status: response.status, code, error: errMsg };
+    return {
+      ok: false,
+      status: response.status,
+      code,
+      error: errMsg,
+      timedOut: false,
+      transient,
+      fallback: true,
+    };
   } catch (err) {
+    const timedOut =
+      controller.signal.aborted ||
+      err?.name === "AbortError" ||
+      err?.name === "TimeoutError";
     return {
       ok: false,
       status: 504,
       code: RelayerErrorCodes.POOL_CAPACITY,
-      error: redactSecrets(err?.message || "OZ Channels request failed"),
+      error: timedOut
+        ? `OZ Channels timed out after ${effectiveTimeoutMs}ms`
+        : redactSecrets(err?.message || "OZ Channels request failed"),
+      timedOut,
+      transient: true,
+      fallback: true,
     };
   } finally {
     clearTimeout(timeoutId);
   }
+}
+
+/**
+ * Coordinates OZ Channels primary submission with clean fallback to direct
+ * server-sponsored Soroban RPC submission on timeouts, aborts, network errors,
+ * HTTP 502/503/504/5xx, or Channels-side rejections.
+ */
+export async function executeWithOzChannelsFallback({
+  tryOzChannels,
+  submitOz,
+  submitFallback,
+  confirmTx = confirmTransactionLedger,
+  createdSmartAccountId = null,
+  onConfirmedSmartAccount = (id) => {
+    if (id) verifiedSmartAccounts.add(id);
+  },
+  failureContext = "OZ Channels transaction",
+}) {
+  if (tryOzChannels) {
+    const ozResult = await submitOz();
+    if (ozResult?.ok) {
+      const confirmed = await confirmTx(ozResult.hash, CONFIRM_MAX_ATTEMPTS);
+      if (confirmed.status === "SUCCESS") {
+        if (createdSmartAccountId) {
+          onConfirmedSmartAccount(createdSmartAccountId);
+        }
+        return buildSuccessResponse({
+          hash: ozResult.hash,
+          transactionId: ozResult.transactionId,
+          status: ozResult.status,
+          ledger: confirmed.ledger,
+          sponsorMode: "oz-channels",
+          createdSmartAccountId,
+        });
+      }
+      if (confirmed.status === "TIMEOUT") {
+        throw new RelayerHttpError(
+          504,
+          RelayerErrorCodes.POOL_CAPACITY,
+          `${failureContext} was accepted by OZ Channels but confirmation timed out on Soroban RPC; check explorer or retry`,
+          {
+            hash: ozResult.hash,
+            explorerUrl: `${EXPLORER_TX_BASE}/${ozResult.hash}`,
+            ...(confirmed.error ? { rpcError: confirmed.error } : {}),
+          }
+        );
+      }
+      // If Channels tx actually failed on-chain, surface it directly rather than double-submitting
+      throw new RelayerHttpError(
+        400,
+        RelayerErrorCodes.ONCHAIN_FAILED,
+        `${failureContext} failed on-chain (${confirmed.status})`,
+        {
+          hash: ozResult.hash,
+          explorerUrl: `${EXPLORER_TX_BASE}/${ozResult.hash}`,
+          resultXdr: confirmed.resultXdr,
+        }
+      );
+    }
+
+    if (shouldFallbackFromOzChannels(ozResult)) {
+      console.warn(
+        `[Meridian Relayer] OZ Channels unavailable (status=${ozResult.status}, code=${ozResult.code}, timedOut=${Boolean(ozResult.timedOut)}): ${redactSecrets(ozResult.error || "unknown error")}; falling back to direct server-sponsor`
+      );
+    }
+  }
+
+  return submitFallback();
 }
 
 /**
@@ -570,7 +789,20 @@ async function submitFuncAuthViaServerSponsor(hostFunc, authEntries, validation)
     .setTimeout(120)
     .build();
 
-  const sim = await rpcServer.simulateTransaction(simTx, addlResources, "enforce");
+  let sim;
+  try {
+    sim = await retryRpcOperation(
+      () => rpcServer.simulateTransaction(simTx, addlResources, "enforce"),
+      { attempts: 2, baseDelayMs: 400 }
+    );
+  } catch (err) {
+    throw new RelayerHttpError(
+      503,
+      RelayerErrorCodes.SPONSOR_UNAVAILABLE,
+      `Soroban RPC simulation temporarily unavailable: ${redactSecrets(err?.message || "network error")}`
+    );
+  }
+
   if (!rpc.Api.isSimulationSuccess(sim)) {
     throw new RelayerHttpError(
       400,
@@ -586,7 +818,19 @@ async function submitFuncAuthViaServerSponsor(hostFunc, authEntries, validation)
   // Step 2: Acquire sponsor mutex, optionally restore archived footprint entries, then submit
   return withSponsorLock(async () => {
     if (sim.restorePreamble?.transactionData) {
-      const restoreAccount = await rpcServer.getAccount(sponsorKp.publicKey());
+      let restoreAccount;
+      try {
+        restoreAccount = await retryRpcOperation(
+          () => rpcServer.getAccount(sponsorKp.publicKey()),
+          { attempts: 2, baseDelayMs: 300 }
+        );
+      } catch (err) {
+        throw new RelayerHttpError(
+          503,
+          RelayerErrorCodes.SPONSOR_UNAVAILABLE,
+          `Soroban RPC account lookup failed before restore: ${redactSecrets(err?.message || "network error")}`
+        );
+      }
       const restoreFee = String(
         BigInt(BASE_INCLUSION_FEE) + BigInt(sim.restorePreamble.minResourceFee || "0")
       );
@@ -599,41 +843,103 @@ async function submitFuncAuthViaServerSponsor(hostFunc, authEntries, validation)
         .setTimeout(120)
         .build();
       restoreTx.sign(sponsorKp);
-      const restoreSend = await rpcServer.sendTransaction(restoreTx);
+      const restoreSend = await retryRpcOperation(
+        () => rpcServer.sendTransaction(restoreTx),
+        { attempts: 2, baseDelayMs: 400 }
+      );
       if (restoreSend.status === "PENDING") {
-        await rpcServer.pollTransaction(restoreSend.hash, { attempts: 20 });
+        await confirmTransactionLedger(restoreSend.hash, 15);
       }
     }
 
-    const sponsorAccount = await rpcServer.getAccount(sponsorKp.publicKey());
-    const rawTx = new TransactionBuilder(sponsorAccount, {
-      fee: BASE_INCLUSION_FEE,
-      networkPassphrase: config.networkPassphrase,
-    })
-      .addOperation(
-        Operation.invokeHostFunction({
-          func: hostFunc,
-          auth: authEntries,
-        })
-      )
-      .setTimeout(120)
-      .build();
+    let sendRes = null;
+    for (let submitAttempt = 1; submitAttempt <= 2; submitAttempt += 1) {
+      let sponsorAccount;
+      try {
+        sponsorAccount = await retryRpcOperation(
+          () => rpcServer.getAccount(sponsorKp.publicKey()),
+          { attempts: 2, baseDelayMs: 300 }
+        );
+      } catch (err) {
+        throw new RelayerHttpError(
+          503,
+          RelayerErrorCodes.SPONSOR_UNAVAILABLE,
+          `Soroban RPC sponsor account lookup failed: ${redactSecrets(err?.message || "network error")}`
+        );
+      }
 
-    const assembled = rpc.assembleTransaction(rawTx, sim).build();
-    assembled.sign(sponsorKp);
+      const rawTx = new TransactionBuilder(sponsorAccount, {
+        fee: BASE_INCLUSION_FEE,
+        networkPassphrase: config.networkPassphrase,
+      })
+        .addOperation(
+          Operation.invokeHostFunction({
+            func: hostFunc,
+            auth: authEntries,
+          })
+        )
+        .setTimeout(120)
+        .build();
 
-    const sendRes = await rpcServer.sendTransaction(assembled);
-    if (sendRes.status === "ERROR") {
-      const errXdr = sendRes.errorResult?.toXdr?.("base64");
-      throw new RelayerHttpError(
-        400,
-        RelayerErrorCodes.ONCHAIN_FAILED,
-        `Soroban sendTransaction failed (${sendRes.status})${errXdr ? `: ${errXdr}` : ""}`,
-        { hash: sendRes.hash, errorResultXdr: errXdr }
-      );
+      const assembled = rpc.assembleTransaction(rawTx, sim).build();
+      assembled.sign(sponsorKp);
+
+      try {
+        sendRes = await retryRpcOperation(
+          () => rpcServer.sendTransaction(assembled),
+          { attempts: 2, baseDelayMs: 400 }
+        );
+      } catch (err) {
+        throw new RelayerHttpError(
+          503,
+          RelayerErrorCodes.SPONSOR_UNAVAILABLE,
+          `Soroban RPC sendTransaction failed: ${redactSecrets(err?.message || "network error")}`
+        );
+      }
+
+      if (sendRes.status === "TRY_AGAIN_LATER") {
+        if (submitAttempt < 2) {
+          await sleep(800);
+          continue;
+        }
+        throw new RelayerHttpError(
+          503,
+          RelayerErrorCodes.POOL_CAPACITY,
+          "Soroban RPC is temporarily busy (TRY_AGAIN_LATER); please retry",
+          { hash: sendRes.hash }
+        );
+      }
+
+      if (sendRes.status === "ERROR") {
+        if (submitAttempt < 2 && isTxBadSeqResult(sendRes)) {
+          await sleep(500);
+          continue;
+        }
+        const errXdr = sendRes.errorResult?.toXdr?.("base64");
+        throw new RelayerHttpError(
+          400,
+          RelayerErrorCodes.ONCHAIN_FAILED,
+          `Soroban sendTransaction failed (${sendRes.status})${errXdr ? `: ${errXdr}` : ""}`,
+          { hash: sendRes.hash, errorResultXdr: errXdr }
+        );
+      }
+
+      break;
     }
 
-    const confirmed = await confirmTransactionLedger(sendRes.hash, 30);
+    const confirmed = await confirmTransactionLedger(sendRes.hash, CONFIRM_MAX_ATTEMPTS);
+    if (confirmed.status === "TIMEOUT") {
+      throw new RelayerHttpError(
+        504,
+        RelayerErrorCodes.POOL_CAPACITY,
+        "Transaction was submitted to Soroban RPC but confirmation timed out; check explorer or retry",
+        {
+          hash: sendRes.hash,
+          explorerUrl: `${EXPLORER_TX_BASE}/${sendRes.hash}`,
+          ...(confirmed.error ? { rpcError: confirmed.error } : {}),
+        }
+      );
+    }
     if (confirmed.status !== "SUCCESS") {
       throw new RelayerHttpError(
         400,
@@ -692,18 +998,59 @@ async function submitSignedXdrViaServerFeeBump(innerTx, validation) {
   );
   feeBumpTx.sign(sponsorKp);
 
-  const sendRes = await rpcServer.sendTransaction(feeBumpTx);
-  if (sendRes.status === "ERROR") {
-    const errXdr = sendRes.errorResult?.toXdr?.("base64");
-    throw new RelayerHttpError(
-      400,
-      RelayerErrorCodes.ONCHAIN_FAILED,
-      `Fee-bump sendTransaction failed (${sendRes.status})${errXdr ? `: ${errXdr}` : ""}`,
-      { hash: sendRes.hash, errorResultXdr: errXdr }
-    );
+  let sendRes = null;
+  for (let submitAttempt = 1; submitAttempt <= 2; submitAttempt += 1) {
+    try {
+      sendRes = await retryRpcOperation(
+        () => rpcServer.sendTransaction(feeBumpTx),
+        { attempts: 2, baseDelayMs: 400 }
+      );
+    } catch (err) {
+      throw new RelayerHttpError(
+        503,
+        RelayerErrorCodes.SPONSOR_UNAVAILABLE,
+        `Soroban RPC fee-bump sendTransaction failed: ${redactSecrets(err?.message || "network error")}`
+      );
+    }
+
+    if (sendRes.status === "TRY_AGAIN_LATER") {
+      if (submitAttempt < 2) {
+        await sleep(800);
+        continue;
+      }
+      throw new RelayerHttpError(
+        503,
+        RelayerErrorCodes.POOL_CAPACITY,
+        "Soroban RPC is temporarily busy (TRY_AGAIN_LATER); please retry",
+        { hash: sendRes.hash }
+      );
+    }
+
+    if (sendRes.status === "ERROR") {
+      const errXdr = sendRes.errorResult?.toXdr?.("base64");
+      throw new RelayerHttpError(
+        400,
+        RelayerErrorCodes.ONCHAIN_FAILED,
+        `Fee-bump sendTransaction failed (${sendRes.status})${errXdr ? `: ${errXdr}` : ""}`,
+        { hash: sendRes.hash, errorResultXdr: errXdr }
+      );
+    }
+    break;
   }
 
-  const confirmed = await confirmTransactionLedger(sendRes.hash, 30);
+  const confirmed = await confirmTransactionLedger(sendRes.hash, CONFIRM_MAX_ATTEMPTS);
+  if (confirmed.status === "TIMEOUT") {
+    throw new RelayerHttpError(
+      504,
+      RelayerErrorCodes.POOL_CAPACITY,
+      "Fee-bumped transaction was submitted to Soroban RPC but confirmation timed out; check explorer or retry",
+      {
+        hash: sendRes.hash,
+        explorerUrl: `${EXPLORER_TX_BASE}/${sendRes.hash}`,
+        ...(confirmed.error ? { rpcError: confirmed.error } : {}),
+      }
+    );
+  }
   if (confirmed.status !== "SUCCESS") {
     throw new RelayerHttpError(
       400,
@@ -775,43 +1122,21 @@ export async function sponsorFuncAndAuth({ func, auth = [] }) {
     allowSourceAccountAuth: false,
   });
 
-  // Primary: OpenZeppelin Channels Testnet (unless custom 2M CPU leeway is required for DeFi)
-  if (config.ozApiKey && !validation.requiresDeFiCpuLeeway) {
-    const ozResult = await submitViaOzChannels({
-      func: func.trim(),
-      auth: auth.map((a) => a.trim()),
-    });
-    if (ozResult.ok) {
-      const confirmed = await confirmTransactionLedger(ozResult.hash, 25);
-      if (confirmed.status === "SUCCESS") {
-        if (validation.createdSmartAccountId) {
-          verifiedSmartAccounts.add(validation.createdSmartAccountId);
-        }
-        return buildSuccessResponse({
-          hash: ozResult.hash,
-          transactionId: ozResult.transactionId,
-          status: ozResult.status,
-          ledger: confirmed.ledger,
-          sponsorMode: "oz-channels",
-          createdSmartAccountId: validation.createdSmartAccountId,
-        });
-      }
-      // If Channels tx actually failed on-chain, surface it directly rather than double-submitting
-      throw new RelayerHttpError(
-        400,
-        RelayerErrorCodes.ONCHAIN_FAILED,
-        `OZ Channels transaction failed on-chain (${confirmed.status})`,
-        {
-          hash: ozResult.hash,
-          explorerUrl: `${EXPLORER_TX_BASE}/${ozResult.hash}`,
-          resultXdr: confirmed.resultXdr,
-        }
-      );
-    }
-    // Fall through cleanly to server-sponsor fallback (which will also catch genuine contract errors cleanly)
-  }
-
-  return submitFuncAuthViaServerSponsor(hostFunc, authEntries, validation);
+  // Primary: OpenZeppelin Channels Testnet (unless custom 2M CPU leeway is required for DeFi),
+  // with automatic fallback to direct server-sponsor submission on timeout, abort, network error,
+  // or upstream HTTP 502/503/504/5xx.
+  return executeWithOzChannelsFallback({
+    tryOzChannels: Boolean(config.ozApiKey) && !validation.requiresDeFiCpuLeeway,
+    submitOz: () =>
+      submitViaOzChannels({
+        func: func.trim(),
+        auth: auth.map((a) => a.trim()),
+      }),
+    submitFallback: () =>
+      submitFuncAuthViaServerSponsor(hostFunc, authEntries, validation),
+    createdSmartAccountId: validation.createdSmartAccountId,
+    failureContext: "OZ Channels transaction",
+  });
 }
 
 /**
@@ -901,37 +1226,13 @@ export async function sponsorTransactionXdr({ xdr: txXdr }) {
     allowSourceAccountAuth: true,
   });
 
-  if (config.ozApiKey && !validation.requiresDeFiCpuLeeway) {
-    const ozResult = await submitViaOzChannels({ xdr: txXdr.trim() });
-    if (ozResult.ok) {
-      const confirmed = await confirmTransactionLedger(ozResult.hash, 25);
-      if (confirmed.status === "SUCCESS") {
-        if (validation.createdSmartAccountId) {
-          verifiedSmartAccounts.add(validation.createdSmartAccountId);
-        }
-        return buildSuccessResponse({
-          hash: ozResult.hash,
-          transactionId: ozResult.transactionId,
-          status: ozResult.status,
-          ledger: confirmed.ledger,
-          sponsorMode: "oz-channels",
-          createdSmartAccountId: validation.createdSmartAccountId,
-        });
-      }
-      throw new RelayerHttpError(
-        400,
-        RelayerErrorCodes.ONCHAIN_FAILED,
-        `OZ Channels fee-bump transaction failed on-chain (${confirmed.status})`,
-        {
-          hash: ozResult.hash,
-          explorerUrl: `${EXPLORER_TX_BASE}/${ozResult.hash}`,
-          resultXdr: confirmed.resultXdr,
-        }
-      );
-    }
-  }
-
-  return submitSignedXdrViaServerFeeBump(parsedTx, validation);
+  return executeWithOzChannelsFallback({
+    tryOzChannels: Boolean(config.ozApiKey) && !validation.requiresDeFiCpuLeeway,
+    submitOz: () => submitViaOzChannels({ xdr: txXdr.trim() }),
+    submitFallback: () => submitSignedXdrViaServerFeeBump(parsedTx, validation),
+    createdSmartAccountId: validation.createdSmartAccountId,
+    failureContext: "OZ Channels fee-bump transaction",
+  });
 }
 
 /**

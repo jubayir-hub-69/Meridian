@@ -39,8 +39,13 @@ const EXPLORER_BASE = `https://stellar.expert/explorer/${config.network}`;
 const STELLAR_REGISTRY_TESTNET =
   "CDBL7MNO7UI5OAAIC67UIWKQ4P3S6RVQSFCQXUHUW6TOFCXSYRPNHY4S";
 
-// Verified SEP-58 reproducible source archive metadata from Phase 2 audit
-const SEP58_ARCHIVE_INFO = Object.freeze({
+// SEP-58 contract-publish baseline metadata (v0.1.0 Testnet WASMs).
+// Because `server/indexer.mjs` is itself included in the source archive, no committed
+// file can cryptographically embed its own HEAD commit's `source_sha256`; compute the
+// current tree's archive hash dynamically via `reproducibleCommand`.
+export const SEP58_ARCHIVE_INFO = Object.freeze({
+  snapshotLabel:
+    "Contract-publish baseline snapshot (v0.1.0 WASMs; current tree archives 180 files — verify HEAD via reproducibleCommand)",
   sourceSha256:
     "38f7720c1d97cbf8692ff8ee944dc25f5b21ab8bfbc4d4cce1218605f95cb96b",
   filesArchived: 123,
@@ -2474,7 +2479,7 @@ function loadOptionalExternalProofManifest() {
   }
 }
 
-function evaluateWasmVerification({
+export function evaluateWasmVerification({
   onChainWasmSha256,
   localWasmSha256,
   publishedWasmSha256,
@@ -2513,7 +2518,73 @@ function evaluateWasmVerification({
   };
 }
 
-export async function getProofManifest() {
+export const PROOF_CACHE_TTL_MS = 15_000;
+
+/**
+ * In-memory TTL cache with single-flight coalescing and `?fresh=1` bypass
+ * for `/api/proof` snapshots.
+ */
+export function createProofCache({
+  ttlMs = PROOF_CACHE_TTL_MS,
+  now = () => Date.now(),
+  loader,
+}) {
+  if (typeof loader !== "function") {
+    throw new TypeError("createProofCache requires a loader function");
+  }
+
+  let cachedValue = null;
+  let cachedAtMs = 0;
+  let inFlight = null;
+
+  return {
+    async get({ fresh = false } = {}) {
+      const currentMs = now();
+      if (
+        !fresh &&
+        cachedValue !== null &&
+        currentMs - cachedAtMs < ttlMs
+      ) {
+        return { value: cachedValue, cacheStatus: "HIT" };
+      }
+
+      if (!fresh && inFlight) {
+        const value = await inFlight;
+        return { value, cacheStatus: "HIT" };
+      }
+
+      const fetchPromise = Promise.resolve().then(() => loader());
+      if (!fresh) {
+        inFlight = fetchPromise;
+      }
+
+      try {
+        const value = await fetchPromise;
+        cachedValue = value;
+        cachedAtMs = now();
+        return { value, cacheStatus: fresh ? "BYPASS" : "MISS" };
+      } finally {
+        if (inFlight === fetchPromise) {
+          inFlight = null;
+        }
+      }
+    },
+    clear() {
+      cachedValue = null;
+      cachedAtMs = 0;
+      inFlight = null;
+    },
+    stats() {
+      return {
+        hasValue: cachedValue !== null,
+        cachedAtMs,
+        ttlMs,
+      };
+    },
+  };
+}
+
+async function fetchLiveProofManifest() {
   const network = await getLatestNetworkState();
 
   const contractSpecs = [
@@ -2740,3 +2811,22 @@ export async function getProofManifest() {
     },
   };
 }
+
+const proofSnapshotCache = createProofCache({
+  ttlMs: PROOF_CACHE_TTL_MS,
+  loader: fetchLiveProofManifest,
+});
+
+export function clearProofCache() {
+  proofSnapshotCache.clear();
+}
+
+export async function getProofManifest({ fresh = false } = {}) {
+  const { value, cacheStatus } = await proofSnapshotCache.get({ fresh });
+  return {
+    ...value,
+    cacheStatus,
+  };
+}
+
+export const getProofSnapshot = getProofManifest;
