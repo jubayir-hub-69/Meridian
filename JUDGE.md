@@ -33,7 +33,7 @@ npm run dev
 
 ### 2. Run the 7-Step Live Testnet Golden Path
 
-Open **`http://localhost:3000/tour`** and click **"Run Full Golden Path"** (or advance step-by-step via **"Run Next Step"**). Every step submits REAL transactions to Stellar Testnet and prints clickable Stellar Expert Tx Hashes:
+Open **`http://localhost:3000/tour`** and click **"Run Full Golden Path"** (or advance step-by-step via **"Run Step 1"** / individual step buttons). Every step submits REAL transactions to Stellar Testnet and prints clickable Stellar Expert Tx Hashes:
 
 | Step | What Runs Live on Stellar Testnet | Expected Verification |
 |---|---|---|

@@ -1,9 +1,15 @@
-# Meridian — The Stellar Money Account
+<p align="center">
+  <img src="web/public/meridian-logo.png" alt="Meridian logo" width="112" height="112" />
+</p>
 
-> **Zero-XLM Smart Account on Stellar Protocol 30 ("Bell") for cross-border freelancers & small businesses (instant Gasless Testnet Ed25519 Smart Account default onboarding in `localStorage` with JSON backup/restore + optional WebAuthn Passkey hardware-backed Smart Account): Receive via CAP-84 `W...` invoices, Protect with FIPS-204 ML-DSA-65 post-quantum recovery & fail-closed 3-oracle guards, Grow idle Circle USDC on live XOXNO Lending, Pay suppliers in Circle EURC with live per-amount quotes, and delegate bounded x402 autonomous AI agents via zero-secret browser AuthEntry signing. Real Stellar Testnet on-chain settlement — disclosed Testnet demo helpers (server client invoice payer, treasury USDC faucet, reusable EURC supplier, seeded parity AMM pool, UI-triggered agent payment buttons, fixed baseline proof history, and `localStorage` session keys) explicitly documented.**
+<h1 align="center">Meridian — The Stellar Money Account</h1>
 
-[![Meridian CI](https://github.com/jubayir-hub-69/Meridian/actions/workflows/ci.yml/badge.svg)](https://github.com/jubayir-hub-69/Meridian/actions/workflows/ci.yml)
-[![GitHub License](https://img.shields.io/github/license/jubayir-hub-69/Meridian)](./LICENSE)
+<p align="center">
+  <a href="https://github.com/jubayir-hub-69/Meridian/actions/workflows/ci.yml"><img src="https://github.com/jubayir-hub-69/Meridian/actions/workflows/ci.yml/badge.svg" alt="Meridian CI" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/github/license/jubayir-hub-69/Meridian" alt="MIT License" /></a>
+</p>
+
+> **Zero-XLM Smart Account on Stellar Protocol 30 ("Bell") for cross-border freelancers & small businesses (instant Gasless Testnet Ed25519 Smart Account default onboarding in `localStorage` with JSON backup/restore + optional WebAuthn Passkey hardware-backed Smart Account): Receive via CAP-84 `W...` invoices, Protect with FIPS-204 ML-DSA-65 post-quantum signing & fail-closed 3-oracle guards, Grow idle Circle USDC on live XOXNO Lending, Pay suppliers in Circle EURC with live per-amount quotes, and delegate bounded x402 autonomous AI agents via zero-secret browser AuthEntry signing. Real Stellar Testnet on-chain settlement — disclosed Testnet demo helpers (server client invoice payer, treasury USDC faucet, reusable EURC supplier, seeded parity AMM pool, UI-triggered agent payment buttons, fixed baseline proof history, and `localStorage` session keys) explicitly documented.**
 
 *Target network: **Stellar Testnet only** (`Protocol 30 "Bell"`, `soroban-sdk 30.0.0`, unaudited hackathon prototype). Click the live CI badge above to inspect public GitHub Actions logs verifying `cargo test --workspace`, `cargo clippy -- -D warnings`, `stellar contract build`, SEP-58 archive dry-run, browser zero-secret hygiene, and TypeScript/Vite builds.*
 

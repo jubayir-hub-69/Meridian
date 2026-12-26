@@ -6,7 +6,7 @@
 
 - **Unaudited Prototype:** Meridian's 5 custom Soroban contracts (`unverified/meridian-mldsa-verifier`, `unverified/meridian-agent-policy`, `unverified/meridian-invoice-router`, `unverified/meridian-oracle-guard`, `unverified/meridian-defi-router` — including both `MeridianDeFiRouter` instances sharing WASM hash `73a0d618...`) and backend/frontend code have **not** undergone an independent third-party security audit.
 - **No Mainnet / Real Funds:** Do **not** deploy these contracts to Stellar Mainnet or use them to custody real assets without a full professional security audit.
-- **Testnet Session Key Storage:** Default onboarding uses a Gasless Testnet Ed25519 Smart Account whose session secret key is stored in browser `localStorage` (`meridian_testnet_accounts_v2`) for Testnet evaluation (never suitable for Mainnet). Session keys from cleared or pre-v2 browser storage cannot be recovered in the UI, though any Testnet `C...` Smart Account address can be inspected read-only via the topbar Account Switcher. Optional hardware-backed WebAuthn Passkeys are provided via `smart-account-kit@0.11.1` (pre-1.0, unaudited). Optional Varial Wallet support (`@stellar/varial-sdk@7.0.0`) performs browser extension detection and public-key read only (not transaction signing).
+- **Testnet Session Key Storage:** Default onboarding uses a Gasless Testnet Ed25519 Smart Account whose session secret key is stored in browser `localStorage` (`meridian_testnet_accounts_v2`) for Testnet evaluation (never suitable for Mainnet). Users can export and restore Testnet account backups (`Export backup` / `Restore backup` in the Account Panel and `/recovery`), and any Testnet `C...` Smart Account address can be inspected read-only via the Account Switcher. Optional hardware-backed WebAuthn Passkeys are provided via `smart-account-kit@0.11.1` (pre-1.0, unaudited). Retired read-only Varial wallet detection has been removed.
 - **Upstream Dependencies:** Meridian builds on OpenZeppelin `stellar-accounts` v0.8.0, `smart-account-kit@0.11.1` (pre-1.0, unaudited client kit), `@x402/stellar@2.35.0`, `@noble/post-quantum@0.8.1`, XOXNO Lending Testnet, and Soroswap v1 Testnet.
 
 ---
@@ -20,28 +20,33 @@
 
 2. **Fail-Closed Price & Swap Protection (`OracleGuard`):**
    - Never silently falls back to cached, hardcoded, or default prices.
+   - **Admin Disclosure:** Unlike zero-admin `MeridianDeFiRouter`, `OracleGuard` has an `admin` address (`configure_asset`, `remove_asset`, `transfer_admin`) to manage live Testnet feed configuration.
    - Configured feeds: `USDC` & `XLM` use **Reflector CEX + RedStone + Chainlink Proxy**; `EURC` uses **Reflector CEX + Reflector FX + Chainlink Proxy**. Testnet limitations explicitly disclosed: for `EURC`, Reflector CEX and Reflector FX share the Reflector provider; Chainlink is a Testnet proxy (`CBUF6IAD...`); and push feeds validate within 24h heartbeat freshness windows.
    - Refuses execution on-chain if live oracle quorum (`min_sources`), timestamp freshness (`max_age_secs`, future skew `> 300s`), sanity price bounds, or cross-oracle divergence (`max_deviation_bps`) fails.
    - `swap_and_pay` enforces 3-layer fail-closed checks (oracle median quote, AMM pre-quote check, and measured post-swap balance delta check), refusing skewed pools with `#7021 SwapPriceGuardRefused`.
 
 3. **Least-Privilege Agent Policy Enforcement (`MeridianAgentPolicy`):**
-   - Enforces per-transaction cap (`#4019`), rolling daily cap (`#4020`), merchant allowlist (`#4017`), asset lock (`#4013`), function lock (`transfer` only, `#4014`), expiry ledger (`#4010`), and instant owner kill-switch (`revoke()` -> `#4009`) **on-chain inside Soroban contract state**, not only in the UI.
+   - Enforces per-transaction cap (`#4019`), rolling daily cap (`#4020`), merchant allowlist (`#4017`), asset lock (`#4013`), function lock (`transfer` only, `#4014`), expiry ledger (`#4010`), inline owner `update_policy`, and instant owner kill-switch (`revoke()` -> `#4009`) **on-chain inside Soroban contract state**, not only in the UI.
    - Emits zero contract events inside `enforce()` so standard `@x402/stellar` facilitators can settle Smart Account transactions directly without compromising on-chain accounting or receipt storage.
 
 4. **Zero-Secret Browser-Signed x402 Flow (`POST /api/x402/agent/prepare` + `POST /api/x402/agent/pay`):**
-   - **Browser Flow (Zero Secret Transmission):** When the web app (`/agents` or `/tour`) pays an x402 endpoint, the browser first calls `POST /api/x402/agent/prepare` (sending only `endpoint`, `smartAccountId`, and `contextRuleId`). The server completes the loopback HTTP `402` challenge and returns the unsigned `USDC_SAC.transfer` transaction XDR and OZ v0.8.0 `AuthDigestPreimage` / `SorobanAuthorizationEntry` payload. The browser signs the `AuthDigestPreimage` **locally** with the Ed25519 agent session key and submits only the signed transaction/payment payload to `POST /api/x402/agent/pay`. **`agentSecretKey` never leaves the browser and never appears in any browser HTTP request body.**
-   - **Legacy CLI-Only Threat Model Disclosure:** For automated local CLI verification (`npm run e2e:phase3`), `POST /api/x402/agent/pay` retains an optional server-side signing path when `agentSecretKey` is explicitly passed from a local script. That legacy path trusts the local loopback Express process with the ephemeral Testnet agent key and must **never** be exposed on a multi-tenant remote server or used by browser clients (and any secret in errors/logs is scrubbed by `redactSecrets()`).
+   - **Strict Zero-Secret HTTP Boundary:** When the web app (`/agents` or `/tour`) pays an x402 endpoint, the browser first calls `POST /api/x402/agent/prepare` (sending only `endpoint`, `smartAccountId`, and `contextRuleId`). The server completes the loopback HTTP `402` challenge and returns the unsigned `USDC_SAC.transfer` transaction XDR and OZ v0.8.0 `AuthDigestPreimage` / `SorobanAuthorizationEntry` payload. The browser signs the `AuthDigestPreimage` **locally** with the Ed25519 agent session key and submits only the signed transaction (`signedTxXdr`) or `paymentSignatureHeader` to `POST /api/x402/agent/pay`.
+   - **Raw Secret Rejection:** The legacy HTTP server-side signing mode has been **removed**. Both `/api/x402/agent/prepare` and `/api/x402/agent/pay` strictly reject any `agentSecretKey` / `agentSecret` request field with HTTP `400 secret_not_allowed`, and `redactSecrets()` scrubs any Stellar secret seed patterns from logs and error responses.
 
-5. **Post-Quantum Recovery Verification (`MeridianMlDsaVerifier`):**
+5. **Post-Quantum Signer Verification (`MeridianMlDsaVerifier`):**
    - Stateless and non-upgradeable contract invoking Protocol 30 CAP-87 native `ml_dsa_65_verify` (FIPS 204).
    - Binds each signer to a 32-byte `sha256(public_key)` commitment and enforces mandatory domain separation context `b"meridian-mldsa-v1"` (rejecting empty and foreign contexts).
+   - **Trust Boundary Disclosure:** Registering ML-DSA-65 adds a second CAP-87 post-quantum signing rule alongside Rule #0 (proving native Protocol 30 ML-DSA verification; it does not provide standalone quantum immunity while Rule #0 remains Ed25519).
 
-6. **Replay & Reentrancy Protection (`InvoiceRouter`):**
-   - Follows Checks-Effects-Interactions (CEI) before token transfers.
+6. **Replay, Cancellation & Reconciliation Transparency (`InvoiceRouter`):**
+   - Follows Checks-Effects-Interactions (CEI) before token transfers and supports owner `cancel_invoice` on open invoices.
    - Rejects double-pay (`#5006 InvoiceNotOpen`), expired invoices (`#5007 InvoiceExpired`), underpayments (`#5008 InsufficientPayment`), and duplicate direct `W...` settlement hashes (`#5010 TxAlreadySettled`). *(Contract-scoped `#5001–#5012` error codes are isolated from `OracleGuard`'s contract-scoped `#5001–#5014` codes.)*
+   - **Reconciliation Disclosure:** `pay_invoice` settles trustlessly in a single atomic transaction, whereas `record_muxed_settlement` is **owner-attested reconciliation** matched off-chain via live Soroban RPC `getEvents` (`to_muxed_id`), because Soroban contracts cannot inspect historical SAC transfer events directly.
 
-7. **Backend Relayer, x402 & Secret Hygiene (`server/`):**
-   - `POST /api/relayer` enforces a strict **15-contract Testnet allowlist** + canonical OpenZeppelin v0.8.0 Smart Account WASM check + recursive `SmartAccount.execute()` target validation, rejecting unauthorized contracts with HTTP `403 UNAUTHORIZED` and applying IP rate limiting.
+7. **Backend Relayer, Faucet Rate Limiting & Loopback Hardening (`server/`, `web/`):**
+   - `POST /api/relayer` enforces a strict **15-contract Testnet allowlist** + canonical OpenZeppelin v0.8.0 Smart Account WASM check + recursive `SmartAccount.execute()` target validation, rejecting unauthorized contracts with HTTP `403 UNAUTHORIZED`.
+   - Express `trust proxy` is disabled by default (opt-in only via `MERIDIAN_TRUST_PROXY`), so rate limiters derive client IP from `req.socket.remoteAddress` instead of blindly trusting spoofable `x-forwarded-for` headers. Relayer routes enforce `60 req/min`; faucet routes (`/api/faucet/*` and `/api/relayer/faucet/*`) enforce a stricter dedicated `faucetRateLimiter` (`12 req/min` per IP + `10s` per-target-contract cooldown on `/fund-account` + optional timing-safe `MERIDIAN_FAUCET_TOKEN` header gate).
+   - Vite local `dev` and `preview` servers bind strictly to loopback `127.0.0.1:3000` (not exposed on LAN).
    - `GET /api/x402/paid/*` fails closed with HTTP `503` if payment middleware is unconfigured and requires live facilitator settlement before serving data.
    - `POST /api/x402/agent/prepare` and `POST /api/x402/agent/pay` enforce loopback-only URL validation to prevent SSRF.
    - Secrets (`TESTNET_DEPLOYER_SECRET`, `OZ_API_KEY`) stay strictly in gitignored `.env`, are scrubbed by `redactSecrets()` / `getPublicConfig()`, and are never shipped to the browser or committed to Git.
