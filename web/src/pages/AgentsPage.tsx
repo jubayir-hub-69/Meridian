@@ -105,6 +105,7 @@ export function AgentsPage() {
     recordSessionTx,
     refreshSummary,
     refreshSummaryAfterTx,
+    verifyRuleRemovedOnChain,
   } = useMeridian();
 
   const [x402Info, setX402Info] = useState<X402InfoData | null>(null);
@@ -653,13 +654,33 @@ export function AgentsPage() {
             explorerUrl: res.explorerUrl,
           });
         } catch (removeErr) {
-          setNotice({
-            tone: "warning",
-            title: `Agent Rule #${assignedRuleId} Installed (Previous Rule #${ruleIdToRemoveAfter} Still Active)`,
-            message: `New rule is active, but removing Rule #${ruleIdToRemoveAfter} failed: ${removeErr instanceof Error ? removeErr.message : "unknown error"}. You can remove it manually from the Agent key card.`,
-            txHash: res.hash,
-            explorerUrl: res.explorerUrl,
-          });
+          const confirmedRemoved = await verifyRuleRemovedOnChain(
+            ruleIdToRemoveAfter,
+            activeAccount.contractId
+          );
+          if (confirmedRemoved) {
+            removeAgentSessionForRule(ruleIdToRemoveAfter);
+            setRecentlyRemovedRuleIds((prev) =>
+              prev.includes(ruleIdToRemoveAfter)
+                ? prev
+                : [...prev, ruleIdToRemoveAfter]
+            );
+            setNotice({
+              tone: "success",
+              title: `Agent Rule #${assignedRuleId} Installed · Rule #${ruleIdToRemoveAfter} Removed`,
+              message: `Key ${sessionKp.publicKey.slice(0, 8)}... locked to USDC · max $${maxPerTxUsdc}/tx · $${dailyLimitUsdc}/day. Confirmed on-chain that previous Rule #${ruleIdToRemoveAfter} was removed.`,
+              txHash: res.hash,
+              explorerUrl: res.explorerUrl,
+            });
+          } else {
+            setNotice({
+              tone: "warning",
+              title: `Agent Rule #${assignedRuleId} Installed (Previous Rule #${ruleIdToRemoveAfter} Still Active)`,
+              message: `New rule is active, but removing Rule #${ruleIdToRemoveAfter} failed: ${removeErr instanceof Error ? removeErr.message : "unknown error"}. You can remove it manually from the Agent key card.`,
+              txHash: res.hash,
+              explorerUrl: res.explorerUrl,
+            });
+          }
         }
       } else {
         setNotice({
@@ -838,6 +859,22 @@ export function AgentsPage() {
     setRemovingRule(true);
     setNotice(null);
 
+    const applyRemovedRuleLocally = () => {
+      removeAgentSessionForRule(ruleIdToDelete);
+      setRecentlyRemovedRuleIds((prev) =>
+        prev.includes(ruleIdToDelete) ? prev : [...prev, ruleIdToDelete]
+      );
+      if (justCreatedRuleId === ruleIdToDelete) {
+        setJustCreatedRuleId(null);
+      }
+      setConfirmRemoveRule(false);
+      setEditingLimits(false);
+
+      const remaining = availableAgentRules.filter((id) => id !== ruleIdToDelete);
+      setSelectedRuleId(remaining[0] ?? null);
+      setPolicy(null);
+    };
+
     try {
       const call = buildRemoveContextRuleCall({
         smartAccountId: activeAccount.contractId,
@@ -854,20 +891,7 @@ export function AgentsPage() {
         skipSummaryRefresh: true,
       });
 
-      removeAgentSessionForRule(ruleIdToDelete);
-      setRecentlyRemovedRuleIds((prev) =>
-        prev.includes(ruleIdToDelete) ? prev : [...prev, ruleIdToDelete]
-      );
-      if (justCreatedRuleId === ruleIdToDelete) {
-        setJustCreatedRuleId(null);
-      }
-      setConfirmRemoveRule(false);
-      setEditingLimits(false);
-
-      const remaining = availableAgentRules.filter((id) => id !== ruleIdToDelete);
-      setSelectedRuleId(remaining[0] ?? null);
-      setPolicy(null);
-
+      applyRemovedRuleLocally();
       await refreshSummaryAfterTx(activeAccount.contractId, res.ledger);
 
       setNotice({
@@ -878,14 +902,29 @@ export function AgentsPage() {
         explorerUrl: res.explorerUrl,
       });
     } catch (err) {
-      setNotice({
-        tone: "error",
-        title: `Failed to remove Rule #${ruleIdToDelete}`,
-        message:
-          err instanceof Error
-            ? err.message
-            : "remove_context_rule failed on-chain.",
-      });
+      // If a transient relayer retry hit an already-removed rule (e.g. tx landed before 502),
+      // re-fetch live on-chain rules and confirm removal cleanly instead of showing a misleading error.
+      const confirmedGone = await verifyRuleRemovedOnChain(
+        ruleIdToDelete,
+        activeAccount.contractId
+      );
+      if (confirmedGone) {
+        applyRemovedRuleLocally();
+        setNotice({
+          tone: "success",
+          title: `Agent Rule #${ruleIdToDelete} removed on-chain`,
+          message: `Verified on-chain that Rule #${ruleIdToDelete} has been removed from your smart account and cleared its local session key.`,
+        });
+      } else {
+        setNotice({
+          tone: "error",
+          title: `Failed to remove Rule #${ruleIdToDelete}`,
+          message:
+            err instanceof Error
+              ? err.message
+              : "remove_context_rule failed on-chain.",
+        });
+      }
     } finally {
       setRemovingRule(false);
     }
@@ -938,14 +977,34 @@ export function AgentsPage() {
         explorerUrl: res.explorerUrl,
       });
     } catch (err) {
-      setNotice({
-        tone: "error",
-        title: willUnrevoke ? "Unrevoke failed" : "Kill-switch revoke failed",
-        message:
-          err instanceof Error
-            ? err.message
-            : "Owner kill-switch transaction failed.",
-      });
+      const freshPolicy = await loadAgentPolicy(
+        activeAccount.contractId,
+        selectedRuleId
+      );
+      const alreadyInTargetState =
+        Boolean(freshPolicy?.installed) &&
+        Boolean(freshPolicy?.revoked) === !willUnrevoke;
+      if (alreadyInTargetState) {
+        await refreshSummary(activeAccount.contractId);
+        setNotice({
+          tone: willUnrevoke ? "success" : "warning",
+          title: willUnrevoke
+            ? `Agent Policy Rule #${selectedRuleId} Restored (Unrevoked)`
+            : `Instant Kill-Switch Confirmed — Rule #${selectedRuleId} Revoked`,
+          message: willUnrevoke
+            ? "Verified on-chain that the session key is active again."
+            : "Verified on-chain that this session key is revoked and will fail closed with #4009 PolicyRevoked.",
+        });
+      } else {
+        setNotice({
+          tone: "error",
+          title: willUnrevoke ? "Unrevoke failed" : "Kill-switch revoke failed",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Owner kill-switch transaction failed.",
+        });
+      }
     } finally {
       setTogglingRevoke(false);
     }
@@ -1134,7 +1193,7 @@ export function AgentsPage() {
     <div className="space-y-5">
       <PageHeader
         title="Agents"
-        subtitle="Test a policy-constrained session key paying Meridian's own live HTTP 402 endpoints. On-chain limits and USDC settlement are real; no autonomous LLM runs in the background."
+        subtitle="Scoped session keys with on-chain USDC limits for live HTTP 402 endpoints (UI-triggered; no background LLM)."
         actions={
           <Button
             variant="outline"

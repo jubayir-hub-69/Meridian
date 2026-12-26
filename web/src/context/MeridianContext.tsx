@@ -191,6 +191,14 @@ export interface ExecuteSmartAccountCallParams {
   skipRecordTx?: boolean;
 }
 
+export interface GlobalNotice {
+  tone: "info" | "success" | "warning" | "error";
+  title: string;
+  message: string;
+  txHash?: string;
+  explorerUrl?: string;
+}
+
 export interface MeridianContextValue {
   contracts: MeridianContracts;
   health: HealthData | null;
@@ -211,12 +219,19 @@ export interface MeridianContextValue {
   accountTxs: SessionTxRecord[];
   currentSessionTxs: SessionTxRecord[];
   accountActionBusy: boolean;
+  globalNotice: GlobalNotice | null;
+  pushGlobalNotice: (notice: GlobalNotice) => void;
+  dismissGlobalNotice: () => void;
   refreshHealth: () => Promise<HealthData | null>;
   refreshSummary: (contractIdOverride?: string) => Promise<AccountSummaryData | null>;
   refreshSummaryAfterTx: (
     contractIdOverride?: string,
     expectedMinLedger?: number
   ) => Promise<AccountSummaryData | null>;
+  verifyRuleRemovedOnChain: (
+    ruleId: number,
+    contractIdOverride?: string
+  ) => Promise<boolean>;
   createFreshAccount: (options?: {
     fundUsdc?: string;
     label?: string;
@@ -584,6 +599,15 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
 
   const [sessionTxs, setSessionTxs] = useState<SessionTxRecord[]>(() => readStoredTxs());
   const [accountActionBusy, setAccountActionBusy] = useState<boolean>(false);
+  const [globalNotice, setGlobalNotice] = useState<GlobalNotice | null>(null);
+
+  const pushGlobalNotice = useCallback((notice: GlobalNotice) => {
+    setGlobalNotice(notice);
+  }, []);
+
+  const dismissGlobalNotice = useCallback(() => {
+    setGlobalNotice(null);
+  }, []);
 
   // Upsert account into savedAccounts and activate it (NEVER silently loses or displaces prior accounts)
   const persistAccount = useCallback((next: ActiveSmartAccount | null) => {
@@ -895,6 +919,35 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       return first;
     },
     [refreshHealth, refreshSummary]
+  );
+
+  /**
+   * Live on-chain verification helper for transient relayer retries on `remove_context_rule`:
+   * re-fetches live on-chain rules (with one short follow-up poll for 1-ledger RPC lag) and
+   * returns `true` ONLY when the Smart Account is confirmed on-chain without `ruleId`.
+   */
+  const verifyRuleRemovedOnChain = useCallback(
+    async (
+      ruleId: number,
+      contractIdOverride?: string
+    ): Promise<boolean> => {
+      const targetId = contractIdOverride ?? activeAccountIdRef.current ?? undefined;
+      if (!targetId) return false;
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        const fresh = await refreshSummary(targetId);
+        if (fresh?.smartAccount.isSmartAccount) {
+          const stillPresent = fresh.smartAccount.rules.some((r) => r.id === ruleId);
+          if (!stillPresent) {
+            return true;
+          }
+        }
+        if (attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+        }
+      }
+      return false;
+    },
+    [refreshSummary]
   );
 
   // Initial live load + 15-second live Testnet ledger polling (pauses cleanly when tab is hidden)
@@ -1480,7 +1533,7 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
   const resetAccount = useCallback(
     (clearTxs = false) => {
       // Deselects active account while preserving savedAccounts so funded balances are never stranded,
-      // and clears any cached SmartAccountKit WebAuthn session so "Connect Existing Passkey" re-prompts cleanly.
+      // and clears any cached SmartAccountKit WebAuthn session so "Use an existing passkey" re-prompts cleanly.
       void disconnectPasskeyKit(contracts);
       persistAccount(null);
       setSummary(null);
@@ -1610,9 +1663,13 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       accountTxs,
       currentSessionTxs,
       accountActionBusy,
+      globalNotice,
+      pushGlobalNotice,
+      dismissGlobalNotice,
       refreshHealth,
       refreshSummary,
       refreshSummaryAfterTx,
+      verifyRuleRemovedOnChain,
       createFreshAccount,
       createPasskeyAccount,
       connectPasskeyAccount,
@@ -1651,9 +1708,13 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       accountTxs,
       currentSessionTxs,
       accountActionBusy,
+      globalNotice,
+      pushGlobalNotice,
+      dismissGlobalNotice,
       refreshHealth,
       refreshSummary,
       refreshSummaryAfterTx,
+      verifyRuleRemovedOnChain,
       createFreshAccount,
       createPasskeyAccount,
       connectPasskeyAccount,

@@ -1040,15 +1040,15 @@ export function DocsPage() {
 
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             {/* Single Clean Search Box (type="text" avoids duplicate native browser clear X) */}
-            <div className="relative hidden w-64 md:block lg:w-72">
+            <div className="relative hidden w-56 md:block lg:w-64">
               <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search docs, #4019, #7021, API..."
+                placeholder="Search docs..."
                 aria-label="Search Meridian documentation"
-                className="h-9 w-full rounded-lg border border-slate-200 bg-slate-50 pr-8 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/15"
+                className="h-9 w-full rounded-lg border border-slate-200 bg-slate-50 pr-8 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/15"
               />
               {searchQuery ? (
                 <button
@@ -1095,7 +1095,7 @@ export function DocsPage() {
                 Meridian Architecture &amp; Protocol 30 Documentation
               </h1>
               <p className="text-sm leading-relaxed text-slate-600">
-                Complete specification for all 5 deployed Protocol 30 contracts (
+                Complete specification for all 5 custom Protocol 30 contracts (6 deployed instances,{" "}
                 <code className="mono-num text-xs">unverified/</code> registry), interactive
                 architecture diagrams, contract-scoped error codes (
                 <code className="mono-num text-xs">#4001–#7022</code>), 17 core API routes (+ 3
@@ -1132,14 +1132,14 @@ export function DocsPage() {
         {/* Mobile/Tablet Search + Collapsible Section Selector (< lg) */}
         <div className="mb-5 space-y-2.5 lg:hidden">
           <div className="relative md:hidden">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search docs, #4019, #7021, routes..."
+              placeholder="Search docs..."
               aria-label="Search Meridian documentation"
-              className="h-10 w-full rounded-xl border border-slate-200 bg-white pr-9 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A] focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/15"
+              className="h-10 w-full rounded-xl border border-slate-200 bg-white pr-9 pl-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A] focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/15"
             />
             {searchQuery ? (
               <button

@@ -47,6 +47,7 @@ import {
 } from "../components/UiPrimitives";
 
 const BUFFER_PRESETS = ["2.00", "5.00", "10.00"] as const;
+const SUPPLY_PRESETS = ["1.00", "2.00", "5.00"] as const;
 
 function formatAgeSeconds(ageSecs: number): string {
   if (!Number.isFinite(ageSecs) || ageSecs < 0) return "—";
@@ -145,7 +146,6 @@ export function GrowPage() {
   // Action inputs
   const [bufferInput, setBufferInput] = useState<string>("5.00");
   const [supplyInput, setSupplyInput] = useState<string>("");
-  const [supplyInputTouched, setSupplyInputTouched] = useState<boolean>(false);
   const [supplyProgress, setSupplyProgress] = useState<string | null>(null);
   const [withdrawInput, setWithdrawInput] = useState<string>("1.00");
   const [busyAction, setBusyAction] = useState<
@@ -160,7 +160,6 @@ export function GrowPage() {
     if (noticeAccountRef.current !== currId) {
       setNotice(null);
       setSupplyInput("");
-      setSupplyInputTouched(false);
       setSupplyProgress(null);
       noticeAccountRef.current = currId;
     }
@@ -225,20 +224,12 @@ export function GrowPage() {
   const collateralRaw = BigInt(primaryPosition?.currentCollateral?.raw ?? "0");
   const excessRaw = usdcBalanceRaw > bufferRaw ? usdcBalanceRaw - bufferRaw : 0n;
 
-  // Auto-sync supply amount input to full current excess until user types a custom amount
-  useEffect(() => {
-    if (!supplyInputTouched) {
-      setSupplyInput(excessRaw > 0n ? formatStroopsShort(excessRaw) : "");
-    }
-  }, [excessRaw, supplyInputTouched]);
-
+  // Keep Supply input empty by default so users never accidentally supply their full balance
   const parsedCustomSupply = parseOptionalStroops(supplyInput);
   const effectiveSupplyStroops =
-    supplyInput.trim() === ""
-      ? excessRaw
-      : parsedCustomSupply !== null
-        ? parsedCustomSupply
-        : 0n;
+    parsedCustomSupply !== null && parsedCustomSupply > 0n
+      ? parsedCustomSupply
+      : 0n;
   const supplyExceedsBalance =
     parsedCustomSupply !== null && parsedCustomSupply > usdcBalanceRaw;
   const supplyInvalidFormat =
@@ -322,7 +313,6 @@ export function GrowPage() {
         txCategory: "yield",
       });
 
-      setSupplyInputTouched(false);
       setNotice({
         tone: "success",
         title: `Liquid Buffer Updated to ${fromStroops(stroops)} USDC`,
@@ -422,7 +412,7 @@ export function GrowPage() {
         txCategory: "yield",
       });
 
-      setSupplyInputTouched(false);
+      setSupplyInput("");
       setNotice({
         tone: "success",
         title: `Supplied ${amountDisplay} Circle USDC to Live XOXNO Lending`,
@@ -550,7 +540,7 @@ export function GrowPage() {
         txCategory: "yield",
       });
 
-      setSupplyInputTouched(false);
+      setSupplyInput("");
       setNotice({
         tone: "success",
         title: fullExit
@@ -735,48 +725,42 @@ export function GrowPage() {
                     type="text"
                     inputMode="decimal"
                     value={supplyInput}
-                    onChange={(e) => {
-                      setSupplyInputTouched(true);
-                      setSupplyInput(e.target.value);
-                    }}
-                    placeholder={excessRaw > 0n ? formatStroopsShort(excessRaw) : "0.00"}
+                    onChange={(e) => setSupplyInput(e.target.value)}
+                    placeholder="e.g. 2.00"
                     className="field mono-num"
                   />
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    {excessRaw > 0n ? (
+                    {SUPPLY_PRESETS.map((preset) => (
                       <button
+                        key={preset}
                         type="button"
-                        onClick={() => {
-                          setSupplyInputTouched(false);
-                          setSupplyInput(formatStroopsShort(excessRaw));
-                        }}
+                        onClick={() => setSupplyInput(preset)}
                         className={cx(
                           "rounded-full px-3 py-1 text-xs font-medium tabular-nums transition-colors",
-                          effectiveSupplyStroops === excessRaw && !supplyInvalidFormat
+                          supplyInput.trim() === preset
                             ? "bg-accent-soft text-accent"
                             : "bg-sunken text-muted hover:text-ink"
                         )}
                       >
-                        Excess ({excess.toFixed(2)})
+                        {preset}
                       </button>
-                    ) : null}
-                    {usdcBalanceRaw > 0n && usdcBalanceRaw !== excessRaw ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSupplyInputTouched(true);
-                          setSupplyInput(formatStroopsShort(usdcBalanceRaw));
-                        }}
-                        className={cx(
-                          "rounded-full px-3 py-1 text-xs font-medium tabular-nums transition-colors",
-                          effectiveSupplyStroops === usdcBalanceRaw && !supplyInvalidFormat
-                            ? "bg-accent-soft text-accent"
-                            : "bg-sunken text-muted hover:text-ink"
-                        )}
-                      >
-                        Max ({liquid.toFixed(2)})
-                      </button>
-                    ) : null}
+                    ))}
+                    <button
+                      type="button"
+                      disabled={excessRaw <= 0n}
+                      onClick={() => setSupplyInput(formatStroopsShort(excessRaw))}
+                      className={cx(
+                        "rounded-full px-3 py-1 text-xs font-medium tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-45",
+                        excessRaw > 0n &&
+                          supplyInput.trim() !== "" &&
+                          effectiveSupplyStroops === excessRaw &&
+                          !supplyInvalidFormat
+                          ? "bg-accent-soft text-accent"
+                          : "bg-sunken text-muted hover:text-ink"
+                      )}
+                    >
+                      {excessRaw > 0n ? `Excess (${excess.toFixed(2)})` : "Excess"}
+                    </button>
                   </div>
                 </div>
 
@@ -809,7 +793,7 @@ export function GrowPage() {
                 ) : (
                   <p className="text-xs leading-relaxed text-subtle">
                     {usdcBalanceRaw > 0n
-                      ? "All USDC is currently reserved by your buffer. Enter a custom amount above to adjust buffer and supply."
+                      ? "Enter an amount or pick a preset above (e.g. 2.00 USDC) to supply to XOXNO Lending."
                       : "Add Circle USDC to your Smart Account to start earning."}
                   </p>
                 )}
@@ -827,7 +811,7 @@ export function GrowPage() {
                       ? needsTwoStepBufferAdjust
                         ? `Adjust buffer & supply ${formatStroopsShort(effectiveSupplyStroops)} USDC`
                         : `Supply ${formatStroopsShort(effectiveSupplyStroops)} USDC`
-                      : "Nothing to supply"}
+                      : "Enter amount to supply"}
                 </Button>
                 <p
                   className={cx(

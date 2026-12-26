@@ -29,6 +29,7 @@ import {
   useMeridian,
 } from "../context/MeridianContext";
 import {
+  ActionToast,
   AddressPill,
   Button,
   Disclosure,
@@ -502,8 +503,10 @@ function AccountPanel({ onClose }: { onClose: () => void }) {
         </p>
       ) : null}
 
-      <p className="text-xs leading-relaxed text-subtle">
-        Testnet only. Keys are saved in this browser.
+      <p className="rounded-lg bg-warn-soft px-3 py-2 text-xs leading-relaxed text-muted">
+        <strong className="font-semibold text-ink">Testnet prototype:</strong> demo keys and JSON
+        backups are stored in plaintext in browser <code className="mono-num">localStorage</code>.
+        Never use real Mainnet funds.
       </p>
     </div>
   );
@@ -596,6 +599,7 @@ function AccountButton({ open, onToggle }: { open: boolean; onToggle: () => void
 
 export function Layout() {
   const { pathname } = useLocation();
+  const { globalNotice, dismissGlobalNotice } = useMeridian();
   const [accountOpen, setAccountOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
@@ -622,6 +626,7 @@ export function Layout() {
 
   return (
     <div className="min-h-screen bg-canvas text-ink">
+      <ActionToast notice={globalNotice} onDismiss={dismissGlobalNotice} />
       <aside className="hidden border-r border-line bg-surface lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:flex lg:w-[232px] lg:flex-col">
         <NavLink to="/" className="flex h-16 shrink-0 items-center px-5">
           <Logo />

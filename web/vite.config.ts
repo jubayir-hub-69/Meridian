@@ -28,7 +28,6 @@ export default defineConfig({
       "@stellar/stellar-sdk",
       "smart-account-kit",
       "@noble/post-quantum/ml-dsa.js",
-      "@stellar/varial-sdk",
       "qrcode",
     ],
   },
@@ -50,7 +49,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           "stellar-sdk": ["@stellar/stellar-sdk"],
-          "smart-account": ["smart-account-kit", "@stellar/varial-sdk"],
+          "smart-account": ["smart-account-kit"],
           "post-quantum": ["@noble/post-quantum/ml-dsa.js"],
           "react-vendor": ["react", "react-dom", "react-router-dom"],
         },

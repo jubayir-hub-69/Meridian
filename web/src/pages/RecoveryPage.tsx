@@ -28,8 +28,10 @@ import {
   buildRemoveContextRuleCall,
   buildUsdcTransferCall,
   contractExplorerUrl,
+  formatPasskeyError,
   fromStroops,
   generateMlDsa65Keypair,
+  isWebAuthnCancelError,
   isWebAuthnSupported,
   toStroops,
   type MlDsaKeypairHex,
@@ -168,6 +170,8 @@ export function RecoveryPage() {
     executeSmartAccountCall,
     refreshSummary,
     refreshSummaryAfterTx,
+    verifyRuleRemovedOnChain,
+    pushGlobalNotice,
     recordSessionTx,
   } = useMeridian();
 
@@ -215,6 +219,8 @@ export function RecoveryPage() {
   const [passkeyBusy, setPasskeyBusy] = useState<
     "create" | "connect" | "fund" | null
   >(null);
+  const passkeyBusyRef = useRef<"create" | "connect" | "fund" | null>(null);
+  passkeyBusyRef.current = passkeyBusy;
   const [passkeyStatus, setPasskeyStatus] = useState<string | null>(null);
   const [ruleView, setRuleView] = useState<"active" | "all">("active");
 
@@ -235,7 +241,9 @@ export function RecoveryPage() {
     const currId = activeAccount?.contractId ?? null;
     if (noticeAccountRef.current !== currId) {
       setNotice(null);
-      setPasskeyStatus(null);
+      if (passkeyBusyRef.current === null) {
+        setPasskeyStatus(null);
+      }
       setLastPqTransfer(null);
       setRotateConfirmOpen(false);
       setBackupDownloadedBeforeRotate(false);
@@ -579,23 +587,7 @@ export function RecoveryPage() {
     const ruleFromSummary =
       summary?.smartAccount.rules.find((r) => r.id === ruleId) ?? null;
 
-    try {
-      const call = buildRemoveContextRuleCall({
-        smartAccountId: activeAccount.contractId,
-        contextRuleId: ruleId,
-      });
-
-      const res = await executeSmartAccountCall({
-        contractId: call.contractId,
-        method: call.method,
-        args: call.args,
-        ruleId: 0,
-        txLabel: `Remove Smart Account Rule #${ruleId}`,
-        txCategory: "recovery",
-        skipSummaryRefresh: true,
-      });
-
-      // Clean up local ML-DSA / agent session references if they belonged to the removed rule
+    const cleanupRemovedRuleLocally = () => {
       const matchesActiveLocalMldsa =
         activeAccount.mldsaRuleId === ruleId ||
         Boolean(
@@ -636,7 +628,25 @@ export function RecoveryPage() {
       setRecentlyRemovedRuleIds((prev) =>
         prev.includes(ruleId) ? prev : [...prev, ruleId]
       );
+    };
 
+    try {
+      const call = buildRemoveContextRuleCall({
+        smartAccountId: activeAccount.contractId,
+        contextRuleId: ruleId,
+      });
+
+      const res = await executeSmartAccountCall({
+        contractId: call.contractId,
+        method: call.method,
+        args: call.args,
+        ruleId: 0,
+        txLabel: `Remove Smart Account Rule #${ruleId}`,
+        txCategory: "recovery",
+        skipSummaryRefresh: true,
+      });
+
+      cleanupRemovedRuleLocally();
       await refreshSummaryAfterTx(activeAccount.contractId, res.ledger);
 
       setNotice({
@@ -647,14 +657,27 @@ export function RecoveryPage() {
         explorerUrl: res.explorerUrl,
       });
     } catch (err) {
-      setNotice({
-        tone: "error",
-        title: `Failed to remove Rule #${ruleId}`,
-        message:
-          err instanceof Error
-            ? err.message
-            : "remove_context_rule failed on-chain.",
-      });
+      const confirmedGone = await verifyRuleRemovedOnChain(
+        ruleId,
+        activeAccount.contractId
+      );
+      if (confirmedGone) {
+        cleanupRemovedRuleLocally();
+        setNotice({
+          tone: "success",
+          title: `Rule #${ruleId} removed on-chain`,
+          message: `Verified on-chain that Rule #${ruleId} is no longer present on your smart account and refreshed your rules.`,
+        });
+      } else {
+        setNotice({
+          tone: "error",
+          title: `Failed to remove Rule #${ruleId}`,
+          message:
+            err instanceof Error
+              ? err.message
+              : "remove_context_rule failed on-chain.",
+        });
+      }
     } finally {
       setRemovingRuleId(null);
     }
@@ -769,7 +792,7 @@ export function RecoveryPage() {
       setNotice({
         tone: "success",
         title: "Post-Quantum Authorized Circle USDC Transfer Confirmed!",
-        message: `Authorized exclusively by a 3,309-byte FIPS-204 ML-DSA-65 signature (context "meridian-mldsa-v1") verified natively on Soroban Protocol 30 (CAP-87).`,
+        message: `Authorized exclusively by a 3,309-byte ML-DSA-65 signature (5,261-byte sigData incl. 1,952-byte public key; context "meridian-mldsa-v1") verified natively on Soroban Protocol 30 (CAP-87).`,
         txHash: res.hash,
         explorerUrl: res.explorerUrl,
       });
@@ -798,7 +821,7 @@ export function RecoveryPage() {
       const { account, deployTxHash, fundResult, fundWarning } =
         await createPasskeyAccount(passkeyName.trim() || "meridian-owner");
       noticeAccountRef.current = account.contractId;
-      setNotice({
+      pushGlobalNotice({
         tone: fundWarning ? "warning" : "success",
         title: fundWarning
           ? "Passkey Smart Account Deployed (Funding Pending)"
@@ -809,13 +832,14 @@ export function RecoveryPage() {
         txHash: deployTxHash,
       });
     } catch (err) {
+      const cancelled = isWebAuthnCancelError(err);
       setNotice({
         tone: "warning",
-        title: "Passkey creation not completed",
-        message:
-          err instanceof Error
-            ? err.message
-            : "WebAuthn prompt cancelled or unavailable in this browser.",
+        title: cancelled ? "Passkey cancelled" : "Passkey creation not completed",
+        message: formatPasskeyError(
+          err,
+          "Passkey creation could not be completed in this browser."
+        ),
       });
     } finally {
       setPasskeyStatus(null);
@@ -860,7 +884,8 @@ export function RecoveryPage() {
       const connected = await connectPasskeyAccount();
       if (connected) {
         noticeAccountRef.current = connected.contractId;
-        setNotice({
+        // Emit via global toast host in Layout so account-switch effects or navigation cannot dismiss it
+        pushGlobalNotice({
           tone: "success",
           title: "Passkey Verified & Connected",
           message: `Verified WebAuthn assertion and connected ${connected.contractId.slice(0, 8)}....`,
@@ -870,15 +895,15 @@ export function RecoveryPage() {
           tone: "warning",
           title: "No Passkey selected",
           message:
-            "No Passkey was returned by the authenticator dialog. Select a saved Passkey or create a new one.",
+            "No passkey was returned. Click 'Use an existing passkey' and choose a saved passkey, or create a new one first.",
         });
       }
     } catch (err) {
+      const cancelled = isWebAuthnCancelError(err);
       setNotice({
-        tone: "error",
-        title: "Passkey verification failed",
-        message:
-          err instanceof Error ? err.message : "Could not verify Passkey.",
+        tone: cancelled ? "warning" : "error",
+        title: cancelled ? "Passkey cancelled" : "Passkey verification failed",
+        message: formatPasskeyError(err, "Could not verify Passkey."),
       });
     } finally {
       setPasskeyStatus(null);
@@ -906,6 +931,17 @@ export function RecoveryPage() {
       activeUsdcBalanceRaw === 0n
   );
 
+  const rule0 = useMemo(() => rules.find((r) => r.id === 0) ?? null, [rules]);
+  const isRule0Passkey = Boolean(
+    rule0
+      ? rule0.category === "passkey_owner" ||
+          rule0.signers.some((s) => s.role === "passkey")
+      : activeAccount?.mode === "passkey"
+  );
+  const rule0SignerClause = isRule0Passkey
+    ? "while Rule #0 remains Passkey (secp256r1)"
+    : "while Rule #0 remains Ed25519";
+
   const step1Done = Boolean(mldsaKeypair);
   const step2Done = step1Done && isLocalKeyRegisteredOnChain;
   const step3Done = Boolean(lastPqTransfer);
@@ -914,7 +950,7 @@ export function RecoveryPage() {
     <div className="space-y-5">
       <PageHeader
         title="Security"
-        subtitle="Manage who can sign for your smart account, and register a CAP-87 ML-DSA-65 post-quantum signing rule alongside Rule #0."
+        subtitle="Manage smart-account signers, passkeys, and ML-DSA-65 post-quantum recovery."
         badge={
           summary?.smartAccount.hasPqRecoverySigner ? (
             <StatusBadge variant="emerald" dot>
@@ -952,7 +988,7 @@ export function RecoveryPage() {
         <div className="min-w-0 lg:col-span-7">
           <Card
             title="Post-quantum signer (ML-DSA-65)"
-            subtitle="Registers a second CAP-87 post-quantum signing rule alongside Rule #0 — proves native Protocol 30 ML-DSA verification (not standalone quantum protection while Rule #0 remains Ed25519)."
+            subtitle={`Adds a CAP-87 post-quantum signing rule alongside Rule #0 — proves native Protocol 30 ML-DSA-65 verification (not standalone quantum protection ${rule0SignerClause}).`}
           >
             <ol className="pt-1">
               <Step
@@ -1094,9 +1130,8 @@ export function RecoveryPage() {
                     </summary>
                     <div className="mt-2 space-y-2 rounded-xl bg-sunken p-3 text-xs">
                       <p className="text-subtle">
-                        Public key {mldsaKeypair.publicKeyBytes.toLocaleString()} B · signature{" "}
-                        {mldsaKeypair.signatureBytes.toLocaleString()} B · context “
-                        {new TextDecoder().decode(MLDSA_CONTEXT)}”
+                        3,309-byte ML-DSA-65 signature (5,261-byte sigData incl. 1,952-byte public
+                        key) · context “{new TextDecoder().decode(MLDSA_CONTEXT)}”
                       </p>
                       <div className="flex items-start gap-2">
                         <p className="mono-num min-w-0 flex-1 break-all text-ink">
@@ -1309,6 +1344,10 @@ export function RecoveryPage() {
               >
                 Use an existing passkey
               </Button>
+              <p className="text-xs leading-relaxed text-subtle">
+                Passkeys are bound to this site&apos;s domain. If you haven&apos;t created one on
+                this site yet, create a new passkey first.
+              </p>
               {showPasskeyTopUp ? (
                 <Button
                   variant="emerald"
@@ -1330,11 +1369,11 @@ export function RecoveryPage() {
                   {passkeyStatus}
                 </p>
               ) : null}
-              <p className="text-xs text-subtle">
-                {webAuthnSupported
-                  ? "A new account is added alongside your others and funded with 15 test USDC."
-                  : "This browser doesn't support passkeys."}
-              </p>
+              {!webAuthnSupported ? (
+                <p className="text-xs text-subtle">
+                  This browser doesn&apos;t support passkeys.
+                </p>
+              ) : null}
             </form>
           </Card>
         </div>
@@ -1563,14 +1602,27 @@ export function RecoveryPage() {
         )}
       </Card>
 
+      <div
+        role="note"
+        className="flex items-start gap-2.5 rounded-xl bg-warn-soft px-4 py-3 text-xs leading-relaxed text-muted"
+      >
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warn" />
+        <p>
+          <strong className="font-semibold text-ink">Testnet prototype:</strong> demo keys and
+          JSON backups are stored in plaintext in browser{" "}
+          <code className="mono-num">localStorage</code>. Never use real Mainnet funds.
+        </p>
+      </div>
+
       <Disclosure
         title="Backup & restore"
         meta={activeAccount ? "Testnet JSON" : "Restore file"}
       >
         <div className="space-y-3">
           <p className="text-[13px] leading-relaxed text-muted">
-            Your Testnet keys are stored only in this browser. Download a JSON backup before
-            clearing browser storage or rotating keys, or restore an existing Testnet backup file.
+            Testnet prototype: demo keys and JSON backups are stored in plaintext in browser{" "}
+            <code className="mono-num">localStorage</code>. Download a backup before clearing
+            storage or rotating keys. Never use real Mainnet funds.
           </p>
           <div className="flex flex-wrap items-center gap-2.5">
             <Button
@@ -1600,8 +1652,8 @@ export function RecoveryPage() {
             />
           </div>
           <p className="text-xs text-subtle">
-            Stellar Testnet only. Backups include local Ed25519, ML-DSA-65, and agent session keys
-            saved for the active account.
+            Backups include local Ed25519, ML-DSA-65, and agent session keys saved for the active
+            Testnet account.
           </p>
         </div>
       </Disclosure>

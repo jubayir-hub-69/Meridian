@@ -66,9 +66,9 @@ const HONEST_STATUS_MATRIX: HonestStatusRow[] = [
     capability: "Protocol 30 CAP-87 ML-DSA-65 Post-Quantum Recovery",
     status: "Working on Testnet",
     mechanism:
-      "MeridianMlDsaVerifier (sha256(pk) + 5,261B proof, context meridian-mldsa-v1) + safe rotation & rule removal",
+      "MeridianMlDsaVerifier (sha256(pk) + 3,309-byte ML-DSA-65 signature / 5,261-byte sigData incl. 1,952-byte public key, context meridian-mldsa-v1) + safe rotation & rule removal",
     notes:
-      "Registers a CAP-87 post-quantum signing rule alongside Rule #0 (proves native Protocol 30 ML-DSA-65 verification on live USDC transfers; Rule #0 remains Ed25519 unless removed/replaced).",
+      "Registers a CAP-87 post-quantum signing rule alongside Rule #0 (proves native Protocol 30 ML-DSA-65 verification on live USDC transfers; Rule #0 remains Ed25519 or Passkey (secp256r1) unless removed/replaced).",
   },
   {
     capability: "x402-Compatible Zero-Event Agent Spending Policy",
@@ -357,8 +357,10 @@ export function ProofPage() {
         title="Deployed contracts"
         subtitle={
           proof && localVerifiedCount < totalContracts
-            ? "Local .wasm build artifacts were not compared by the server; run `stellar contract build` locally to verify byte-for-byte."
-            : undefined
+            ? "Published under Stellar Registry unverified/meridian-* (self-published manifest). Hosted Docker omits Rust target/, so live Render shows On-chain (manifest matched · local build not compared); local/CI builds verify local .wasm bytes directly."
+            : proof
+              ? "Published under Stellar Registry unverified/meridian-* (self-published manifest). Local .wasm bytes matched on-chain hashes directly."
+              : undefined
         }
         padding="none"
         headerAction={
@@ -583,8 +585,17 @@ export function ProofPage() {
               </DetailRow>
             ) : null}
           </div>
-          <p className="mt-3 text-xs text-subtle">Verify locally</p>
-          <pre className="meridian-scroll mt-1 overflow-x-auto rounded-lg bg-sunken px-3 py-2 text-xs text-ink">
+          <p className="mt-3 text-xs leading-relaxed text-subtle">
+            Registry entries use <code className="mono-num">unverified/meridian-*</code>{" "}
+            (self-published manifest). Hosted Docker omits <code className="mono-num">target/</code>{" "}
+            to stay lean, so live Render reports{" "}
+            <span className="font-medium text-muted">
+              On-chain (manifest matched · local build not compared)
+            </span>
+            ; run locally or in CI to compare compiled <code className="mono-num">.wasm</code> bytes
+            directly:
+          </p>
+          <pre className="meridian-scroll mt-1.5 overflow-x-auto rounded-lg bg-sunken px-3 py-2 text-xs text-ink">
             {proof.sep58.reproducibleCommand}
           </pre>
         </Disclosure>

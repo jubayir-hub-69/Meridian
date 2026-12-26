@@ -130,7 +130,7 @@ const TOUR_STEPS: TourDefinition[] = [
     id: 7,
     title: "CAP-87 ML-DSA-65 Post-Quantum Recovery Transfer",
     plainSummary: "Register a browser ML-DSA-65 keypair and move 0.50 USDC signed only by ML-DSA-65.",
-    proDetail: "MeridianMlDsaVerifier (FIPS-204, 5,261B proof).",
+    proDetail: "MeridianMlDsaVerifier (3,309-byte ML-DSA-65 signature / 5,261-byte sigData incl. 1,952-byte public key).",
   },
 ];
 
@@ -159,6 +159,26 @@ interface Step2Checkpoint {
   payTxHash?: string;
   payExplorerUrl?: string;
   payClient?: string;
+}
+
+interface TourAccounting {
+  startUsdc: number | null;
+  invoiceUsdc: number;
+  swapUsdc: number;
+  x402Usdc: number;
+  mldsaUsdc: number;
+  endUsdc: number | null;
+}
+
+function emptyAccounting(): TourAccounting {
+  return {
+    startUsdc: null,
+    invoiceUsdc: 0,
+    swapUsdc: 0,
+    x402Usdc: 0,
+    mldsaUsdc: 0,
+    endUsdc: null,
+  };
 }
 
 interface TourRunContext {
@@ -277,6 +297,9 @@ export function TourPage() {
   } = useMeridian();
 
   const [steps, setSteps] = useState<Record<number, StepState>>(() => emptySteps());
+  const [tourAccounting, setTourAccounting] = useState<TourAccounting>(() =>
+    emptyAccounting()
+  );
   const [runningAll, setRunningAll] = useState(false);
   const [activeStepId, setActiveStepId] = useState<number | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
@@ -456,7 +479,17 @@ export function TourPage() {
             });
           }
 
-          await refreshSummary(activeAccount.contractId);
+          const step1Sum = await refreshSummary(activeAccount.contractId);
+          const recordedStart =
+            step1Sum?.balances.USDC.amount ?? Number(finalUsdcStr);
+          setTourAccounting({
+            startUsdc: Number.isFinite(recordedStart) ? recordedStart : null,
+            invoiceUsdc: 0,
+            swapUsdc: 0,
+            x402Usdc: 0,
+            mldsaUsdc: 0,
+            endUsdc: null,
+          });
 
           patchStep(1, {
             status: "passed",
@@ -537,7 +570,20 @@ export function TourPage() {
           createdAt: new Date().toISOString(),
           deployTxHash: deployed.txHash,
         });
-        await refreshSummary(deployed.contractId);
+        const step1FreshSum = await refreshSummary(deployed.contractId);
+        const recordedFreshStart =
+          step1FreshSum?.balances.USDC.amount ??
+          Number(funded.balanceUsdc || funded.usdcAmount);
+        setTourAccounting({
+          startUsdc: Number.isFinite(recordedFreshStart)
+            ? recordedFreshStart
+            : null,
+          invoiceUsdc: 0,
+          swapUsdc: 0,
+          x402Usdc: 0,
+          mldsaUsdc: 0,
+          endUsdc: null,
+        });
 
         patchStep(1, {
           status: "passed",
@@ -758,6 +804,10 @@ export function TourPage() {
             cp.payTxHash = remotePay.transferTxHash;
             cp.payExplorerUrl = remotePay.explorerUrl;
             cp.payClient = remotePay.clientPublicKey;
+            const paidNum = Number(remotePay.amountUsdc || "0.20");
+            if (Number.isFinite(paidNum) && paidNum > 0) {
+              setTourAccounting((prev) => ({ ...prev, invoiceUsdc: paidNum }));
+            }
             recordSessionTx({
               hash: remotePay.transferTxHash,
               explorerUrl: remotePay.explorerUrl,
@@ -1106,6 +1156,7 @@ export function TourPage() {
           ledger: swapRes.ledger,
           sponsorMode: swapRes.sponsorMode,
         });
+        setTourAccounting((prev) => ({ ...prev, swapUsdc: 0.01 }));
         await refreshSummary(smartAccountId);
         window.setTimeout(() => void refreshSummary(smartAccountId), 2000);
 
@@ -1270,6 +1321,10 @@ export function TourPage() {
           step: "Step 5",
           sponsorMode: fxPay.facilitatorMode,
         });
+        const x402PaidNum = Number(fxPay.amountUsdc || "0.01");
+        if (Number.isFinite(x402PaidNum) && x402PaidNum > 0) {
+          setTourAccounting((prev) => ({ ...prev, x402Usdc: x402PaidNum }));
+        }
 
         patchStep(5, {
           substatus:
@@ -1523,7 +1578,7 @@ export function TourPage() {
 
         patchStep(7, {
           substatus:
-            "Signing & submitting 0.50 Circle USDC transfer authorized ONLY by 3,309B ML-DSA-65 signature...",
+            "Signing & submitting 0.50 Circle USDC transfer authorized ONLY by 3,309-byte ML-DSA-65 signature (5,261-byte sigData incl. 1,952-byte public key)...",
         });
         const transferSpec = buildUsdcTransferCall({
           from: smartAccountId,
@@ -1553,8 +1608,22 @@ export function TourPage() {
           ledger: pqTransferRes.ledger,
           sponsorMode: pqTransferRes.sponsorMode,
         });
-        await refreshSummary(smartAccountId);
-        window.setTimeout(() => void refreshSummary(smartAccountId), 2000);
+        const finalSum = await refreshSummary(smartAccountId);
+        setTourAccounting((prev) => ({
+          ...prev,
+          mldsaUsdc: 0.5,
+          endUsdc: finalSum?.balances.USDC.amount ?? prev.endUsdc,
+        }));
+        window.setTimeout(() => {
+          void refreshSummary(smartAccountId).then((laterSum) => {
+            if (laterSum) {
+              setTourAccounting((prev) => ({
+                ...prev,
+                endUsdc: laterSum.balances.USDC.amount,
+              }));
+            }
+          });
+        }, 2000);
 
         patchStep(7, {
           status: "passed",
@@ -1578,7 +1647,7 @@ export function TourPage() {
           ],
           badges: [
             { label: "FIPS-204 ML-DSA-65 Verified", variant: "emerald" },
-            { label: "5,261B Proof · CAP-87", variant: "indigo" },
+            { label: "3,309B Sig · 5,261B sigData · CAP-87", variant: "indigo" },
           ],
         });
         return true;
@@ -1625,6 +1694,7 @@ export function TourPage() {
   const handleResetTour = () => {
     if (runningAll || activeStepId !== null) return;
     setSteps(emptySteps());
+    setTourAccounting(emptyAccounting());
     setBannerError(null);
     // Clear Step 2 checkpoints and run context so the next run creates a fresh invoice cleanly
     runCtxRef.current =
@@ -1653,6 +1723,20 @@ export function TourPage() {
     activeTourAccountId &&
     !(hasActiveEd25519 && deployFreshForRun && steps[1].status !== "passed");
   const allPassed = passedCount === TOUR_STEPS.length;
+
+  const expectedReconciledUsdc =
+    tourAccounting.startUsdc !== null
+      ? tourAccounting.startUsdc +
+        tourAccounting.invoiceUsdc -
+        tourAccounting.swapUsdc -
+        tourAccounting.x402Usdc -
+        tourAccounting.mldsaUsdc
+      : null;
+  const liveEndUsdc = activeUsdcBalance ?? tourAccounting.endUsdc;
+  const rpcBalanceMatches =
+    expectedReconciledUsdc !== null &&
+    liveEndUsdc !== null &&
+    Math.abs(liveEndUsdc - expectedReconciledUsdc) < 0.005;
 
   return (
     <div className="space-y-5">
@@ -1733,22 +1817,26 @@ export function TourPage() {
         </div>
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-[13px] text-subtle">
-          <label className="flex items-center gap-2 select-none">
+          <label className="flex items-start gap-2 select-none">
             <input
               type="checkbox"
               checked={hasActiveEd25519 ? deployFreshForRun : true}
               disabled={!hasActiveEd25519 || isBusy || steps[1].status === "passed"}
               onChange={(e) => setDeployFreshForRun(e.target.checked)}
-              className="h-4 w-4 rounded"
+              className="mt-0.5 h-4 w-4 shrink-0 rounded"
             />
             <span>
-              Use a brand-new account
-              <span className="block text-xs">
+              <span className="font-medium text-ink">
                 {!hasActiveEd25519
-                  ? "No test account connected, so one will be created."
+                  ? "Create a fresh account for this tour (no existing account connected)"
+                  : "Create a fresh account instead of reusing the connected account"}
+              </span>
+              <span className="block text-xs text-subtle">
+                {!hasActiveEd25519
+                  ? "Step 1 deploys a gasless 0-XLM Smart Account and funds it with 15 USDC."
                   : deployFreshForRun
-                    ? "Added to your saved accounts."
-                    : `Reuses your account${activeUsdcBalance !== null ? ` (${activeUsdcBalance.toFixed(2)} USDC)` : ""}, tops up below 12 USDC.`}
+                    ? "New account will be created and added to your saved accounts."
+                    : `Reusing your connected account${activeUsdcBalance !== null ? ` (${activeUsdcBalance.toFixed(2)} USDC)` : ""}; tops up if below 12 USDC.`}
               </span>
             </span>
           </label>
@@ -1762,14 +1850,33 @@ export function TourPage() {
         </div>
 
         <Expander open={allPassed}>
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-ok-soft px-4 py-3 text-[13px] text-ink">
-            <span className="flex items-center gap-2 font-medium">
-              <ShieldCheck className="h-4 w-4 text-ok" />
-              All seven proofs passed live on Stellar Testnet.
-            </span>
-            <Link to="/proof" className="link">
-              See the proof manifest
-            </Link>
+          <div className="mt-4 space-y-2 rounded-xl bg-ok-soft px-4 py-3 text-[13px] text-ink">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="flex items-center gap-2 font-medium">
+                <ShieldCheck className="h-4 w-4 text-ok" />
+                All seven proofs passed live on Stellar Testnet.
+              </span>
+              <Link to="/proof" className="link">
+                See the proof manifest
+              </Link>
+            </div>
+            {tourAccounting.startUsdc !== null && expectedReconciledUsdc !== null ? (
+              <p className="mono-num border-t border-line/50 pt-2 text-xs leading-relaxed text-muted">
+                Start {tourAccounting.startUsdc.toFixed(2)} + Invoice{" "}
+                {tourAccounting.invoiceUsdc.toFixed(2)} − Swap{" "}
+                {tourAccounting.swapUsdc.toFixed(2)} − x402{" "}
+                {tourAccounting.x402Usdc.toFixed(2)} − ML-DSA{" "}
+                {tourAccounting.mldsaUsdc.toFixed(2)} ={" "}
+                <strong className="font-semibold text-ink">
+                  {expectedReconciledUsdc.toFixed(2)} USDC
+                </strong>
+                {liveEndUsdc !== null
+                  ? rpcBalanceMatches
+                    ? ` (matches live RPC balance: ${liveEndUsdc.toFixed(2)} USDC)`
+                    : ` (live RPC balance: ${liveEndUsdc.toFixed(2)} USDC)`
+                  : ""}
+              </p>
+            ) : null}
           </div>
         </Expander>
       </Card>

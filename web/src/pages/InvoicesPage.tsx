@@ -560,7 +560,7 @@ export function InvoicesPage() {
     <div className="space-y-5">
       <PageHeader
         title="Receive"
-        subtitle="Request USDC with a unique CAP-84 W… address and SEP-7 QR. External wallet support for W… varies on Testnet; verified live via direct SAC transfer."
+        subtitle="Request USDC via a CAP-84 MuxedContract (W... address — smart-account address embedding a 64-bit invoice ID) and SEP-7 QR."
         actions={
           activeAccount ? (
             <>
@@ -979,7 +979,7 @@ export function InvoicesPage() {
 
                                   {!detected && !remotePayment ? (
                                     <p className="text-xs text-subtle">
-                                      A disclosed Testnet wallet sends real Testnet USDC directly to this W… address.
+                                      A disclosed Testnet wallet sends real Testnet USDC directly to this W... address.
                                     </p>
                                   ) : null}
 

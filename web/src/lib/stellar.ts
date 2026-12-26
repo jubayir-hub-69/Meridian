@@ -693,6 +693,55 @@ export function isWebAuthnSupported(): boolean {
   );
 }
 
+export const PASSKEY_CANCELLED_MESSAGE = "Passkey cancelled — nothing was sent.";
+
+export function isWebAuthnCancelError(err: unknown): boolean {
+  if (!err) return false;
+  const errObj = err as {
+    name?: unknown;
+    message?: unknown;
+    cause?: { name?: unknown; message?: unknown };
+  };
+  const name = typeof errObj.name === "string" ? errObj.name : "";
+  const causeName =
+    errObj.cause && typeof errObj.cause.name === "string"
+      ? errObj.cause.name
+      : "";
+  if (
+    name === "NotAllowedError" ||
+    name === "AbortError" ||
+    causeName === "NotAllowedError" ||
+    causeName === "AbortError"
+  ) {
+    return true;
+  }
+  const msg =
+    typeof errObj.message === "string"
+      ? errObj.message
+      : err instanceof Error
+        ? err.message
+        : String(err);
+  const causeMsg =
+    errObj.cause && typeof errObj.cause.message === "string"
+      ? errObj.cause.message
+      : "";
+  const combined = `${msg} ${causeMsg}`;
+  return /abort signal|aborted|notallowed|not allowed|cancelled|canceled|timed out/i.test(
+    combined
+  );
+}
+
+export function formatPasskeyError(err: unknown, fallback = "Passkey request failed."): string {
+  if (isWebAuthnCancelError(err)) {
+    return PASSKEY_CANCELLED_MESSAGE;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  if (/schema-2 birth claim|indexer|no immutable birth claim/i.test(msg)) {
+    return "This passkey wasn't created in this browser's local storage (no external indexer is configured). Switch to a saved passkey in the Account menu, or create a new passkey account first.";
+  }
+  return msg || fallback;
+}
+
 export interface DeployPasskeyResult {
   contractId: string;
   credentialId: string;
@@ -715,10 +764,18 @@ export async function deployPasskeySmartAccount(
     );
   }
   const kit = getSmartAccountKit(contracts);
-  const res = await kit.createWallet("Meridian", userName, {
-    autoSubmit: true,
-    forceMethod: "relayer",
-  });
+  let res;
+  try {
+    res = await kit.createWallet("Meridian", userName, {
+      autoSubmit: true,
+      forceMethod: "relayer",
+    });
+  } catch (err) {
+    if (isWebAuthnCancelError(err)) {
+      throw new Error(PASSKEY_CANCELLED_MESSAGE);
+    }
+    throw new Error(formatPasskeyError(err, "Passkey creation failed."));
+  }
 
   if (!res.submitResult?.success) {
     const errMsg =
@@ -766,22 +823,16 @@ export async function connectPasskeySmartAccount(
       credentialId: connected.credentialId,
     };
   } catch (err) {
-    const name = err instanceof Error ? err.name : "";
+    if (isWebAuthnCancelError(err)) {
+      throw new Error(PASSKEY_CANCELLED_MESSAGE);
+    }
     const msg = err instanceof Error ? err.message : String(err);
-    if (name === "NotAllowedError" || /notallowed|cancelled|canceled|timed out/i.test(msg)) {
-      throw new Error(
-        "Passkey verification prompt was cancelled or timed out. Click 'Connect Existing Passkey' and approve the browser/OS biometric or PIN dialog."
-      );
-    }
-    if (name === "AbortError") {
-      throw new Error("Passkey authentication request was aborted. Please retry.");
-    }
     if (/schema-2 birth claim|indexer|no immutable birth claim/i.test(msg)) {
       throw new Error(
-        "This Passkey's deployment metadata was not found in this browser's local storage (no external SmartAccountKit indexer is configured). Switch to a saved Passkey in the topbar Account Switcher or create a new Passkey Smart Account in this browser."
+        "This passkey's deployment metadata was not found in this browser's local storage (no external SmartAccountKit indexer is configured). Switch to a saved passkey in the Account menu, or click 'Use an existing passkey' with a passkey created on this site."
       );
     }
-    throw err;
+    throw new Error(formatPasskeyError(err, "Passkey verification failed."));
   }
 }
 
@@ -913,18 +964,25 @@ export async function invokeFromSmartAccount(
 
       if (signerType === "passkey") {
         const kit = getSmartAccountKit(contracts);
-        if (!kit.isConnected || kit.contractId !== params.smartAccountId) {
-          await kit.connectWallet({
-            contractId: params.smartAccountId,
+        try {
+          if (!kit.isConnected || kit.contractId !== params.smartAccountId) {
+            await kit.connectWallet({
+              contractId: params.smartAccountId,
+              credentialId: params.passkeyCredentialId,
+            });
+          }
+          const signedBase64 = await kit.signAuthEntry(entry.toXdr("base64"), {
             credentialId: params.passkeyCredentialId,
+            expiration: validUntil,
+            contextRuleIds,
           });
+          return xdr.SorobanAuthorizationEntry.fromXdr(signedBase64, "base64");
+        } catch (err) {
+          if (isWebAuthnCancelError(err)) {
+            throw new Error(PASSKEY_CANCELLED_MESSAGE);
+          }
+          throw new Error(formatPasskeyError(err, "Passkey signing failed."));
         }
-        const signedBase64 = await kit.signAuthEntry(entry.toXdr("base64"), {
-          credentialId: params.passkeyCredentialId,
-          expiration: validUntil,
-          contextRuleIds,
-        });
-        return xdr.SorobanAuthorizationEntry.fromXdr(signedBase64, "base64");
       }
 
       if (signerType === "mldsa") {
@@ -1051,6 +1109,62 @@ export async function invokeFromSmartAccount(
     ledger: relayRes.ledger ?? txDetails.ledger,
     returnValue: txDetails.returnValue,
     sponsorMode: relayRes.sponsorMode,
+  };
+}
+
+/**
+ * Runs a live, read-only Soroban RPC recording simulation for a contract call
+ * without requiring a signing account (used for fail-closed guard demos such as `#7021`).
+ */
+export async function simulateContractCall(params: {
+  contractId: string;
+  method: string;
+  args: xdr.ScVal[];
+  contracts?: MeridianContracts;
+}): Promise<SmartAccountInvokeResult> {
+  const contracts = params.contracts ?? STELLAR_TESTNET_DEFAULTS;
+  const rpcServer = createRpcServer(contracts);
+  const hostFunc = xdr.HostFunction.hostFunctionTypeInvokeContract(
+    new xdr.InvokeContractArgs({
+      contractAddress: Address.fromString(params.contractId).toScAddress(),
+      functionName: params.method,
+      args: params.args,
+    })
+  );
+  const dummyAccount = new Account(DUMMY_SIM_SOURCE, "0");
+  const simTx = new TransactionBuilder(dummyAccount, {
+    fee: BASE_FEE,
+    networkPassphrase: contracts.networkPassphrase,
+  })
+    .addOperation(Operation.invokeHostFunction({ func: hostFunc, auth: [] }))
+    .setTimeout(60)
+    .build();
+
+  const recorded = await rpcServer.simulateTransaction(simTx);
+  if (!rpc.Api.isSimulationSuccess(recorded)) {
+    const diag = extractSimulationDiagnostics(recorded);
+    return {
+      ok: false,
+      hash: "",
+      explorerUrl: "",
+      returnValue: null,
+      sponsorMode: "simulation",
+      simulatedOnly: true,
+      simulationError: diag.summary,
+      contractErrorCode: diag.contractErrorCode,
+      diagnostics: diag.diagnostics,
+    };
+  }
+
+  return {
+    ok: true,
+    hash: "",
+    explorerUrl: "",
+    returnValue: recorded.result?.retval
+      ? scValToNative(recorded.result.retval)
+      : null,
+    sponsorMode: "simulation",
+    simulatedOnly: true,
   };
 }
 

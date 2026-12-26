@@ -883,47 +883,90 @@ export interface X402AgentPayResponse {
 // Core Fetch Helpers
 // ============================================================================
 
+const TRANSIENT_HTTP_STATUSES = new Set([502, 503, 504]);
+const MAX_TRANSIENT_RETRIES = 2;
+const RETRY_BASE_DELAY_MS = 1000;
+
+function isSafeToRetryRequest(path: string, method: string): boolean {
+  if (method === "GET") return true;
+  return /^\/api\/relayer(?:\/|\?|$)/.test(path);
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function fetchJson<T>(
   path: string,
   options: RequestInit = {},
   { acceptStatuses }: { acceptStatuses?: number[] } = {}
 ): Promise<T> {
-  const res = await fetch(path, {
-    ...options,
-    headers: {
-      Accept: "application/json",
-      ...(options.body ? { "Content-Type": "application/json" } : {}),
-      ...(options.headers ?? {}),
-    },
-  });
+  const method = (options.method ?? "GET").toUpperCase();
+  const canRetry = isSafeToRetryRequest(path, method);
+  const maxAttempts = canRetry ? MAX_TRANSIENT_RETRIES + 1 : 1;
 
-  const text = await res.text();
-  let parsed: Record<string, unknown> | null = null;
-  if (text) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    let res: Response;
     try {
-      parsed = JSON.parse(text) as Record<string, unknown>;
-    } catch {
-      parsed = null;
+      res = await fetch(path, {
+        ...options,
+        headers: {
+          Accept: "application/json",
+          ...(options.body ? { "Content-Type": "application/json" } : {}),
+          ...(options.headers ?? {}),
+        },
+      });
+    } catch (err) {
+      if (canRetry && attempt < maxAttempts && err instanceof TypeError) {
+        await delayMs(RETRY_BASE_DELAY_MS * attempt);
+        continue;
+      }
+      throw err;
     }
+
+    const text = await res.text();
+    let parsed: Record<string, unknown> | null = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = null;
+      }
+    }
+
+    const isAccepted = res.ok || Boolean(acceptStatuses?.includes(res.status));
+    if (!isAccepted) {
+      if (
+        canRetry &&
+        attempt < maxAttempts &&
+        TRANSIENT_HTTP_STATUSES.has(res.status)
+      ) {
+        await delayMs(RETRY_BASE_DELAY_MS * attempt);
+        continue;
+      }
+
+      const errMsg =
+        (typeof parsed?.error === "string" && parsed.error) ||
+        (typeof parsed?.message === "string" && parsed.message) ||
+        `Request failed (${res.status} ${res.statusText})`;
+      const errCode =
+        (typeof parsed?.code === "string" && parsed.code) ||
+        (typeof parsed?.errorCode === "string" && parsed.errorCode) ||
+        `HTTP_${res.status}`;
+      throw new ApiError(errMsg, res.status, errCode, parsed);
+    }
+
+    if (parsed === null) {
+      throw new ApiError(
+        `Unexpected non-JSON response from ${path}`,
+        res.status,
+        "INVALID_JSON"
+      );
+    }
+    return parsed as unknown as T;
   }
 
-  const isAccepted = res.ok || Boolean(acceptStatuses?.includes(res.status));
-  if (!isAccepted) {
-    const errMsg =
-      (typeof parsed?.error === "string" && parsed.error) ||
-      (typeof parsed?.message === "string" && parsed.message) ||
-      `Request failed (${res.status} ${res.statusText})`;
-    const errCode =
-      (typeof parsed?.code === "string" && parsed.code) ||
-      (typeof parsed?.errorCode === "string" && parsed.errorCode) ||
-      `HTTP_${res.status}`;
-    throw new ApiError(errMsg, res.status, errCode, parsed);
-  }
-
-  if (parsed === null) {
-    throw new ApiError(`Unexpected non-JSON response from ${path}`, res.status, "INVALID_JSON");
-  }
-  return parsed as unknown as T;
+  throw new ApiError(`Request to ${path} failed after retries`, 503, "RETRY_EXHAUSTED");
 }
 
 // ============================================================================

@@ -16,10 +16,12 @@ import {
   type SoroswapPoolInfo,
 } from "../lib/api";
 import {
+  DUMMY_SIM_SOURCE,
   accountExplorerUrl,
   buildSwapAndPayCall,
   contractExplorerUrl,
   fromStroops,
+  simulateContractCall,
   toStroops,
 } from "../lib/stellar";
 import { useMeridian } from "../context/MeridianContext";
@@ -419,10 +421,10 @@ export function PayPage() {
     options?: { allowDefaultSimRecipient?: boolean }
   ): { target: string; amountStroops: bigint } | null => {
     let target = recipient.trim();
-    if (!target && options?.allowDefaultSimRecipient && activeAccount) {
+    if (!target && options?.allowDefaultSimRecipient) {
       // Read-only #7021 refusal simulation aborts on OracleGuard/AMM pre-quote before moving funds,
       // so users can verify fail-closed refusal immediately without provisioning a supplier first.
-      target = activeAccount.contractId;
+      target = activeAccount?.contractId ?? DUMMY_SIM_SOURCE;
     }
     if (
       !target ||
@@ -455,17 +457,17 @@ export function PayPage() {
   };
 
   const handleTestSkewedPoolRefusal = async () => {
-    if (!activeAccount || !canSign) return;
     const validated = validateInputs({ allowDefaultSimRecipient: true });
     if (!validated) return;
 
+    const simPayer = activeAccount?.contractId ?? DUMMY_SIM_SOURCE;
     setTestingRefusal(true);
     setNotice(null);
     setRefusalProof(null);
 
     try {
       const call = buildSwapAndPayCall({
-        smartAccountId: activeAccount.contractId,
+        smartAccountId: simPayer,
         recipient: validated.target,
         amountInStroops: validated.amountStroops,
         maxSlippageBps: slippageBps,
@@ -473,15 +475,22 @@ export function PayPage() {
         contracts,
       });
 
-      const res = await executeSmartAccountCall({
-        contractId: call.contractId,
-        method: call.method,
-        args: call.args,
-        simulateOnly: true,
-        cpuLeeway: 2_000_000,
-        txLabel: "Test Fail-Closed Skewed Pool Refusal (#7021)",
-        txCategory: "swap",
-      });
+      const res = canSign
+        ? await executeSmartAccountCall({
+            contractId: call.contractId,
+            method: call.method,
+            args: call.args,
+            simulateOnly: true,
+            cpuLeeway: 2_000_000,
+            txLabel: "Test Fail-Closed Skewed Pool Refusal (#7021)",
+            txCategory: "swap",
+          })
+        : await simulateContractCall({
+            contractId: call.contractId,
+            method: call.method,
+            args: call.args,
+            contracts,
+          });
 
       if (!res.ok) {
         const code = res.contractErrorCode ?? null;
@@ -497,7 +506,7 @@ export function PayPage() {
           errorLabel,
           rawSummary:
             res.simulationError ||
-            "MeridianDeFiRouter refused distorted Soroswap AMM pool fail-closed.",
+            "MeridianDeFiRouter refused distorted Soroswap AMM pool fail-closed (#7021 SwapPriceGuardRefused).",
           diagnostics: res.diagnostics ?? [],
           amountUsdc,
           slippageBps,
@@ -805,7 +814,7 @@ export function PayPage() {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <p className="text-[13px] font-medium text-muted">Price protection</p>
-                  <p className="text-xs text-subtle">Most the price may differ from the oracles</p>
+                  <p className="text-xs text-subtle">Max price difference allowed from live oracles</p>
                 </div>
                 <Segmented
                   ariaLabel="Maximum price slippage"
@@ -883,10 +892,12 @@ export function PayPage() {
         </div>
 
         <div className="min-w-0 space-y-5 lg:col-span-5">
-          <Card title="Bad prices are refused">
+          <Card title="Deliberate fail-closed #7021 oracle-guard demo">
             <p className="text-[13px] leading-relaxed text-muted">
-              Every payment is checked against three price oracles. If a pool quotes too far off,
-              the contract stops it and no money moves.
+              Every payment is checked against three live oracles. The public Testnet pool (~0.0003)
+              is intentionally skewed as a deliberate fail-closed{" "}
+              <span className="mono-num font-medium text-ink">#7021</span> oracle-guard demo — the
+              contract refuses the bad rate and zero USDC moves.
             </p>
 
             {firstLoad ? (
@@ -897,13 +908,13 @@ export function PayPage() {
             ) : skewedPool ? (
               <div className="mt-4 grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-line">
                 <div className="bg-surface pr-3">
-                  <p className="text-xs text-subtle">Oracle rate</p>
+                  <p className="text-xs text-subtle">Live oracle rate</p>
                   <p className="mt-0.5 text-xl font-semibold tabular-nums text-ink">
                     {skewedPool.oracleFairRateEurcPerUsdc.toFixed(4)}
                   </p>
                 </div>
                 <div className="bg-surface pl-4">
-                  <p className="text-xs text-subtle">Skewed test pool</p>
+                  <p className="text-xs text-subtle">Skewed pool (#7021 demo)</p>
                   <p className="mt-0.5 text-xl font-semibold tabular-nums text-bad">
                     {skewedPool.spotRateEurcPerUsdc.toFixed(4)}
                   </p>
@@ -916,11 +927,11 @@ export function PayPage() {
               fullWidth
               className="mt-4"
               loading={testingRefusal}
-              disabled={!canSign || executingSwap}
+              disabled={executingSwap}
               icon={<ShieldAlert className="h-4 w-4" />}
               onClick={() => void handleTestSkewedPoolRefusal()}
             >
-              Try to pay through the skewed pool
+              Simulate skewed-pool refusal (#7021)
             </Button>
 
             <Expander open={Boolean(refusalProof)}>
@@ -928,11 +939,12 @@ export function PayPage() {
                 <div className="mt-3 space-y-1.5 rounded-xl bg-ok-soft p-3.5">
                   <p className="flex items-center gap-2 text-sm font-semibold text-ink">
                     <ShieldCheck className="h-4 w-4 text-ok" />
-                    Refused — {refusalProof.errorLabel}
+                    Guard refused — {refusalProof.errorLabel}
                   </p>
                   <p className="text-xs leading-relaxed text-muted">
-                    Live simulation of {refusalProof.amountUsdc} USDC with a{" "}
-                    {refusalProof.slippageBps / 100}% limit. Nothing moved.
+                    {refusalProof.contractErrorCode === 7021
+                      ? `OracleGuard blocked the skewed public pool for ${refusalProof.amountUsdc} USDC (${refusalProof.slippageBps / 100}% max difference) in live Testnet RPC simulation. Zero USDC moved.`
+                      : `Live Testnet RPC simulation refused ${refusalProof.amountUsdc} USDC (${refusalProof.slippageBps / 100}% max difference) fail-closed. Zero USDC moved.`}
                   </p>
                   <details>
                     <summary className="text-xs font-medium text-muted hover:underline">
@@ -955,7 +967,7 @@ export function PayPage() {
               <div className="space-y-5">
                 {[
                   { name: "Parity pool (used to pay)", pool: parityPool, router: contracts.defiRouterParityId },
-                  { name: "Skewed public pool", pool: skewedPool, router: skewedPool.defiRouterId },
+                  { name: "Skewed public pool (deliberate #7021 guard demo)", pool: skewedPool, router: skewedPool.defiRouterId },
                 ].map(({ name, pool, router }) => (
                   <div key={name}>
                     <p className="text-[13px] font-semibold text-ink">{name}</p>
