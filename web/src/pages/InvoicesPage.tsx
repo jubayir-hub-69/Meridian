@@ -3,15 +3,14 @@ import { Link } from "react-router-dom";
 import QRCode from "qrcode";
 import {
   Check,
-  CheckCircle2,
+  ChevronDown,
+  Clock,
   Copy,
-  FilePlus2,
-  FileText,
+  Plus,
   QrCode,
   Radio,
   RefreshCw,
   Send,
-  ShieldCheck,
 } from "lucide-react";
 import {
   fetchInvoices,
@@ -28,36 +27,31 @@ import {
 } from "../lib/stellar";
 import { useMeridian } from "../context/MeridianContext";
 import {
+  ActionToast,
   AddressPill,
   AlertBanner,
   Button,
   Card,
+  DetailRow,
   EmptyState,
+  Expander,
   PageHeader,
+  Segmented,
+  Skeleton,
+  SkeletonRows,
   SmartAccountRequiredBanner,
   Spinner,
-  StatCard,
-  StatusBadge,
   TxHashLink,
+  cx,
+  useCopy,
+  type ActionNotice,
 } from "../components/UiPrimitives";
 
 const AMOUNT_PRESETS = ["0.25", "1.00", "2.50", "5.00"] as const;
 
-interface ActionNotice {
-  tone: "info" | "success" | "warning" | "error";
-  title: string;
-  message: string;
-  txHash?: string;
-  explorerUrl?: string;
-}
+type Filter = "all" | "open" | "ready" | "paid";
 
-function InvoiceQrCode({
-  uri,
-  invoiceId,
-}: {
-  uri: string;
-  invoiceId: string;
-}) {
+function InvoiceQrCode({ uri, invoiceId }: { uri: string; invoiceId: string }) {
   const [dataUrl, setDataUrl] = useState<string>("");
   const [qrError, setQrError] = useState<string | null>(null);
 
@@ -89,79 +83,42 @@ function InvoiceQrCode({
   }, [uri]);
 
   return (
-    <div
-      data-force-light="true"
-      className="flex flex-col items-center rounded-xl border border-slate-200 bg-white p-3"
-    >
-      <div
-        data-force-light="true"
-        className="flex h-40 w-40 items-center justify-center rounded-lg bg-white"
-      >
-        {dataUrl ? (
-          <img
-            src={dataUrl}
-            alt={`SEP-7 payment QR code for invoice #${invoiceId}`}
-            className="h-40 w-40 rounded-md object-contain"
-          />
-        ) : qrError ? (
-          <div className="flex flex-col items-center gap-1 text-center text-xs text-slate-400">
-            <QrCode className="h-6 w-6" />
-            <span>{qrError}</span>
-          </div>
-        ) : (
-          <Spinner size="md" className="text-slate-400" />
-        )}
-      </div>
-      <span className="mt-2 text-[11px] font-medium text-slate-500">
-        SEP-7 Payment QR
-      </span>
+    <div data-force-light="true" className="w-fit rounded-2xl border border-line bg-white p-2">
+      {dataUrl ? (
+        <img
+          src={dataUrl}
+          alt={`SEP-7 payment QR code for invoice #${invoiceId}`}
+          className="h-40 w-40 animate-fade rounded-lg object-contain"
+        />
+      ) : qrError ? (
+        <div className="flex h-40 w-40 flex-col items-center justify-center gap-1 text-center text-xs text-slate-500">
+          <QrCode className="h-6 w-6" />
+          <span>{qrError}</span>
+        </div>
+      ) : (
+        <Skeleton className="h-40 w-40 rounded-lg" />
+      )}
     </div>
   );
 }
 
-function InvoiceStatusBadge({
-  invoice,
-  pendingEventDetection = false,
-}: {
-  invoice: InvoiceRecord;
-  pendingEventDetection?: boolean;
-}) {
+function invoiceState(invoice: InvoiceRecord, paymentSent: boolean) {
   if (invoice.reconciledOnChain || invoice.status === "Paid") {
-    return (
-      <StatusBadge variant="emerald" dot>
-        Paid &amp; Reconciled
-      </StatusBadge>
-    );
+    return { label: "Paid", tone: "bg-ok-soft text-ok", Icon: Check };
   }
   if (invoice.reconciliationState === "ready_to_reconcile") {
-    return (
-      <StatusBadge variant="amber" dot>
-        Payment Detected · Ready to Reconcile
-      </StatusBadge>
-    );
+    return { label: "Payment received, ready to reconcile", tone: "bg-warn-soft text-warn", Icon: Radio };
   }
-  if (pendingEventDetection) {
-    return (
-      <StatusBadge variant="amber" dot>
-        Payment Sent · Indexing CAP-84 Event
-      </StatusBadge>
-    );
+  if (paymentSent) {
+    return { label: "Payment sent, confirming", tone: "bg-warn-soft text-warn", Icon: Radio };
   }
   if (invoice.reconciliationState === "underpaid_detected") {
-    return (
-      <StatusBadge variant="amber" dot>
-        Partial Transfer Detected
-      </StatusBadge>
-    );
+    return { label: "Partly paid", tone: "bg-warn-soft text-warn", Icon: Radio };
   }
   if (invoice.status === "Cancelled") {
-    return <StatusBadge variant="neutral">Cancelled</StatusBadge>;
+    return { label: "Cancelled", tone: "bg-sunken text-subtle", Icon: Clock };
   }
-  return (
-    <StatusBadge variant="indigo" dot>
-      Open · Awaiting Payment
-    </StatusBadge>
-  );
+  return { label: "Waiting for payment", tone: "bg-accent-soft text-accent", Icon: Clock };
 }
 
 export function InvoicesPage() {
@@ -197,7 +154,10 @@ export function InvoicesPage() {
   const [reconcilingInvoiceId, setReconcilingInvoiceId] = useState<
     string | null
   >(null);
-  const [copiedUriId, setCopiedUriId] = useState<string | null>(null);
+  const { copied, copy } = useCopy();
+  const [formOpen, setFormOpen] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [filter, setFilter] = useState<Filter>("all");
   const [remotePayments, setRemotePayments] = useState<
     Record<string, FaucetPayInvoiceResponse>
   >({});
@@ -214,6 +174,9 @@ export function InvoicesPage() {
 
   // Clear cross-account banners & payment helpers on account change
   useEffect(() => {
+    setInvoicesData(null);
+    setExpandedId(null);
+    setFilter("all");
     const currId = activeAccount?.contractId ?? null;
     if (noticeAccountRef.current !== currId) {
       setNotice(null);
@@ -348,6 +311,9 @@ export function InvoicesPage() {
       });
 
       setCreating(false);
+      setFormOpen(false);
+      setFilter("all");
+      setExpandedId(createdId);
       setSyncingNewInvoiceId(createdId ?? "new");
       pollAbortRef.current = false;
       try {
@@ -507,605 +473,414 @@ export function InvoicesPage() {
     }
   };
 
-  const handleCopySep7 = async (invoiceId: string, uri: string) => {
-    try {
-      await navigator.clipboard.writeText(uri);
-      setCopiedUriId(invoiceId);
-      setTimeout(() => setCopiedUriId(null), 1600);
-    } catch {
-      // Clipboard fallback ignored
-    }
-  };
-
   const sortedInvoices = [...(invoicesData?.invoices ?? [])].sort(
     (a, b) => Number(b.id) - Number(a.id)
   );
 
-  // Mutually exclusive KPI counts that always sum cleanly:
-  // Total = Awaiting Payment + Ready to Reconcile + Paid & Reconciled (+ Cancelled if any)
-  const awaitingPaymentCount = invoicesData
-    ? (invoicesData.awaitingPaymentCount ??
-      invoicesData.invoices.filter(
-        (i) => i.status === "Open" && !i.readyForReconciliation
-      ).length)
-    : null;
-  const readyToReconcileCount = invoicesData
-    ? invoicesData.readyToReconcileCount
-    : null;
-  const paidCount = invoicesData ? invoicesData.paidCount : null;
-  const cancelledCount = invoicesData
-    ? (invoicesData.cancelledCount ??
-      invoicesData.invoices.filter((i) => i.status === "Cancelled").length)
-    : 0;
+  const isPaid = (i: InvoiceRecord) => i.reconciledOnChain || i.status === "Paid";
+  const isReady = (i: InvoiceRecord) => !isPaid(i) && Boolean(i.readyForReconciliation);
+  const isOpen = (i: InvoiceRecord) => i.status === "Open" && !isReady(i) && !isPaid(i);
+  const matches: Record<Filter, (i: InvoiceRecord) => boolean> = {
+    all: () => true,
+    open: isOpen,
+    ready: isReady,
+    paid: isPaid,
+  };
+  const visible = sortedInvoices.filter(matches[filter]);
+  const count = (f: Filter) => (invoicesData ? sortedInvoices.filter(matches[f]).length : null);
+
+  const firstLoad = Boolean(activeAccount) && !invoicesData && !loadError;
+  const showForm = formOpen || (canSign && Boolean(invoicesData) && sortedInvoices.length === 0);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        eyebrow="Receive · CAP-84"
-        title="Muxed Invoices"
-        subtitle="Create Circle USDC invoices with unique W... addresses, SEP-7 QR codes, and live RPC reconciliation."
-        badge={
-          <StatusBadge variant="indigo" dot>
-            CAP-84 W... Routing
-          </StatusBadge>
-        }
+        title="Receive"
+        subtitle="Request USDC with a QR code or link. Each invoice gets its own address, so payments match themselves."
         actions={
           activeAccount ? (
-            <Button
-              variant="outline"
-              size="sm"
-              loading={loading}
-              icon={<RefreshCw className="h-3.5 w-3.5" />}
-              onClick={() => void loadInvoices()}
-            >
-              Scan Events
-            </Button>
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                loading={loading}
+                icon={<RefreshCw className="h-3.5 w-3.5" />}
+                onClick={() => void loadInvoices()}
+              >
+                Check payments
+              </Button>
+              {canSign && sortedInvoices.length > 0 ? (
+                <Button
+                  size="sm"
+                  aria-expanded={formOpen}
+                  icon={
+                    <Plus className={cx("h-3.5 w-3.5 transition-transform duration-300", formOpen && "rotate-45")} />
+                  }
+                  onClick={() => setFormOpen((v) => !v)}
+                >
+                  {formOpen ? "Close" : "New invoice"}
+                </Button>
+              ) : null}
+            </>
           ) : null
         }
       />
 
       {!canSign ? (
         <SmartAccountRequiredBanner
-          featureName="CAP-84 Muxed Invoices"
+          featureName="invoices"
           onCreateAndFund={handleCreateAndFund}
           busy={accountActionBusy}
           readOnlyMode={activeAccount?.mode === "inspect"}
         />
       ) : null}
 
-      {notice ? (
-        <AlertBanner
-          tone={notice.tone}
-          title={notice.title}
-          onDismiss={() => setNotice(null)}
-          action={
-            notice.txHash ? (
-              <TxHashLink
-                hash={notice.txHash}
-                explorerUrl={notice.explorerUrl}
-                label="Testnet Tx"
-              />
-            ) : undefined
-          }
-        >
-          {notice.message}
-        </AlertBanner>
-      ) : null}
+      <ActionToast notice={notice} onDismiss={() => setNotice(null)} />
 
       {loadError ? (
-        <AlertBanner tone="error" title="Failed to load invoices">
+        <AlertBanner
+          tone="error"
+          title="Couldn't load invoices"
+          action={
+            <Button variant="outline" size="sm" onClick={() => void loadInvoices()}>
+              Try again
+            </Button>
+          }
+        >
           {loadError}
         </AlertBanner>
       ) : null}
 
-      {/* KPI Row — mutually exclusive buckets summing cleanly to Total Invoices */}
-      {activeAccount ? (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <StatCard
-            label="Total Invoices"
-            value={invoicesData ? invoicesData.totalInvoices : "—"}
-            subvalue={
-              syncingNewInvoiceId
-                ? `Syncing new invoice #${syncingNewInvoiceId}...`
-                : cancelledCount > 0
-                  ? `Includes ${cancelledCount} cancelled`
-                  : "Awaiting + Ready + Paid"
-            }
-            icon={<FileText className="h-4 w-4" />}
-            loading={loading && !invoicesData}
-          />
-          <StatCard
-            label="Awaiting Payment"
-            value={awaitingPaymentCount !== null ? awaitingPaymentCount : "—"}
-            subvalue={
-              syncingNewInvoiceId
-                ? "Updating from Testnet RPC..."
-                : "Open · no transfer detected yet"
-            }
-            icon={<QrCode className="h-4 w-4" />}
-            tone="indigo"
-            loading={loading && !invoicesData}
-          />
-          <StatCard
-            label="Ready to Reconcile"
-            value={readyToReconcileCount !== null ? readyToReconcileCount : "—"}
-            subvalue="Live to_muxed_id event detected"
-            icon={<Radio className="h-4 w-4" />}
-            tone="amber"
-            loading={loading && !invoicesData}
-          />
-          <StatCard
-            label="Paid & Reconciled"
-            value={paidCount !== null ? paidCount : "—"}
-            subvalue="Replay-protected on-chain receipt"
-            icon={<CheckCircle2 className="h-4 w-4" />}
-            tone="emerald"
-            loading={loading && !invoicesData}
-          />
-        </div>
-      ) : null}
+      <Expander open={showForm}>
+        <Card title="New invoice">
+          <form onSubmit={handleCreateInvoice} className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
+              <div className="min-w-0 sm:col-span-3">
+                <label htmlFor="invoice-amount" className="field-label">
+                  Amount (USDC)
+                </label>
+                <input
+                  id="invoice-amount"
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  value={expectedAmount}
+                  onChange={(e) => setExpectedAmount(e.target.value)}
+                  placeholder="1.00"
+                  className="field mono-num"
+                />
+              </div>
+              <div className="min-w-0 sm:col-span-5">
+                <label htmlFor="invoice-label" className="field-label">
+                  What is it for?
+                </label>
+                <input
+                  id="invoice-label"
+                  type="text"
+                  maxLength={64}
+                  required
+                  value={label}
+                  onChange={(e) => setLabel(e.target.value)}
+                  placeholder="Product design retainer"
+                  className="field"
+                />
+              </div>
+              <div className="min-w-0 sm:col-span-4">
+                <label htmlFor="invoice-memo" className="field-label">
+                  Reference <span className="font-normal text-subtle">(optional)</span>
+                </label>
+                <input
+                  id="invoice-memo"
+                  type="text"
+                  maxLength={128}
+                  value={memoNote}
+                  onChange={(e) => setMemoNote(e.target.value)}
+                  placeholder="PO number"
+                  className="field"
+                />
+              </div>
+            </div>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap gap-1.5">
+                {AMOUNT_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setExpectedAmount(preset)}
+                    className={cx(
+                      "rounded-full px-3 py-1 text-xs font-medium tabular-nums transition-colors",
+                      expectedAmount === preset
+                        ? "bg-accent-soft text-accent"
+                        : "bg-sunken text-muted hover:text-ink"
+                    )}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <Button type="submit" loading={creating} disabled={!canSign}>
+                Create invoice
+              </Button>
+            </div>
+          </form>
+        </Card>
+      </Expander>
 
-      {/* Create Invoice Form */}
-      <Card
-        title="Create On-Chain CAP-84 Invoice"
-        subtitle="Mints a unique W... muxed address and SEP-7 QR code gaslessly."
-        headerAction={
+      {!activeAccount ? (
+        <Card>
+          <EmptyState
+            icon={<QrCode className="h-5 w-5" />}
+            title="No account connected"
+            description="Create a test account to send your first invoice."
+          />
+        </Card>
+      ) : (
+        <div className="space-y-3">
+          <Segmented
+            ariaLabel="Filter invoices"
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { value: "all", label: "All", count: count("all") },
+              { value: "open", label: "Open", count: count("open") },
+              { value: "ready", label: "Ready", count: count("ready") },
+              { value: "paid", label: "Paid", count: count("paid") },
+            ]}
+          />
+
+          <Card padding="none">
+            {syncingNewInvoiceId ? (
+              <div role="status" className="flex items-center gap-3 border-b border-line px-5 py-4">
+                <Skeleton className="h-9 w-9 rounded-full" />
+                <div className="flex-1 space-y-2">
+                  <Skeleton className="h-3.5 w-2/5" />
+                  <p className="text-xs text-subtle">
+                    Adding invoice{syncingNewInvoiceId !== "new" ? ` #${syncingNewInvoiceId}` : ""}…
+                  </p>
+                </div>
+                <Skeleton className="h-4 w-20" />
+              </div>
+            ) : null}
+
+            {firstLoad ? (
+              <SkeletonRows rows={3} label="Loading invoices" className="px-5" />
+            ) : visible.length === 0 ? (
+              syncingNewInvoiceId ? null : (
+                <EmptyState
+                  icon={<QrCode className="h-5 w-5" />}
+                  title={sortedInvoices.length === 0 ? "No invoices yet" : "Nothing here"}
+                  description={
+                    sortedInvoices.length === 0
+                      ? "Invoices you create show up here with their QR code."
+                      : "No invoices match this filter."
+                  }
+                />
+              )
+            ) : (
+              <ul key={filter} className="stagger divide-y divide-line">
+                {visible.map((inv) => {
+                  const isPolling = pollingInvoiceId === inv.id;
+                  const isPaying = payingInvoiceId === inv.id;
+                  const isReconciling = reconcilingInvoiceId === inv.id;
+                  const remotePayment = remotePayments[inv.id];
+                  const state = invoiceState(inv, Boolean(remotePayment));
+                  const expanded = expandedId === inv.id;
+                  const detected = inv.readyForReconciliation || Boolean(inv.latestMuxedEvent);
+                  const paymentLedger = inv.paymentLedger ?? inv.latestMuxedEvent?.ledger ?? null;
+
+                  return (
+                    <li key={inv.id}>
+                      <div className="flex items-center gap-2 pr-4 transition-colors hover:bg-sunken/60">
+                        <button
+                          type="button"
+                          aria-expanded={expanded}
+                          onClick={() => setExpandedId(expanded ? null : inv.id)}
+                          className="flex min-w-0 flex-1 items-center gap-3 py-3.5 pl-5 text-left"
+                        >
+                          <span className={cx("flex h-9 w-9 shrink-0 items-center justify-center rounded-full", state.tone)}>
+                            {isPolling || isPaying || isReconciling ? (
+                              <Spinner size="sm" />
+                            ) : (
+                              <state.Icon className="h-4 w-4" />
+                            )}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-medium text-ink">{inv.label}</span>
+                            <span className="block truncate text-xs text-subtle">
+                              #{inv.id} · {state.label}
+                            </span>
+                          </span>
+                          <span className="shrink-0 text-sm font-semibold tabular-nums text-ink">
+                            {Number(inv.expectedAmountFormatted).toFixed(2)}
+                            <span className="ml-1 font-normal text-subtle">{inv.assetSymbol}</span>
+                          </span>
+                        </button>
+                        {inv.status === "Open" && inv.readyForReconciliation && inv.reconcileSuggestion ? (
+                          <Button
+                            variant="emerald"
+                            size="sm"
+                            loading={isReconciling}
+                            disabled={!canSign}
+                            onClick={() => void handleReconcile(inv)}
+                          >
+                            Reconcile
+                          </Button>
+                        ) : null}
+                        <ChevronDown
+                          aria-hidden="true"
+                          className={cx(
+                            "h-4 w-4 shrink-0 text-subtle transition-transform duration-300",
+                            expanded && "rotate-180"
+                          )}
+                        />
+                      </div>
+
+                      <Expander open={expanded}>
+                        {expanded ? (
+                          <div className="flex flex-col gap-5 px-5 pt-1 pb-5 sm:flex-row">
+                            <div className="flex flex-col items-center gap-2 sm:items-start">
+                              <InvoiceQrCode uri={inv.sep7Uri || inv.muxedAddress} invoiceId={inv.id} />
+                              {inv.sep7Uri ? (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  fullWidth
+                                  icon={
+                                    copied === inv.id ? (
+                                      <Check className="h-3.5 w-3.5 animate-pop text-ok" />
+                                    ) : (
+                                      <Copy className="h-3.5 w-3.5" />
+                                    )
+                                  }
+                                  onClick={() => void copy(inv.sep7Uri!, inv.id)}
+                                >
+                                  {copied === inv.id ? "Copied" : "Copy payment link"}
+                                </Button>
+                              ) : null}
+                            </div>
+
+                            <div className="min-w-0 flex-1">
+                              <div className="divide-y divide-line">
+                                <DetailRow label="Pay to">
+                                  <AddressPill address={inv.muxedAddress} prefixChars={8} suffixChars={6} />
+                                </DetailRow>
+                                {inv.memoNote ? <DetailRow label="Reference">{inv.memoNote}</DetailRow> : null}
+                                {inv.reconciledOnChain && inv.receipt ? (
+                                  <>
+                                    <DetailRow label="Received">
+                                      <span className="tabular-nums">
+                                        {inv.receipt.amountFormatted} {inv.assetSymbol}
+                                      </span>
+                                    </DetailRow>
+                                    <DetailRow label="Paid by">
+                                      <AddressPill address={inv.receipt.payer} />
+                                    </DetailRow>
+                                    <DetailRow label="Payment">
+                                      {inv.receipt.txRef ? (
+                                        <TxHashLink
+                                          hash={inv.receipt.txRef}
+                                          explorerUrl={inv.receipt.txRefExplorerUrl ?? undefined}
+                                        />
+                                      ) : inv.latestMuxedEvent ? (
+                                        <TxHashLink
+                                          hash={inv.latestMuxedEvent.txHash}
+                                          explorerUrl={inv.latestMuxedEvent.explorerUrl}
+                                        />
+                                      ) : (
+                                        "—"
+                                      )}
+                                    </DetailRow>
+                                    <DetailRow label="Ledgers">
+                                      <span className="tabular-nums">
+                                        {paymentLedger ? `paid ${paymentLedger.toLocaleString()} · ` : ""}
+                                        reconciled {(inv.reconciledLedger ?? inv.receipt.ledger).toLocaleString()}
+                                      </span>
+                                    </DetailRow>
+                                  </>
+                                ) : inv.latestMuxedEvent ? (
+                                  <>
+                                    <DetailRow label="Detected">
+                                      <span className="tabular-nums text-ok">
+                                        +{inv.latestMuxedEvent.amountFormatted} {inv.latestMuxedEvent.assetSymbol}
+                                      </span>
+                                    </DetailRow>
+                                    <DetailRow label="From">
+                                      <AddressPill address={inv.latestMuxedEvent.from} />
+                                    </DetailRow>
+                                    <DetailRow label="Transfer">
+                                      <TxHashLink
+                                        hash={inv.latestMuxedEvent.txHash}
+                                        explorerUrl={inv.latestMuxedEvent.explorerUrl}
+                                      />
+                                    </DetailRow>
+                                  </>
+                                ) : remotePayment ? (
+                                  <DetailRow label="Transfer sent">
+                                    <TxHashLink
+                                      hash={remotePayment.transferTxHash}
+                                      explorerUrl={remotePayment.explorerUrl}
+                                      compact
+                                    />
+                                  </DetailRow>
+                                ) : null}
+                                <DetailRow label="Created at ledger">
+                                  <span className="tabular-nums">{inv.createdLedger.toLocaleString()}</span>
+                                </DetailRow>
+                              </div>
+
+                              {isPolling ? (
+                                <p role="status" className="mt-3 flex items-center gap-2 text-xs text-subtle">
+                                  <Spinner size="xs" />
+                                  Waiting for the network to report the payment. This can take a few seconds.
+                                </p>
+                              ) : null}
+
+                              {inv.status === "Open" && !detected && !remotePayment ? (
+                                <div className="mt-4 space-y-1.5">
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    loading={isPaying}
+                                    disabled={isPolling}
+                                    icon={<Send className="h-3.5 w-3.5" />}
+                                    onClick={() => void handleSimulateRemoteClientPayment(inv)}
+                                  >
+                                    Simulate client payment
+                                  </Button>
+                                  <p className="text-xs text-subtle">
+                                    A disclosed Testnet wallet sends real Testnet USDC to this address.
+                                  </p>
+                                </div>
+                              ) : null}
+                            </div>
+                          </div>
+                        ) : null}
+                      </Expander>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </Card>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-subtle">
+        <span className="flex flex-wrap items-center gap-2">
           <AddressPill
-            label="InvoiceRouter"
+            label="Contract"
             address={contracts.invoiceRouterId}
             explorerUrl={contractExplorerUrl(contracts.invoiceRouterId)}
           />
-        }
-      >
-        <form onSubmit={handleCreateInvoice} className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
-            <div className="min-w-0 md:col-span-5">
-              <label
-                htmlFor="invoice-label"
-                className="mb-1.5 block text-xs font-medium text-slate-700"
-              >
-                Invoice Label
-              </label>
-              <input
-                id="invoice-label"
-                type="text"
-                maxLength={64}
-                required
-                value={label}
-                onChange={(e) => setLabel(e.target.value)}
-                placeholder="e.g. Q4 Product Design Retainer"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A]"
-              />
-            </div>
-
-            <div className="min-w-0 md:col-span-3">
-              <label
-                htmlFor="invoice-amount"
-                className="mb-1.5 block text-xs font-medium text-slate-700"
-              >
-                Amount (Circle USDC)
-              </label>
-              <input
-                id="invoice-amount"
-                type="text"
-                inputMode="decimal"
-                required
-                value={expectedAmount}
-                onChange={(e) => setExpectedAmount(e.target.value)}
-                placeholder="1.00"
-                className="mono-num w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A]"
-              />
-            </div>
-
-            <div className="min-w-0 md:col-span-4">
-              <label
-                htmlFor="invoice-memo"
-                className="mb-1.5 block text-xs font-medium text-slate-700"
-              >
-                Reference Memo (Optional)
-              </label>
-              <input
-                id="invoice-memo"
-                type="text"
-                maxLength={128}
-                value={memoNote}
-                onChange={(e) => setMemoNote(e.target.value)}
-                placeholder="PO number or client note"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A]"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-slate-500">Quick amounts:</span>
-              {AMOUNT_PRESETS.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => setExpectedAmount(preset)}
-                  className={`mono-num rounded-md border px-2 py-0.5 text-xs font-medium transition-colors ${
-                    expectedAmount === preset
-                      ? "border-[#1E3A8A] bg-indigo-50 text-[#1E3A8A]"
-                      : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-                  }`}
-                >
-                  {preset} USDC
-                </button>
-              ))}
-            </div>
-
-            <Button
-              type="submit"
-              variant="primary"
-              loading={creating}
-              disabled={!canSign}
-              icon={<FilePlus2 className="h-4 w-4" />}
-            >
-              Create CAP-84 Invoice
-            </Button>
-          </div>
-        </form>
-      </Card>
-
-      {/* Live Invoices List */}
-      <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="border-l-2 border-[#1E3A8A] pl-2.5 text-base font-semibold tracking-tight text-slate-900">
-              Live On-Chain Invoices
-            </h2>
-            <p className="mt-0.5 pl-3 text-xs text-slate-500">
-              Global Testnet invoice counter; direct{" "}
-              <code className="rounded bg-slate-100 px-1 py-0.5 text-[11px]">
-                W...
-              </code>{" "}
-              payments credit USDC immediately and mark Paid on Reconcile.
-            </p>
-          </div>
           {invoicesData?.scanWindow ? (
-            <StatusBadge variant="neutral">
-              RPC Scan: Ledger {invoicesData.scanWindow.startLedger.toLocaleString()}–
+            <span className="tabular-nums">
+              Scanned ledgers {invoicesData.scanWindow.startLedger.toLocaleString()}–
               {invoicesData.scanWindow.latestLedger.toLocaleString()}
-            </StatusBadge>
-          ) : null}
-        </div>
-
-        {syncingNewInvoiceId ? (
-          <div className="flex items-center gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-xs font-medium text-[#1E3A8A]">
-            <Spinner size="xs" />
-            <span>
-              Syncing new invoice{" "}
-              {syncingNewInvoiceId !== "new" ? `#${syncingNewInvoiceId} ` : ""}
-              from Testnet RPC...
             </span>
-          </div>
-        ) : null}
-
-        {!activeAccount ? (
-          <EmptyState
-            icon={<QrCode className="h-5 w-5" />}
-            title="No Smart Account Active"
-            description="Create a gasless Stellar Testnet Smart Account above to generate real Protocol 30 CAP-84 W... invoices and test end-to-end client payments."
-          />
-        ) : loading && !invoicesData ? (
-          <Card>
-            <div className="flex items-center justify-center gap-3 py-10 text-sm text-slate-500">
-              <Spinner size="md" />
-              <span>Reading live invoices and CAP-84 SAC events from Testnet RPC...</span>
-            </div>
-          </Card>
-        ) : sortedInvoices.length === 0 ? (
-          <EmptyState
-            icon={<FileText className="h-5 w-5" />}
-            title="No invoices issued yet"
-            description="Submit the form above to register your first on-chain CAP-84 invoice and mint its unique W... address and SEP-7 payment QR."
-          />
-        ) : (
-          <div className="space-y-4">
-            {sortedInvoices.map((inv) => {
-              const qrTarget = inv.sep7Uri || inv.muxedAddress;
-              const isPolling = pollingInvoiceId === inv.id;
-              const isPaying = payingInvoiceId === inv.id;
-              const isReconciling = reconcilingInvoiceId === inv.id;
-              const remotePayment = remotePayments[inv.id];
-
-              return (
-                <Card
-                  key={inv.id}
-                  padding="md"
-                  className={
-                    inv.readyForReconciliation
-                      ? "border-amber-300/90 ring-1 ring-amber-200/70"
-                      : inv.reconciledOnChain
-                        ? "border-emerald-200/90"
-                        : ""
-                  }
-                >
-                  {/* Top invoice header row */}
-                  <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="mono-num rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700">
-                          #{inv.id}
-                        </span>
-                        <h3 className="truncate text-base font-semibold text-slate-900">
-                          {inv.label}
-                        </h3>
-                        <InvoiceStatusBadge
-                          invoice={inv}
-                          pendingEventDetection={Boolean(remotePayment)}
-                        />
-                      </div>
-                      <p className="text-xs text-slate-500">
-                        Created ledger{" "}
-                        <span className="mono-num font-medium text-slate-700">
-                          {inv.createdLedger.toLocaleString()}
-                        </span>
-                        {inv.memoNote ? (
-                          <>
-                            {" "}
-                            · Note:{" "}
-                            <span className="font-medium text-slate-700">
-                              {inv.memoNote}
-                            </span>
-                          </>
-                        ) : null}
-                      </p>
-                    </div>
-
-                    <div className="shrink-0 sm:text-right">
-                      <div className="mono-num text-xl font-semibold text-slate-900">
-                        {inv.expectedAmountFormatted}{" "}
-                        <span className="text-sm font-medium text-slate-500">
-                          {inv.assetSymbol}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-500">
-                        Circle Testnet {inv.assetSymbol} SAC
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Main invoice body: QR + Technical Routing & Actions */}
-                  <div className="mt-4 grid grid-cols-1 gap-5 md:grid-cols-[188px_1fr]">
-                    <div className="flex flex-col items-center md:items-start">
-                      <InvoiceQrCode uri={qrTarget} invoiceId={inv.id} />
-                    </div>
-
-                    <div className="min-w-0 space-y-3.5">
-                      {/* CAP-84 W... Muxed Contract Address */}
-                      <div className="space-y-1">
-                        <p className="text-xs font-medium text-slate-500">
-                          Protocol 30 CAP-84 Muxed Address (to_muxed_id = {inv.id})
-                        </p>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <AddressPill
-                            label="W..."
-                            address={inv.muxedAddress}
-                            prefixChars={10}
-                            suffixChars={8}
-                          />
-                        </div>
-                      </div>
-
-                      {/* Copyable SEP-7 URI */}
-                      {inv.sep7Uri ? (
-                        <div className="space-y-1">
-                          <p className="text-xs font-medium text-slate-500">
-                            Standard SEP-7 Payment URI
-                          </p>
-                          <div className="flex min-w-0 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-                            <code className="min-w-0 flex-1 truncate text-xs text-slate-700">
-                              {inv.sep7Uri}
-                            </code>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleCopySep7(inv.id, inv.sep7Uri!)
-                              }
-                              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100"
-                            >
-                              {copiedUriId === inv.id ? (
-                                <>
-                                  <Check className="h-3 w-3 text-emerald-600" />
-                                  <span>Copied</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="h-3 w-3" />
-                                  <span>Copy URI</span>
-                                </>
-                              )}
-                            </button>
-                          </div>
-                        </div>
-                      ) : null}
-
-                      {/* Live RPC Event Auto-Detection Banner */}
-                      {isPolling ? (
-                        <div className="flex items-center gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-[#1E3A8A]">
-                          <Spinner size="xs" />
-                          <span>
-                            Polling live Soroban RPC{" "}
-                            <code className="font-semibold">getEvents</code> for{" "}
-                            <code className="font-semibold">
-                              to_muxed_id={inv.id}
-                            </code>{" "}
-                            (handling 1-ledger Testnet replica lag)...
-                          </span>
-                        </div>
-                      ) : null}
-
-                      {inv.latestMuxedEvent && !inv.reconciledOnChain ? (
-                        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-950">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 font-semibold text-amber-900">
-                              <Radio className="h-3.5 w-3.5 text-amber-600" />
-                              Live CAP-84 Transfer Detected on RPC (to_muxed_id=
-                              {inv.latestMuxedEvent.toMuxedId})
-                            </span>
-                            <span className="mono-num font-semibold text-amber-900">
-                              +{inv.latestMuxedEvent.amountFormatted}{" "}
-                              {inv.latestMuxedEvent.assetSymbol}
-                            </span>
-                          </div>
-                          <div className="mt-2 flex flex-wrap items-center gap-2">
-                            <AddressPill
-                              label="Payer"
-                              address={inv.latestMuxedEvent.from}
-                            />
-                            <TxHashLink
-                              hash={inv.latestMuxedEvent.txHash}
-                              explorerUrl={inv.latestMuxedEvent.explorerUrl}
-                              label="Transfer Tx"
-                            />
-                            <span className="mono-num text-[11px] text-amber-800">
-                              Ledger {inv.latestMuxedEvent.ledger.toLocaleString()}
-                            </span>
-                          </div>
-                        </div>
-                      ) : null}
-
-                      {/* Paid & Reconciled On-Chain Receipt */}
-                      {inv.reconciledOnChain && inv.receipt ? (
-                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs text-emerald-950">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-900">
-                              <ShieldCheck className="h-4 w-4 text-emerald-600" />
-                              Reconciled On-Chain Receipt (Replay-Protected)
-                            </span>
-                            <span className="mono-num font-semibold text-emerald-900">
-                              {inv.receipt.amountFormatted} {inv.assetSymbol}
-                            </span>
-                          </div>
-                          <div className="mt-2 flex flex-wrap items-center gap-2">
-                            <AddressPill
-                              label="Payer"
-                              address={inv.receipt.payer}
-                            />
-                            {inv.receipt.txRef ? (
-                              <TxHashLink
-                                hash={inv.receipt.txRef}
-                                explorerUrl={
-                                  inv.receipt.txRefExplorerUrl ?? undefined
-                                }
-                                label="Settled Transfer"
-                              />
-                            ) : inv.latestMuxedEvent ? (
-                              <TxHashLink
-                                hash={inv.latestMuxedEvent.txHash}
-                                explorerUrl={inv.latestMuxedEvent.explorerUrl}
-                                label="Transfer Tx"
-                              />
-                            ) : null}
-                            {(() => {
-                              const paymentLedger =
-                                inv.paymentLedger ??
-                                inv.latestMuxedEvent?.ledger ??
-                                null;
-                              const reconciledLedger =
-                                inv.reconciledLedger ?? inv.receipt.ledger;
-                              return (
-                                <>
-                                  {paymentLedger ? (
-                                    <span className="mono-num text-[11px] text-emerald-800">
-                                      Payment ledger #{paymentLedger.toLocaleString()}
-                                    </span>
-                                  ) : null}
-                                  <span className="mono-num text-[11px] text-emerald-800">
-                                    Reconciled ledger #{reconciledLedger.toLocaleString()}
-                                  </span>
-                                </>
-                              );
-                            })()}
-                          </div>
-                        </div>
-                      ) : null}
-
-                      {/* Remote payment helper receipt if still waiting on RPC */}
-                      {remotePayment &&
-                      !inv.latestMuxedEvent &&
-                      !inv.reconciledOnChain ? (
-                        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
-                          <span>Remote Testnet transfer confirmed:</span>
-                          <TxHashLink
-                            hash={remotePayment.transferTxHash}
-                            explorerUrl={remotePayment.explorerUrl}
-                            compact
-                          />
-                        </div>
-                      ) : null}
-
-                      {/* Action Row */}
-                      {inv.status === "Open" ? (
-                        <div className="flex flex-col gap-2 pt-1">
-                          <div className="flex flex-wrap items-center gap-2.5">
-                            {inv.readyForReconciliation &&
-                            inv.reconcileSuggestion ? (
-                              <Button
-                                variant="emerald"
-                                size="sm"
-                                loading={isReconciling}
-                                disabled={!canSign}
-                                icon={<CheckCircle2 className="h-3.5 w-3.5" />}
-                                onClick={() => void handleReconcile(inv)}
-                              >
-                                Reconcile On-Chain
-                              </Button>
-                            ) : null}
-
-                            <Button
-                              variant={
-                                inv.readyForReconciliation ||
-                                Boolean(inv.latestMuxedEvent)
-                                  ? "outline"
-                                  : "secondary"
-                              }
-                              size="sm"
-                              className="max-w-full"
-                              loading={isPaying}
-                              disabled={
-                                isPolling ||
-                                inv.readyForReconciliation ||
-                                Boolean(inv.latestMuxedEvent) ||
-                                Boolean(remotePayment)
-                              }
-                              icon={<Send className="h-3.5 w-3.5" />}
-                              onClick={() =>
-                                void handleSimulateRemoteClientPayment(inv)
-                              }
-                            >
-                              {inv.readyForReconciliation ||
-                              Boolean(inv.latestMuxedEvent)
-                                ? "Payment Detected — Ready to Reconcile"
-                                : remotePayment
-                                  ? "Payment Sent — Detecting Event..."
-                                  : "Simulate Real Testnet Client Payment"}
-                            </Button>
-                          </div>
-                          <p className="text-[11px] leading-relaxed text-slate-500">
-                            {inv.readyForReconciliation
-                              ? "USDC is already credited to your balance — click Reconcile On-Chain to record the Paid receipt."
-                              : "Disclosed Testnet client payer transfers USDC directly to this W... address."}
-                          </p>
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-                </Card>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      <div className="flex justify-end text-xs">
-        <Link
-          to="/docs"
-          className="inline-flex items-center font-medium text-[#1E3A8A] hover:underline"
-        >
-          CAP-84 invoice &amp; SEP-7 specs in Docs →
+          ) : null}
+        </span>
+        <Link to="/docs" className="link">
+          How invoices work
         </Link>
       </div>
     </div>

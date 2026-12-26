@@ -1,21 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
-  ArrowLeftRight,
-  ArrowRight,
-  Bot,
-  CheckCircle2,
-  Coins,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Check,
+  ChevronRight,
   ExternalLink,
   Eye,
   Fingerprint,
-  PlayCircle,
-  PlusCircle,
-  Receipt,
+  Plus,
   RefreshCw,
-  ShieldAlert,
   ShieldCheck,
-  Sparkles,
   TrendingUp,
 } from "lucide-react";
 import {
@@ -23,51 +18,128 @@ import {
   useMeridian,
 } from "../context/MeridianContext";
 import {
-  AddressPill,
+  ActivityRow,
   AlertBanner,
+  AnimatedNumber,
   Button,
   Card,
-  PageHeader,
-  StatCard,
-  StatusBadge,
+  DetailRow,
+  EmptyState,
+  Skeleton,
+  SkeletonRows,
+  Spinner,
+  Toast,
   TxHashLink,
+  cx,
 } from "../components/UiPrimitives";
-import {
-  accountExplorerUrl,
-  contractExplorerUrl,
-  isWebAuthnSupported,
-} from "../lib/stellar";
+import { ACTIVITY_ICONS } from "../components/activityIcons";
+import { accountExplorerUrl, isWebAuthnSupported } from "../lib/stellar";
 
-const QUICK_ACTIONS = [
-  {
-    to: "/invoices",
-    verb: "Receive",
-    title: "CAP-84 Invoices",
-    description: "W... payment addresses, SEP-7 QR, and live RPC reconciliation.",
-    icon: Receipt,
-  },
-  {
-    to: "/grow",
-    verb: "Grow",
-    title: "XOXNO Yield Buffer",
-    description: "Liquid USDC reserve with 3-oracle guarded XOXNO lending.",
-    icon: TrendingUp,
-  },
-  {
-    to: "/pay",
-    verb: "Pay",
-    title: "Guarded Swap & Pay",
-    description: "Atomic USDC → EURC supplier payouts with fail-closed guard.",
-    icon: ArrowLeftRight,
-  },
-  {
-    to: "/agents",
-    verb: "Agents",
-    title: "x402 Session Policy",
-    description: "Capped AI agent keys, allowlists, and owner kill-switch.",
-    icon: Bot,
-  },
-] as const;
+const PAGE_SIZE = 8;
+
+const ACTION_CLASS =
+  "group flex flex-col items-center gap-1.5 text-xs font-medium text-ink disabled:opacity-50 sm:flex-row sm:gap-2 sm:rounded-full sm:border sm:border-line-strong sm:py-2 sm:pr-4 sm:pl-2 sm:text-sm sm:transition-colors sm:hover:bg-sunken";
+
+const ACTION_ICON_CLASS =
+  "flex h-12 w-12 items-center justify-center rounded-full bg-accent-soft text-accent transition-transform group-active:scale-90 sm:h-7 sm:w-7";
+
+function SecurityRow({
+  to,
+  label,
+  detail,
+  state,
+  loading,
+}: {
+  to: string;
+  label: string;
+  detail: string;
+  state: "on" | "attention" | "off";
+  loading: boolean;
+}) {
+  return (
+    <li>
+      <Link to={to} className="group -mx-2 flex items-center gap-3 rounded-xl px-2 py-2.5 hover:bg-sunken">
+        {loading ? (
+          <Skeleton className="h-6 w-6 rounded-full" />
+        ) : (
+          <span
+            className={cx(
+              "flex h-6 w-6 shrink-0 items-center justify-center rounded-full",
+              state === "on" && "bg-ok-soft text-ok",
+              state === "attention" && "bg-warn-soft text-warn",
+              state === "off" && "border border-dashed border-line-strong text-subtle"
+            )}
+          >
+            {state === "on" ? (
+              <Check className="h-3.5 w-3.5" />
+            ) : state === "attention" ? (
+              <span className="text-xs font-bold">!</span>
+            ) : (
+              <Plus className="h-3 w-3" />
+            )}
+          </span>
+        )}
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm font-medium text-ink">{label}</span>
+          {loading ? (
+            <Skeleton className="mt-1.5 h-3 w-32" />
+          ) : (
+            <span className="block text-xs text-subtle">{detail}</span>
+          )}
+        </span>
+        <ChevronRight className="h-4 w-4 shrink-0 text-subtle transition-transform group-hover:translate-x-0.5" />
+      </Link>
+    </li>
+  );
+}
+
+function Welcome({
+  busy,
+  onCreate,
+  onPasskey,
+  onDemo,
+}: {
+  busy: boolean;
+  onCreate: () => void;
+  onPasskey: () => void;
+  onDemo: () => void;
+}) {
+  return (
+    <section className="rounded-3xl border border-line bg-surface px-6 py-12 text-center shadow-card sm:px-12 sm:py-16">
+      <h1 className="mx-auto max-w-lg text-3xl font-semibold tracking-[-0.03em] text-balance text-ink sm:text-4xl">
+        One account to get paid, earn, and pay on Stellar
+      </h1>
+      <p className="mx-auto mt-3 max-w-md text-[15px] leading-relaxed text-subtle">
+        Start with a free test account and 15 USDC. You never need XLM for fees.
+      </p>
+      <div className="mt-8 flex flex-col items-center justify-center gap-2.5 sm:flex-row">
+        <Button size="lg" loading={busy} icon={<Plus className="h-4 w-4" />} onClick={onCreate}>
+          Create test account
+        </Button>
+        {isWebAuthnSupported() ? (
+          <Button
+            variant="outline"
+            size="lg"
+            disabled={busy}
+            icon={<Fingerprint className="h-4 w-4" />}
+            onClick={onPasskey}
+          >
+            Use a passkey
+          </Button>
+        ) : null}
+        <Button variant="ghost" size="lg" icon={<Eye className="h-4 w-4" />} onClick={onDemo}>
+          View demo account
+        </Button>
+      </div>
+      <p className="mt-8 text-[13px] text-subtle">
+        Judging or exploring?{" "}
+        <Link to="/tour" className="link">
+          Run every feature live
+        </Link>
+      </p>
+    </section>
+  );
+}
 
 export function DashboardPage() {
   const {
@@ -89,7 +161,7 @@ export function DashboardPage() {
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
-  const [activityLimit, setActivityLimit] = useState<number>(12);
+  const [activityLimit, setActivityLimit] = useState<number>(PAGE_SIZE);
   const noticeAccountRef = useRef<string | null>(activeAccount?.contractId ?? null);
 
   // Clear cross-account banners & reset pagination when switching or disconnecting accounts
@@ -100,7 +172,7 @@ export function DashboardPage() {
       setActionSuccess(null);
       noticeAccountRef.current = currId;
     }
-    setActivityLimit(12);
+    setActivityLimit(PAGE_SIZE);
   }, [activeAccount?.contractId]);
 
   const handleCreateAndFund = async () => {
@@ -175,709 +247,325 @@ export function DashboardPage() {
       );
   }, [activeAccount?.contractId, proof?.verifiedProofs]);
 
-  const isSyncingAccount = Boolean(activeAccount && summaryLoading && !summary);
+  const syncing = Boolean(activeAccount && summaryLoading && !summary);
 
-  const usdcBalance = summary?.balances.USDC;
-  const eurcBalance = summary?.balances.EURC;
-  const xlmBalance = summary?.balances.XLM;
+  const usdc = summary?.balances.USDC;
+  const eurc = summary?.balances.EURC;
+  const xlm = summary?.balances.XLM;
   const smartAccount = summary?.smartAccount;
   const yieldInfo = summary?.yield;
-  const xoxnoMarket = yieldInfo?.xoxnoUsdcMarket;
+  const market = yieldInfo?.xoxnoUsdcMarket;
+  const buffer = yieldInfo?.activePosition?.buffer;
 
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        eyebrow="Overview · Stellar Testnet"
-        title="Meridian Money Account"
-        subtitle="One 0-XLM Smart Account for USDC invoicing, XOXNO yield, EURC payouts, x402 agents, and ML-DSA-65 recovery."
-        actions={
-          <>
-            <Link
-              to="/tour"
-              className="inline-flex h-9.5 items-center justify-center gap-2 rounded-lg bg-[#1E3A8A] px-4 text-sm font-medium text-white shadow-xs transition-colors hover:bg-[#1E40AF]"
-            >
-              <PlayCircle className="h-4 w-4 shrink-0" />
-              <span>Start 5-Min Live Tour</span>
-            </Link>
-            {activeAccount ? (
-              <Button
-                variant="outline"
-                size="md"
-                loading={summaryLoading}
-                icon={<RefreshCw className="h-3.5 w-3.5" />}
-                onClick={() => void refreshSummary()}
-              >
-                Refresh
-              </Button>
-            ) : null}
-          </>
+  const relayerDown = Boolean(
+    health && !health.relayer.ozChannelsConfigured && !health.relayer.sponsorConfigured
+  );
+
+  const activeRuleCount =
+    smartAccount?.activeContextRulesCount ??
+    smartAccount?.rules.filter((r) => r.active).length ??
+    0;
+
+  let agent: { state: "on" | "attention" | "off"; detail: string } = {
+    state: "off",
+    detail: "Let an AI agent pay, within limits you set",
+  };
+  if (smartAccount?.hasAgentSessionRule) {
+    const allRevoked = Boolean(
+      smartAccount.agentSessionRules?.length &&
+        smartAccount.agentSessionRules.every((r) => Boolean(r.agentPolicy?.revoked))
+    );
+    if (smartAccount.agentPolicyStatus === "unknown") {
+      agent = { state: "attention", detail: "Status unavailable" };
+    } else if (smartAccount.agentPolicyStatus === "revoked" || allRevoked) {
+      agent = { state: "attention", detail: "Revoked" };
+    } else if (smartAccount.agentPolicyStatus === "expired") {
+      agent = { state: "attention", detail: "Expired" };
+    } else {
+      agent = { state: "on", detail: "Active" };
+    }
+  }
+
+  const activityCount = accountTxs.length || matchedBaselineProofs.length;
+
+  let activity: ReactNode;
+  if (syncing) {
+    activity = <SkeletonRows rows={3} label="Loading activity" className="px-5" />;
+  } else if (accountTxs.length > 0) {
+    activity = (
+      <ul className="stagger divide-y divide-line">
+        {accountTxs.slice(0, activityLimit).map((tx) => {
+          const Icon = ACTIVITY_ICONS[tx.category] ?? ShieldCheck;
+          return (
+            <ActivityRow
+              key={tx.id}
+              icon={<Icon className="h-4 w-4" />}
+              title={tx.label}
+              meta={new Date(tx.timestamp).toLocaleString()}
+              trailing={<TxHashLink hash={tx.hash} explorerUrl={tx.explorerUrl} compact />}
+            />
+          );
+        })}
+      </ul>
+    );
+  } else if (matchedBaselineProofs.length > 0) {
+    activity = (
+      <ul className="stagger divide-y divide-line">
+        {matchedBaselineProofs.slice(0, activityLimit).map((tx) => (
+          <ActivityRow
+            key={tx.id}
+            icon={<ShieldCheck className="h-4 w-4" />}
+            title={tx.label}
+            meta="Verified on-chain"
+            trailing={<TxHashLink hash={tx.hash} explorerUrl={tx.explorerUrl} compact />}
+          />
+        ))}
+      </ul>
+    );
+  } else {
+    activity = (
+      <EmptyState
+        title="No activity yet"
+        description={
+          canSign
+            ? "Payments and deposits you make in this browser show up here."
+            : "Nothing recorded in this browser. Full history is on Stellar Expert."
         }
       />
+    );
+  }
 
+  return (
+    <div className="space-y-5">
       {actionError ? (
-        <AlertBanner
-          tone="error"
-          title="Action Failed"
-          onDismiss={() => setActionError(null)}
-        >
+        <Toast tone="error" title="Action failed" onDismiss={() => setActionError(null)}>
           {actionError}
-        </AlertBanner>
+        </Toast>
       ) : null}
-
       {actionSuccess ? (
-        <AlertBanner
-          tone="success"
-          title="Confirmed on Stellar Testnet"
-          onDismiss={() => setActionSuccess(null)}
-        >
+        <Toast tone="success" title="Confirmed on Stellar Testnet" onDismiss={() => setActionSuccess(null)}>
           {actionSuccess}
-        </AlertBanner>
+        </Toast>
       ) : null}
-
       {summaryError ? (
-        <AlertBanner tone="warning" title="Live Balance Sync Issue">
+        <AlertBanner
+          tone="warning"
+          title="Couldn't load live balances"
+          action={
+            <Button variant="outline" size="sm" onClick={() => void refreshSummary()}>
+              Try again
+            </Button>
+          }
+        >
           {summaryError}
         </AlertBanner>
       ) : null}
+      {relayerDown ? (
+        <AlertBanner tone="warning" title="Fee sponsorship is unavailable">
+          The relayer isn't configured, so transactions will fail until it is.
+        </AlertBanner>
+      ) : null}
 
-      {/* Onboarding / Active Account Banner */}
       {!activeAccount ? (
-        <Card className="border-indigo-200/90 bg-white">
-          <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-            <div className="min-w-0 max-w-2xl space-y-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusBadge variant="indigo" dot>
-                  Live Stellar Testnet
-                </StatusBadge>
-                <StatusBadge variant="emerald">0 XLM Gasless Account</StatusBadge>
+        <Welcome
+          busy={accountActionBusy}
+          onCreate={handleCreateAndFund}
+          onPasskey={handleCreatePasskey}
+          onDemo={() =>
+            inspectAccount(VERIFIED_BASELINE_ACCOUNTS[0].id, VERIFIED_BASELINE_ACCOUNTS[0].label)
+          }
+        />
+      ) : (
+        <>
+          <section className="rounded-3xl border border-line bg-surface p-6 shadow-card sm:p-8">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h1 className="text-sm font-medium text-subtle">USDC balance</h1>
+                {syncing ? (
+                  <div role="status" className="mt-2 space-y-3">
+                    <span className="sr-only">Loading balance</span>
+                    <Skeleton className="h-12 w-52 rounded-xl sm:h-14" />
+                    <Skeleton className="h-4 w-28" />
+                  </div>
+                ) : (
+                  <>
+                    <p className="mt-1 text-[44px] leading-none font-semibold tracking-[-0.04em] text-ink sm:text-[56px]">
+                      {usdc ? <AnimatedNumber value={usdc.amount} /> : "—"}
+                    </p>
+                    <p className="mt-2 text-sm text-subtle">
+                      {eurc ? (
+                        <>
+                          <AnimatedNumber value={eurc.amount} /> EURC
+                        </>
+                      ) : null}
+                      {xlm && xlm.amount > 0 ? <> · {xlm.amount.toFixed(2)} XLM</> : null}
+                    </p>
+                  </>
+                )}
               </div>
-              <h2 className="text-lg font-semibold tracking-tight text-slate-900">
-                Verify every Meridian flow live in under 5 minutes
-              </h2>
-              <p className="text-sm leading-relaxed text-slate-600">
-                Create a gasless Testnet Smart Account funded with 15 Circle USDC, set up a Passkey, or inspect a baseline account.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2.5 lg:shrink-0">
-              <Button
-                variant="primary"
-                size="md"
-                loading={accountActionBusy}
-                icon={<PlusCircle className="h-4 w-4" />}
-                onClick={handleCreateAndFund}
+              <button
+                type="button"
+                onClick={() => void refreshSummary()}
+                disabled={summaryLoading}
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-subtle transition-colors hover:bg-sunken hover:text-ink"
+                aria-label="Refresh balances"
               >
+                <RefreshCw className={cx("h-4 w-4", summaryLoading && "animate-spin")} />
+              </button>
+            </div>
+
+            <div className="mt-7 flex justify-around gap-2 sm:justify-start">
+              <Link to="/invoices" className={ACTION_CLASS}>
+                <span className={ACTION_ICON_CLASS}>
+                  <ArrowDownLeft className="h-5 w-5 sm:h-4 sm:w-4" />
+                </span>
+                Receive
+              </Link>
+              <Link to="/pay" className={ACTION_CLASS}>
+                <span className={ACTION_ICON_CLASS}>
+                  <ArrowUpRight className="h-5 w-5 sm:h-4 sm:w-4" />
+                </span>
+                Pay
+              </Link>
+              <Link to="/grow" className={ACTION_CLASS}>
+                <span className={ACTION_ICON_CLASS}>
+                  <TrendingUp className="h-5 w-5 sm:h-4 sm:w-4" />
+                </span>
+                Grow
+              </Link>
+              {canSign ? (
+                <button type="button" onClick={handleFundMore} disabled={accountActionBusy} className={ACTION_CLASS}>
+                  <span className={ACTION_ICON_CLASS}>
+                    {accountActionBusy ? <Spinner size="sm" /> : <Plus className="h-5 w-5 sm:h-4 sm:w-4" />}
+                  </span>
+                  Add funds
+                </button>
+              ) : null}
+            </div>
+          </section>
+
+          {!canSign ? (
+            <div className="flex flex-col gap-3 rounded-xl bg-accent-soft py-2.5 pr-2.5 pl-4 sm:flex-row sm:items-center sm:justify-between">
+              <p className="flex items-center gap-2.5 text-[13px] text-ink">
+                <Eye className="h-4 w-4 shrink-0 text-accent" />
+                You're viewing a demo account. Create your own to make changes.
+              </p>
+              <Button size="sm" loading={accountActionBusy} onClick={handleCreateAndFund}>
                 Create & Fund 15 USDC
               </Button>
-              {isWebAuthnSupported() ? (
-                <Button
-                  variant="outline"
-                  size="md"
-                  loading={accountActionBusy}
-                  icon={<Fingerprint className="h-4 w-4" />}
-                  onClick={handleCreatePasskey}
-                >
-                  Passkey Account
-                </Button>
-              ) : null}
-              <Button
-                variant="ghost"
-                size="md"
-                icon={<Eye className="h-4 w-4" />}
-                onClick={() =>
-                  inspectAccount(
-                    VERIFIED_BASELINE_ACCOUNTS[0].id,
-                    VERIFIED_BASELINE_ACCOUNTS[0].label
-                  )
-                }
-              >
-                Inspect Baseline
-              </Button>
             </div>
-          </div>
-        </Card>
-      ) : (
-        <Card padding="sm" className="border-slate-200 bg-white">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-              <StatusBadge
-                variant={
-                  activeAccount.mode === "inspect"
-                    ? "amber"
-                    : activeAccount.mode === "passkey"
-                      ? "indigo"
-                      : "emerald"
-                }
-                dot
-              >
-                {activeAccount.mode === "inspect"
-                  ? "Read-Only Baseline"
-                  : activeAccount.mode === "passkey"
-                    ? "Passkey Account"
-                    : "Active Smart Account"}
-              </StatusBadge>
-              <AddressPill
-                address={activeAccount.contractId}
-                label="Account"
-                explorerUrl={accountExplorerUrl(activeAccount.contractId)}
-              />
-              {activeAccount.deployTxHash ? (
-                <TxHashLink
-                  hash={activeAccount.deployTxHash}
-                  label="Deploy"
-                  compact
-                />
-              ) : null}
-            </div>
-            <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
-              {canSign ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  loading={accountActionBusy}
-                  icon={<Sparkles className="h-3.5 w-3.5" />}
-                  onClick={handleFundMore}
-                >
-                  +15 Real USDC
-                </Button>
-              ) : (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  loading={accountActionBusy}
-                  icon={<PlusCircle className="h-3.5 w-3.5" />}
-                  onClick={handleCreateAndFund}
-                >
-                  Create Signing Account
-                </Button>
-              )}
-              <Link
-                to="/tour"
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 text-xs font-medium text-[#1E3A8A] transition-colors hover:bg-indigo-100/70"
-              >
-                <PlayCircle className="h-3.5 w-3.5" />
-                <span>5-Min Tour</span>
-              </Link>
-            </div>
-          </div>
-        </Card>
-      )}
+          ) : null}
 
-      {/* Live Token Balances (Circle USDC / Circle EURC / Stellar XLM) */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <StatCard
-          label="Circle USDC Balance"
-          loading={isSyncingAccount}
-          value={
-            usdcBalance ? `${usdcBalance.amount.toFixed(4)} USDC` : "—"
-          }
-          subvalue={
-            isSyncingAccount ? (
-              "Syncing live balance from Stellar Testnet..."
-            ) : usdcBalance ? (
-              <span className="flex flex-wrap items-center gap-1.5">
-                <span>Circle Testnet USDC</span>
-                <a
-                  href={contractExplorerUrl(usdcBalance.sac)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="mono-num text-[#1E3A8A] hover:underline"
-                >
-                  {usdcBalance.sac.slice(0, 6)}...
-                </a>
-              </span>
-            ) : (
-              "Create or select an account to view live balance"
-            )
-          }
-          icon={<Coins className="h-4 w-4" />}
-          tone="indigo"
-        />
-
-        <StatCard
-          label="Circle EURC Balance"
-          loading={isSyncingAccount}
-          value={
-            eurcBalance ? `${eurcBalance.amount.toFixed(4)} EURC` : "—"
-          }
-          subvalue={
-            isSyncingAccount ? (
-              "Syncing live EURC balance..."
-            ) : eurcBalance ? (
-              <span className="flex flex-wrap items-center gap-1.5">
-                <span>Circle Testnet EURC</span>
-                <a
-                  href={contractExplorerUrl(eurcBalance.sac)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="mono-num text-[#1E3A8A] hover:underline"
-                >
-                  {eurcBalance.sac.slice(0, 6)}...
-                </a>
-              </span>
-            ) : (
-              "Live EURC balance read directly on-chain"
-            )
-          }
-          icon={<ArrowLeftRight className="h-4 w-4" />}
-          tone="default"
-        />
-
-        <StatCard
-          label="Native XLM Balance"
-          loading={isSyncingAccount}
-          value={
-            xlmBalance ? `${xlmBalance.amount.toFixed(4)} XLM` : "—"
-          }
-          subvalue={
-            isSyncingAccount
-              ? "Syncing live XLM balance..."
-              : xlmBalance
-                ? "0 XLM required — gas sponsored via relayer"
-                : "Gasless fee sponsorship active on Testnet"
-          }
-          icon={<Sparkles className="h-4 w-4" />}
-          tone="emerald"
-        />
-      </div>
-
-      {/* Protection Posture & Live XOXNO Yield Position */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <Card
-          title="Account Security Posture"
-          subtitle="Live signer rules and spending guardrails read from your Smart Account"
-          headerAction={
-            <Link
-              to="/recovery"
-              className="text-xs font-medium text-[#1E3A8A] hover:underline"
-            >
-              Manage rules
-            </Link>
-          }
-        >
-          <div className="divide-y divide-slate-100">
-            <div className="flex items-center justify-between gap-3 py-3 first:pt-0">
-              <div className="min-w-0">
-                <p className="text-sm font-medium text-slate-900">
-                  Programmable Smart Account
-                </p>
-                <p className="text-xs text-slate-500">
-                  {smartAccount?.isSmartAccount
-                    ? (() => {
-                        const activeCount =
-                          smartAccount.activeContextRulesCount ??
-                          smartAccount.rules.filter((r) => r.active).length;
-                        const totalCount = smartAccount.contextRulesCount;
-                        return activeCount === totalCount
-                          ? `${activeCount} active access rule${activeCount === 1 ? "" : "s"} verified on-chain`
-                          : `${activeCount} active of ${totalCount} access rules verified on-chain`;
-                      })()
-                    : "Create or inspect a Testnet Smart Account"}
-                </p>
-              </div>
-              <StatusBadge
-                variant={smartAccount?.isSmartAccount ? "emerald" : "neutral"}
-                dot
-              >
-                {smartAccount?.isSmartAccount ? "Verified" : "Pending"}
-              </StatusBadge>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 py-3">
-              <div className="min-w-0">
-                <p className="text-sm font-medium text-slate-900">
-                  Post-Quantum Recovery (ML-DSA-65)
-                </p>
-                <p className="text-xs text-slate-500">
-                  Quantum-resistant recovery signer backed by Stellar Protocol 30
-                </p>
-              </div>
-              {smartAccount?.hasPqRecoverySigner ? (
-                <StatusBadge variant="emerald" dot>
-                  Protected
-                </StatusBadge>
-              ) : (
-                <Link
-                  to="/recovery"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800 hover:bg-amber-100"
-                >
-                  <ShieldAlert className="h-3 w-3" />
-                  <span>Add Backup</span>
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+            <Card
+              title="Earning"
+              headerAction={
+                <Link to="/grow" className="link text-[13px]">
+                  Manage
                 </Link>
-              )}
-            </div>
-
-            <div className="flex items-center justify-between gap-3 py-3">
-              <div className="min-w-0">
-                <p className="text-sm font-medium text-slate-900">
-                  AI Agent Spending Policy (x402)
-                </p>
-                <p className="text-xs text-slate-500">
-                  Per-tx cap, merchant allowlist & instant owner kill-switch
-                </p>
-              </div>
-              {smartAccount?.hasAgentSessionRule ? (
-                smartAccount.agentPolicyStatus === "unknown" ? (
-                  <StatusBadge variant="amber" dot>
-                    Status Unavailable
-                  </StatusBadge>
-                ) : smartAccount.agentPolicyStatus === "revoked" ||
-                  (smartAccount.agentSessionRules?.length &&
-                    smartAccount.agentSessionRules.every(
-                      (r) => Boolean(r.agentPolicy?.revoked)
-                    )) ? (
-                  <StatusBadge variant="amber" dot>
-                    Revoked
-                  </StatusBadge>
-                ) : smartAccount.agentPolicyStatus === "expired" ? (
-                  <StatusBadge variant="neutral" dot>
-                    Expired
-                  </StatusBadge>
-                ) : (
-                  <StatusBadge variant="indigo" dot>
-                    Active
-                  </StatusBadge>
-                )
-              ) : (
-                <Link
-                  to="/agents"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                >
-                  <span>Configure</span>
-                </Link>
-              )}
-            </div>
-
-            <div className="flex items-center justify-between gap-3 py-3 last:pb-0">
-              <div className="min-w-0">
-                <p className="text-sm font-medium text-slate-900">
-                  Fee Sponsorship & 3-Oracle Guard
-                </p>
-                <p className="text-xs text-slate-500">
-                  {health?.relayer.ozChannelsConfigured
-                    ? "Sponsored relayer with fallback ready"
-                    : health?.relayer.sponsorConfigured
-                      ? "Testnet fee sponsorship active"
-                      : "Checking live relayer status"}
-                </p>
-              </div>
-              <StatusBadge
-                variant={
-                  health?.relayer.ozChannelsConfigured ||
-                  health?.relayer.sponsorConfigured
-                    ? "emerald"
-                    : "amber"
-                }
-                dot
-              >
-                {health?.relayer.ozChannelsConfigured ||
-                health?.relayer.sponsorConfigured
-                  ? "Ready"
-                  : "Syncing"}
-              </StatusBadge>
-            </div>
-          </div>
-        </Card>
-
-        <Card
-          title="Live XOXNO Yield Position"
-          subtitle="Real Circle USDC lending on XOXNO Testnet, protected by 3-Oracle Guard"
-          headerAction={
-            <Link
-              to="/grow"
-              className="text-xs font-medium text-[#1E3A8A] hover:underline"
+              }
             >
-              Open Grow
-            </Link>
-          }
-        >
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="rounded-lg border border-slate-100 bg-slate-50/80 p-3.5">
-              <p className="text-xs font-medium text-slate-500">
-                Supplied Collateral
-              </p>
-              {summaryLoading && !summary ? (
-                <div className="mt-1.5 h-6 w-28 animate-pulse rounded bg-slate-200/80" />
+              {syncing ? (
+                <div role="status" className="space-y-3">
+                  <span className="sr-only">Loading yield position</span>
+                  <Skeleton className="h-8 w-36" />
+                  <Skeleton className="h-4 w-24" />
+                  <Skeleton className="h-4 w-full" />
+                </div>
               ) : (
-                <p className="mono-num mt-1 text-xl font-semibold text-slate-900">
-                  {yieldInfo
-                    ? `${yieldInfo.totalCollateralUsdc.amount.toFixed(4)} USDC`
-                    : "—"}
-                </p>
-              )}
-              <p className="mt-1 text-[11px] text-slate-500">
-                {summaryLoading && !summary
-                  ? "Syncing live XOXNO position..."
-                  : yieldInfo?.activePosition?.active
-                    ? `XOXNO Position #${yieldInfo.activePosition.xoxnoAccountId}`
-                    : "No active lending balance"}
-              </p>
-            </div>
-
-            <div className="rounded-lg border border-slate-100 bg-slate-50/80 p-3.5">
-              <p className="text-xs font-medium text-slate-500">
-                Live XOXNO USDC Supply APY
-              </p>
-              {summaryLoading && !summary ? (
-                <div className="mt-1.5 h-6 w-20 animate-pulse rounded bg-slate-200/80" />
-              ) : (
-                <p className="mono-num mt-1 text-xl font-semibold text-emerald-700">
-                  {xoxnoMarket
-                    ? `${xoxnoMarket.supplyApyPercent.toFixed(2)}%`
-                    : "—"}
-                </p>
-              )}
-              <p className="mt-1 text-[11px] text-slate-500">
-                {summaryLoading && !summary
-                  ? "Reading live XOXNO market..."
-                  : xoxnoMarket
-                    ? `Live XOXNO Testnet (${xoxnoMarket.hubName})`
-                    : "Select or create account to view live market"}
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-white px-3.5 py-2.5 text-xs">
-            <span className="text-slate-600">On-Chain Liquid Buffer</span>
-            <span className="mono-num font-semibold text-slate-900">
-              {isSyncingAccount
-                ? "Syncing..."
-                : yieldInfo?.activePosition?.buffer &&
-                    BigInt(yieldInfo.activePosition.buffer.raw) > 0n
-                  ? `${yieldInfo.activePosition.buffer.amount.toFixed(2)} USDC (on-chain)`
-                  : activeAccount
-                    ? "Not set on-chain (0.00 USDC)"
-                    : "—"}
-            </span>
-          </div>
-
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-slate-500">
-              Non-custodial routing — funds return directly to your Smart Account.
-            </p>
-            <Link
-              to="/grow"
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[#1E3A8A] hover:underline"
-            >
-              <span>Manage buffer &amp; yield</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
-          </div>
-        </Card>
-      </div>
-
-      {/* Quick Actions — 4 Verbs */}
-      <div>
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <h2 className="border-l-2 border-[#1E3A8A] pl-2.5 text-[15px] font-semibold tracking-tight text-slate-900">
-            Core Account Flows
-          </h2>
-          <span className="text-xs text-slate-500">
-            Live Stellar Testnet
-          </span>
-        </div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {QUICK_ACTIONS.map((item) => {
-            const Icon = item.icon;
-            return (
-              <Link
-                key={item.to}
-                to={item.to}
-                className="group flex min-w-0 flex-col justify-between rounded-xl border border-slate-200 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-all hover:border-indigo-300 hover:shadow-sm"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-50 text-[#1E3A8A] transition-colors group-hover:bg-[#1E3A8A] group-hover:text-white">
-                      <Icon className="h-4.5 w-4.5" />
-                    </span>
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      {item.verb}
-                    </span>
-                  </div>
-                  <h3 className="mt-3.5 text-sm font-semibold text-slate-900">
-                    {item.title}
-                  </h3>
-                  <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                    {item.description}
+                <>
+                  <p className="text-[28px] leading-tight font-semibold tracking-[-0.02em] text-ink">
+                    {yieldInfo ? <AnimatedNumber value={yieldInfo.totalCollateralUsdc.amount} /> : "—"}{" "}
+                    <span className="text-base font-medium text-subtle">USDC</span>
                   </p>
-                </div>
-                <div className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-[#1E3A8A]">
-                  <span>Open {item.verb}</span>
-                  <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
-                </div>
-              </Link>
-            );
-          })}
-        </div>
-      </div>
+                  <p className="mt-1 text-sm">
+                    {market ? (
+                      <span className="font-medium text-ok">
+                        {market.supplyApyPercent.toFixed(2)}% APY
+                      </span>
+                    ) : null}
+                    <span className="text-subtle">
+                      {yieldInfo?.activePosition?.active ? " on XOXNO" : " · nothing supplied yet"}
+                    </span>
+                  </p>
+                  <div className="mt-4 border-t border-line pt-1.5">
+                    <DetailRow label="Kept ready to spend">
+                      <span className="tabular-nums">
+                        {buffer && BigInt(buffer.raw) > 0n
+                          ? `${buffer.amount.toFixed(2)} USDC`
+                          : "Not set"}
+                      </span>
+                    </DetailRow>
+                  </div>
+                </>
+              )}
+            </Card>
 
-      {/* Account-Scoped Recent Activity (Paginated + Verified Baseline Proofs) */}
-      <Card
-        title={
-          accountTxs.length > 0
-            ? `Recent Account Activity (${accountTxs.length})`
-            : matchedBaselineProofs.length > 0
-              ? `Verified Baseline Activity (${matchedBaselineProofs.length})`
-              : "Recent Account Activity"
-        }
-        subtitle={
-          accountTxs.length > 0
-            ? "Browser-recorded Stellar Testnet transactions for the selected Smart Account."
-            : matchedBaselineProofs.length > 0
-              ? "Auditable on-chain baseline proofs for this inspected Testnet Smart Account."
-              : activeAccount
-                ? "Local browser history for the selected Smart Account."
-                : "Select or create a Smart Account to track live transactions."
-        }
-        headerAction={
-          <div className="flex flex-wrap items-center gap-3">
-            {activeAccount ? (
+            <Card title="Security">
+              <ul>
+                <SecurityRow
+                  to="/recovery"
+                  label="Smart account"
+                  loading={syncing}
+                  state={smartAccount?.isSmartAccount ? "on" : "off"}
+                  detail={
+                    smartAccount?.isSmartAccount
+                      ? `${activeRuleCount} active access rule${activeRuleCount === 1 ? "" : "s"}`
+                      : "Not detected"
+                  }
+                />
+                <SecurityRow
+                  to="/recovery"
+                  label="Quantum-safe key"
+                  loading={syncing}
+                  state={smartAccount?.hasPqRecoverySigner ? "on" : "off"}
+                  detail={smartAccount?.hasPqRecoverySigner ? "Added" : "Add a second key"}
+                />
+                <SecurityRow
+                  to="/agents"
+                  label="Agent spending limits"
+                  loading={syncing}
+                  state={agent.state}
+                  detail={agent.detail}
+                />
+              </ul>
+            </Card>
+          </div>
+
+          <Card
+            title="Activity"
+            padding="none"
+            headerAction={
               <a
                 href={accountExplorerUrl(activeAccount.contractId)}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-[#1E3A8A] hover:underline"
+                className="link inline-flex items-center gap-1 text-[13px]"
               >
-                <span>Stellar Expert</span>
+                Stellar Expert
                 <ExternalLink className="h-3 w-3" />
               </a>
-            ) : null}
-            <Link
-              to="/proof"
-              className="inline-flex items-center gap-1 text-xs font-medium text-[#1E3A8A] hover:underline"
-            >
-              <span>All Proofs →</span>
-            </Link>
-          </div>
-        }
-        padding="none"
-      >
-        {accountTxs.length > 0 ? (
-          <div>
-            <ul className="divide-y divide-slate-100">
-              {accountTxs.slice(0, activityLimit).map((tx) => (
-                <li
-                  key={tx.id}
-                  className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+            }
+          >
+            {activity}
+            {!syncing && activityCount > PAGE_SIZE ? (
+              <div className="flex justify-center border-t border-line py-2">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    setActivityLimit((n) => (n < activityCount ? n + 20 : PAGE_SIZE))
+                  }
                 >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                      <span className="text-sm font-medium text-slate-900">
-                        {tx.label}
-                      </span>
-                      <StatusBadge variant="neutral">{tx.category}</StatusBadge>
-                    </div>
-                    <p className="text-xs text-slate-500">
-                      {tx.ledger ? `Ledger #${tx.ledger.toLocaleString()} · ` : ""}
-                      {tx.sponsorMode ? `Sponsor: ${tx.sponsorMode} · ` : ""}
-                      {new Date(tx.timestamp).toLocaleTimeString()}
-                    </p>
-                  </div>
-                  <div className="shrink-0">
-                    <TxHashLink hash={tx.hash} explorerUrl={tx.explorerUrl} />
-                  </div>
-                </li>
-              ))}
-            </ul>
-            {accountTxs.length > 12 ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/60 px-5 py-3 text-xs">
-                <span className="text-slate-500">
-                  Showing {Math.min(activityLimit, accountTxs.length)} of{" "}
-                  {accountTxs.length} recorded transactions
-                </span>
-                <div className="flex items-center gap-2">
-                  {activityLimit < accountTxs.length ? (
-                    <>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() =>
-                          setActivityLimit((prev) =>
-                            Math.min(accountTxs.length, prev + 20)
-                          )
-                        }
-                      >
-                        Show More (+
-                        {Math.min(20, accountTxs.length - activityLimit)})
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setActivityLimit(accountTxs.length)}
-                      >
-                        Show All ({accountTxs.length})
-                      </Button>
-                    </>
-                  ) : (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setActivityLimit(12)}
-                    >
-                      Show Latest 12
-                    </Button>
-                  )}
-                </div>
+                  {activityLimit < activityCount
+                    ? `Show more (${activityCount - activityLimit})`
+                    : "Show less"}
+                </Button>
               </div>
             ) : null}
-          </div>
-        ) : matchedBaselineProofs.length > 0 ? (
-          <ul className="divide-y divide-slate-100">
-            {matchedBaselineProofs.map((tx) => (
-              <li
-                key={tx.id}
-                className="flex flex-col gap-2 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" />
-                  <span className="text-sm font-medium text-slate-900">
-                    {tx.label}
-                  </span>
-                  <StatusBadge variant="emerald">Verified Baseline</StatusBadge>
-                </div>
-                <div className="shrink-0">
-                  <TxHashLink hash={tx.hash} explorerUrl={tx.explorerUrl} />
-                </div>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <div className="flex flex-col items-center justify-between gap-3 px-5 py-6 text-center sm:flex-row sm:text-left">
-            <div className="space-y-0.5">
-              <p className="text-sm font-medium text-slate-700">
-                {activeAccount?.mode === "inspect"
-                  ? "No local browser transactions recorded for this read-only account"
-                  : activeAccount
-                    ? "No transactions recorded in this browser yet"
-                    : "No active Smart Account selected"}
-              </p>
-              <p className="text-xs text-slate-500">
-                {activeAccount?.mode === "inspect"
-                  ? "Inspect full historical on-chain activity directly on Stellar Expert."
-                  : "Run the 5-Min Live Tour or any flow above to record receipts here."}
-              </p>
-            </div>
-            {activeAccount ? (
-              <a
-                href={accountExplorerUrl(activeAccount.contractId)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-[#1E3A8A] hover:underline"
-              >
-                <span>Open on Stellar Expert</span>
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
-            ) : (
-              <Link
-                to="/proof"
-                className="shrink-0 text-xs font-semibold text-[#1E3A8A] hover:underline"
-              >
-                View Proofs →
-              </Link>
-            )}
-          </div>
-        )}
-      </Card>
+          </Card>
+        </>
+      )}
     </div>
   );
 }

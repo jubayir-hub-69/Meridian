@@ -2,12 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { StrKey } from "@stellar/stellar-sdk";
 import {
-  ArrowRightLeft,
   CheckCircle2,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   UserPlus,
-  XCircle,
 } from "lucide-react";
 import {
   createSupplierFaucet,
@@ -28,11 +27,16 @@ import {
   AlertBanner,
   Button,
   Card,
+  DetailRow,
+  Disclosure,
+  Expander,
   PageHeader,
+  Segmented,
+  Skeleton,
   SmartAccountRequiredBanner,
-  Spinner,
-  StatusBadge,
+  Toast,
   TxHashLink,
+  cx,
 } from "../components/UiPrimitives";
 
 const AMOUNT_PRESETS = ["0.01", "0.05", "0.10"] as const;
@@ -431,19 +435,24 @@ export function PayPage() {
   const parityPool = oracles?.pools.paritySeeded ?? null;
   const fxQuote = oracles?.swapQuoteUsdcToEurc ?? null;
 
+  const amountNumber = Number(amountUsdc);
+  const estimate =
+    fxQuote && Number.isFinite(amountNumber) && amountNumber > 0
+      ? amountNumber * fxQuote.fairOutEurc
+      : null;
+  const quote = parityPool?.quotes.for001Usdc ?? null;
+  const passesGuard = quote
+    ? slippageBps <= 250
+      ? quote.passesAt250Bps
+      : quote.passesAt500Bps
+    : null;
+  const firstLoad = loadingOracles && !oracles;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        eyebrow="Pay · Oracle-Guarded FX"
-        title="USDC → EURC Swap & Pay"
-        subtitle="Swap Circle USDC to Circle EURC and pay suppliers atomically under live 3-oracle price protection."
-        badge={
-          fxQuote ? (
-            <StatusBadge variant="indigo" dot>
-              3-Oracle Fair Rate: 1 USDC = {fxQuote.fairOutEurc.toFixed(4)} EURC
-            </StatusBadge>
-          ) : null
-        }
+        title="Pay"
+        subtitle="Send euros (EURC) to a supplier, straight from your USDC balance."
         actions={
           <Button
             variant="outline"
@@ -452,14 +461,14 @@ export function PayPage() {
             icon={<RefreshCw className="h-3.5 w-3.5" />}
             onClick={() => void loadOracles()}
           >
-            Refresh Pool Quotes
+            Refresh rates
           </Button>
         }
       />
 
       {!canSign ? (
         <SmartAccountRequiredBanner
-          featureName="Oracle-Guarded Swap-and-Pay"
+          featureName="swap and pay"
           onCreateAndFund={handleCreateAndFund}
           busy={accountActionBusy}
           readOnlyMode={activeAccount?.mode === "inspect"}
@@ -467,433 +476,336 @@ export function PayPage() {
       ) : null}
 
       {notice ? (
-        <AlertBanner
+        <Toast
           tone={notice.tone}
           title={notice.title}
           onDismiss={() => setNotice(null)}
           action={
             notice.txHash ? (
-              <TxHashLink
-                hash={notice.txHash}
-                explorerUrl={notice.explorerUrl}
-                label="Testnet Tx"
-              />
+              <TxHashLink hash={notice.txHash} explorerUrl={notice.explorerUrl} label="Transaction" />
             ) : undefined
           }
         >
           <p>{notice.message}</p>
           {notice.rawDetails ? (
             <details className="mt-2">
-              <summary className="cursor-pointer text-xs font-medium underline-offset-2 hover:underline">
-                Inspect raw Soroban diagnostic
-              </summary>
-              <pre className="meridian-scroll mt-1.5 overflow-x-auto rounded-lg bg-slate-900 p-2.5 text-[11px] text-slate-100">
+              <summary className="text-xs font-medium hover:underline">Technical details</summary>
+              <pre className="meridian-scroll mt-1.5 overflow-x-auto rounded-lg bg-sunken p-2.5 text-[11px]">
                 {notice.rawDetails}
               </pre>
             </details>
           ) : null}
-        </AlertBanner>
+        </Toast>
       ) : null}
 
       {oraclesError ? (
-        <AlertBanner tone="error" title="Unable to load live pool telemetry">
+        <AlertBanner tone="error" title="Couldn't load live rates">
           {oraclesError}
         </AlertBanner>
       ) : null}
 
-      {/* Recipient & Payment Parameters Card */}
-      <Card
-        title="1. Supplier & Swap Configuration"
-        subtitle="Enter or provision a Testnet EURC supplier and set swap parameters."
-        headerAction={
-          summary ? (
-            <span className="mono-num text-xs font-medium text-slate-600">
-              Available: {Number(summary.balances.USDC.formatted).toFixed(4)} USDC
-            </span>
-          ) : null
-        }
-      >
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
-            <div className="min-w-0 md:col-span-6">
-              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                <label
-                  htmlFor="pay-recipient"
-                  className="text-xs font-medium text-slate-700"
-                >
-                  EURC Supplier Address (G... or C...)
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
+        <div className="min-w-0 lg:col-span-7">
+          <Card padding="lg">
+            <div className="space-y-6">
+              <div>
+                <div className="flex items-baseline justify-between gap-3">
+                  <label htmlFor="pay-amount" className="field-label">
+                    You send
+                  </label>
+                  {summary ? (
+                    <span className="text-xs tabular-nums text-subtle">
+                      Available {Number(summary.balances.USDC.formatted).toFixed(2)} USDC
+                    </span>
+                  ) : null}
+                </div>
+                <div className="flex items-baseline gap-3 border-b border-line-strong pb-2 transition-colors focus-within:border-accent">
+                  <input
+                    id="pay-amount"
+                    type="text"
+                    inputMode="decimal"
+                    value={amountUsdc}
+                    onChange={(e) => setAmountUsdc(e.target.value)}
+                    placeholder="0.00"
+                    className="min-w-0 flex-1 bg-transparent text-4xl font-semibold tracking-[-0.03em] tabular-nums text-ink outline-none placeholder:text-subtle"
+                  />
+                  <span className="text-lg font-medium text-subtle">USDC</span>
+                </div>
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex gap-1.5">
+                    {AMOUNT_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setAmountUsdc(preset)}
+                        className={cx(
+                          "rounded-full px-3 py-1 text-xs font-medium tabular-nums transition-colors",
+                          amountUsdc === preset
+                            ? "bg-accent-soft text-accent"
+                            : "bg-sunken text-muted hover:text-ink"
+                        )}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="text-[13px] text-subtle">
+                    {firstLoad ? (
+                      <Skeleton className="h-4 w-32" />
+                    ) : estimate !== null ? (
+                      <>
+                        ≈ <span className="font-medium text-ink tabular-nums">{estimate.toFixed(4)} EURC</span> at
+                        the reference rate
+                      </>
+                    ) : null}
+                  </div>
+                  <p className="text-xs text-subtle">
+                    This Testnet pool is small: 0.01 USDC keeps price impact low.
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="pay-recipient" className="field-label">
+                  To
                 </label>
+                <input
+                  id="pay-recipient"
+                  type="text"
+                  value={recipient}
+                  onChange={(e) => setRecipient(e.target.value)}
+                  placeholder="Supplier address (G… or C…)"
+                  className="field mono-num"
+                />
                 <Button
-                  variant="outline"
+                  variant="ghost"
                   size="sm"
+                  className="mt-1.5 -ml-3"
                   loading={creatingSupplier}
                   icon={<UserPlus className="h-3.5 w-3.5" />}
                   onClick={() => void handleCreateSupplier()}
                 >
-                  Create Real Testnet EURC Supplier
+                  Create a test supplier
                 </Button>
-              </div>
-              <input
-                id="pay-recipient"
-                type="text"
-                value={recipient}
-                onChange={(e) => setRecipient(e.target.value)}
-                placeholder="G... or C... (EURC supplier address)"
-                className="mono-num w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A8A] sm:text-sm"
-              />
-            </div>
-
-            <div className="min-w-0 md:col-span-3">
-              <label
-                htmlFor="pay-amount"
-                className="mb-1.5 block text-xs font-medium text-slate-700"
-              >
-                Swap Amount (Circle USDC)
-              </label>
-              <input
-                id="pay-amount"
-                type="text"
-                inputMode="decimal"
-                value={amountUsdc}
-                onChange={(e) => setAmountUsdc(e.target.value)}
-                placeholder="0.01"
-                className="mono-num w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#1E3A8A]"
-              />
-              <div className="mt-1.5 flex flex-wrap gap-1.5">
-                {AMOUNT_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setAmountUsdc(preset)}
-                    className={`mono-num rounded border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
-                      amountUsdc === preset
-                        ? "border-[#1E3A8A] bg-indigo-50 text-[#1E3A8A]"
-                        : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-                    }`}
-                  >
-                    {preset}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="min-w-0 md:col-span-3">
-              <label
-                htmlFor="pay-slippage"
-                className="mb-1.5 block text-xs font-medium text-slate-700"
-              >
-                Max Oracle Slippage Guard
-              </label>
-              <select
-                id="pay-slippage"
-                value={slippageBps}
-                onChange={(e) => {
-                  setSlippageTouched(true);
-                  setSlippageBps(Number(e.target.value));
-                }}
-                className="mono-num w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#1E3A8A]"
-              >
-                <option value={250}>250 bps (2.50%)</option>
-                <option value={500}>500 bps (5.00%)</option>
-              </select>
-              <p className="mt-1.5 text-[11px] text-slate-500">
-                0.01 USDC minimizes small-pool price impact on Testnet.
-              </p>
-            </div>
-          </div>
-
-          {createdSupplier ? (
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-xs text-emerald-950">
-              <span className="font-semibold">Live Testnet Supplier Ready:</span>
-              <AddressPill
-                address={createdSupplier.publicKey}
-                explorerUrl={createdSupplier.explorerUrl}
-              />
-              <StatusBadge variant="emerald">
-                Trustlines: {createdSupplier.trustlines.join(" + ")}
-              </StatusBadge>
-              {createdSupplier.trustlineTx ? (
-                <TxHashLink
-                  hash={createdSupplier.trustlineTx}
-                  explorerUrl={createdSupplier.explorerUrls.trustline ?? undefined}
-                  label="Trustline Tx"
-                  compact
-                />
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-      </Card>
-
-      {/* Live Pool vs 3-Oracle Comparison Cards */}
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="border-l-2 border-[#1E3A8A] pl-2.5 text-base font-semibold tracking-tight text-slate-900">
-              2. Live Soroswap Pools vs 3-Oracle Guard
-            </h2>
-            <p className="mt-0.5 pl-3 text-xs text-slate-500">
-              Live AMM reserves compared against on-chain 3-oracle price floors.
-            </p>
-          </div>
-          {oraclesLedger ? (
-            <StatusBadge variant="neutral">
-              Ledger {oraclesLedger.toLocaleString()}
-            </StatusBadge>
-          ) : null}
-        </div>
-
-        {loadingOracles && !oracles ? (
-          <Card>
-            <div className="flex items-center justify-center gap-3 py-10 text-sm text-slate-500">
-              <Spinner size="md" />
-              <span>Comparing live Testnet Soroswap AMM reserves against 3-oracle median...</span>
-            </div>
-          </Card>
-        ) : skewedPool && parityPool ? (
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-            {/* Card A: Public Skewed Pool -> Will Fail Closed (#7021) */}
-            <Card
-              className="border-rose-200/90"
-              title="Public Skewed Soroswap Pool"
-              subtitle="Distorted public Testnet pool — fails closed (#7021) before moving funds."
-              headerAction={
-                <StatusBadge variant="rose" dot>
-                  Will Fail Closed (#7021)
-                </StatusBadge>
-              }
-            >
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  <AddressPill
-                    label="Pair"
-                    address={skewedPool.pairContractId}
-                    explorerUrl={skewedPool.pairExplorerUrl}
-                  />
-                  <AddressPill
-                    label="Public Skewed Router"
-                    address={skewedPool.defiRouterId}
-                    explorerUrl={contractExplorerUrl(skewedPool.defiRouterId)}
-                  />
-                </div>
-
-                <dl className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 text-xs">
-                  <div className="flex items-center justify-between gap-2 py-2.5">
-                    <dt className="text-slate-500">Live Pool Spot Rate</dt>
-                    <dd className="mono-num font-semibold text-rose-700">
-                      {skewedPool.spotRateEurcPerUsdc.toFixed(6)} EURC / USDC
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 py-2.5">
-                    <dt className="text-slate-500">Live 3-Oracle Median</dt>
-                    <dd className="mono-num font-semibold text-slate-900">
-                      {skewedPool.oracleFairRateEurcPerUsdc.toFixed(6)} EURC / USDC
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 py-2.5">
-                    <dt className="text-slate-500">Oracle Deviation</dt>
-                    <dd className="mono-num font-semibold text-rose-700">
-                      {skewedPool.spotDeviationBps > 0 ? "+" : ""}
-                      {skewedPool.spotDeviationBps.toLocaleString()} bps
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 py-2.5">
-                    <dt className="text-slate-500">Live Reserves</dt>
-                    <dd className="mono-num text-right text-slate-700">
-                      {Number(skewedPool.reserves.usdcFormatted).toFixed(2)} USDC /{" "}
-                      {Number(skewedPool.reserves.eurcFormatted).toFixed(2)} EURC
-                    </dd>
-                  </div>
-                </dl>
-
-                <p className="rounded-lg border border-rose-200/80 bg-rose-50/70 p-3 text-xs leading-relaxed text-rose-900">
-                  {skewedPool.oracleGuardReason}
-                </p>
-
-                <Button
-                  variant="danger"
-                  fullWidth
-                  loading={testingRefusal}
-                  disabled={!canSign || executingSwap}
-                  icon={<ShieldAlert className="h-4 w-4" />}
-                  onClick={() => void handleTestSkewedPoolRefusal()}
-                >
-                  Test Fail-Closed Refusal (#7021)
-                </Button>
-
-                {refusalProof ? (
-                  <div className="space-y-2 rounded-xl border border-rose-300 bg-rose-50 p-3.5 text-xs text-rose-950">
-                    <div className="flex items-center gap-2 font-semibold text-rose-800">
-                      <XCircle className="h-4 w-4 shrink-0 text-rose-600" />
-                      <span>
-                        Refused in Live Enforcing Simulation:{" "}
-                        {refusalProof.errorLabel}
-                      </span>
-                    </div>
-                    <p className="leading-relaxed text-rose-900">
-                      Verified via live Soroban RPC enforcing simulation (
-                      {refusalProof.amountUsdc} USDC, {refusalProof.slippageBps}{" "}
-                      bps ceiling). Zero USDC moved.
-                    </p>
-                    <details className="pt-1">
-                      <summary className="cursor-pointer font-medium text-rose-800 hover:underline">
-                        Inspect raw Soroban diagnostic
-                      </summary>
-                      <pre className="meridian-scroll mt-2 overflow-x-auto rounded-lg bg-rose-950/95 p-2.5 text-[11px] text-rose-100">
-                        {refusalProof.rawSummary}
-                      </pre>
-                    </details>
+                {createdSupplier ? (
+                  <div className="mt-1 flex animate-rise flex-wrap items-center gap-2 text-xs text-subtle">
+                    <CheckCircle2 className="h-4 w-4 text-ok" />
+                    Supplier ready
+                    <AddressPill
+                      address={createdSupplier.publicKey}
+                      explorerUrl={createdSupplier.explorerUrl}
+                    />
+                    {createdSupplier.trustlineTx ? (
+                      <TxHashLink
+                        hash={createdSupplier.trustlineTx}
+                        explorerUrl={createdSupplier.explorerUrls.trustline ?? undefined}
+                        label="Setup"
+                        compact
+                      />
+                    ) : null}
                   </div>
                 ) : null}
               </div>
-            </Card>
 
-            {/* Card B: Oracle-Parity Pool -> Verdict Strictly Derived From Quoted Output */}
-            <Card
-              className={
-                parityPool.oracleGuardWillApprove
-                  ? "border-emerald-200/90"
-                  : "border-amber-200/90"
-              }
-              title="Oracle-Parity Soroswap Pool"
-              subtitle="Parity-seeded canonical Soroswap pool maintained within OracleGuard bounds."
-              headerAction={
-                <StatusBadge
-                  variant={parityPool.oracleGuardWillApprove ? "emerald" : "amber"}
-                  dot
-                >
-                  {parityPool.quotes.for001Usdc.passesAt250Bps
-                    ? "Guard Approved (≤250 bps)"
-                    : parityPool.quotes.for001Usdc.passesAt500Bps
-                      ? "Guard Approved (≤500 bps)"
-                      : "Out of Guard Band (#7021)"}
-                </StatusBadge>
-              }
-            >
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  <AddressPill
-                    label="Pair"
-                    address={parityPool.pairContractId}
-                    explorerUrl={parityPool.pairExplorerUrl}
-                  />
-                  <AddressPill
-                    label="Parity Swap Router"
-                    address={contracts.defiRouterParityId}
-                    explorerUrl={contractExplorerUrl(contracts.defiRouterParityId)}
-                  />
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-[13px] font-medium text-muted">Price protection</p>
+                  <p className="text-xs text-subtle">Most the price may differ from the oracles</p>
                 </div>
+                <Segmented
+                  ariaLabel="Maximum price slippage"
+                  value={slippageBps}
+                  onChange={(v) => {
+                    setSlippageTouched(true);
+                    setSlippageBps(v);
+                  }}
+                  options={[
+                    { value: 250, label: "2.5%" },
+                    { value: 500, label: "5%" },
+                  ]}
+                />
+              </div>
 
-                <dl className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 text-xs">
-                  <div className="flex items-center justify-between gap-2 py-2.5">
-                    <dt className="text-slate-500">Live Pool Spot Rate</dt>
-                    <dd className="mono-num font-semibold text-emerald-700">
-                      {parityPool.spotRateEurcPerUsdc.toFixed(6)} EURC / USDC
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 py-2.5">
-                    <dt className="text-slate-500">Live 3-Oracle Median</dt>
-                    <dd className="mono-num font-semibold text-slate-900">
-                      {parityPool.oracleFairRateEurcPerUsdc.toFixed(6)} EURC / USDC
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 py-2.5">
-                    <dt className="text-slate-500">Quoted Output (0.01 USDC)</dt>
-                    <dd
-                      className={`mono-num font-semibold ${
-                        parityPool.oracleGuardWillApprove
-                          ? "text-emerald-700"
-                          : "text-amber-700"
-                      }`}
-                    >
-                      {parityPool.quotes.for001Usdc.amountOutFormatted} EURC
-                      {parityPool.quotes.for001Usdc.effectiveDeviationBps !== undefined
-                        ? ` (${parityPool.quotes.for001Usdc.effectiveDeviationBps > 0 ? "+" : ""}${parityPool.quotes.for001Usdc.effectiveDeviationBps} bps)`
-                        : ""}
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 py-2.5">
-                    <dt className="text-slate-500">On-Chain Guard Floor ({slippageBps} bps)</dt>
-                    <dd className="mono-num text-right text-slate-700">
-                      {slippageBps <= 250
-                        ? parityPool.quotes.for001Usdc.oracleMinOut250BpsFormatted ||
-                          fromStroops(parityPool.quotes.for001Usdc.oracleMinOut250BpsRaw, 7)
-                        : parityPool.quotes.for001Usdc.oracleMinOut500BpsFormatted ||
-                          fromStroops(parityPool.quotes.for001Usdc.oracleMinOut500BpsRaw, 7)}{" "}
-                      EURC min
-                    </dd>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 py-2.5">
-                    <dt className="text-slate-500">Live Reserves</dt>
-                    <dd className="mono-num text-right text-slate-700">
-                      {Number(parityPool.reserves.usdcFormatted).toFixed(4)} USDC /{" "}
-                      {Number(parityPool.reserves.eurcFormatted).toFixed(4)} EURC
-                    </dd>
-                  </div>
-                </dl>
-
-                <p
-                  className={`rounded-lg border p-3 text-xs leading-relaxed ${
-                    parityPool.oracleGuardWillApprove
-                      ? "border-emerald-200/80 bg-emerald-50/70 text-emerald-950"
-                      : "border-amber-200/80 bg-amber-50/70 text-amber-950"
-                  }`}
-                >
-                  {parityPool.oracleGuardReason}
-                </p>
-
+              <div className="space-y-2.5">
                 <Button
-                  variant="emerald"
+                  size="lg"
                   fullWidth
                   loading={executingSwap}
                   disabled={!canSign || testingRefusal}
-                  icon={<ArrowRightLeft className="h-4 w-4" />}
                   onClick={() => void handleExecuteParitySwap()}
                 >
-                  Swap &amp; Pay ({amountUsdc} USDC → EURC)
+                  {executingSwap ? "Paying…" : `Swap & pay ${amountUsdc || "0"} USDC`}
                 </Button>
-
-                {swapReceipt ? (
-                  <div className="space-y-2.5 rounded-xl border border-emerald-300 bg-emerald-50 p-3.5 text-xs text-emerald-950">
-                    <div className="flex items-center gap-2 font-semibold text-emerald-900">
-                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                      <span>Real Circle EURC Delivered to Supplier</span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <TxHashLink
-                        hash={swapReceipt.txHash}
-                        explorerUrl={swapReceipt.explorerUrl}
-                        label="Swap Tx"
-                      />
-                      <AddressPill
-                        label="Supplier"
-                        address={swapReceipt.recipient}
-                        explorerUrl={accountExplorerUrl(swapReceipt.recipient)}
-                      />
-                    </div>
-                    <p className="mono-num text-[11px] text-emerald-900">
-                      Swapped {swapReceipt.amountInUsdc} USDC
-                      {swapReceipt.amountOutEurc
-                        ? ` -> ${swapReceipt.amountOutEurc} EURC`
-                        : " -> Circle EURC"}{" "}
-                      · Max guard {swapReceipt.slippageBps} bps · Sponsor:{" "}
-                      {swapReceipt.sponsorMode}
-                    </p>
-                  </div>
+                {passesGuard === false ? (
+                  <p className="text-center text-xs text-warn">
+                    The current quote is outside this limit, so the payment would be refused.
+                  </p>
+                ) : passesGuard ? (
+                  <p className="flex items-center justify-center gap-1.5 text-xs text-subtle">
+                    <ShieldCheck className="h-3.5 w-3.5 text-ok" />
+                    Price check passes for 0.01 USDC. Larger payments can still be refused.
+                  </p>
                 ) : null}
               </div>
-            </Card>
-          </div>
-        ) : null}
-      </div>
 
-      <div className="flex justify-end text-xs">
-        <Link
-          to="/docs"
-          className="inline-flex items-center font-medium text-[#1E3A8A] hover:underline"
-        >
-          OracleGuard swap &amp; 3-oracle specs in Docs →
-        </Link>
+              <Expander open={Boolean(swapReceipt)}>
+                {swapReceipt ? (
+                  <div className="space-y-2.5 rounded-xl bg-ok-soft p-4">
+                    <p className="flex items-center gap-2 text-sm font-semibold text-ink">
+                      <CheckCircle2 className="h-4 w-4 text-ok" />
+                      Paid {swapReceipt.amountOutEurc ?? ""} EURC
+                    </p>
+                    <p className="text-xs tabular-nums text-muted">
+                      From {swapReceipt.amountInUsdc} USDC · limit {swapReceipt.slippageBps / 100}% ·
+                      fees paid by {swapReceipt.sponsorMode}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <AddressPill
+                        label="To"
+                        address={swapReceipt.recipient}
+                        explorerUrl={accountExplorerUrl(swapReceipt.recipient)}
+                        className="bg-surface"
+                      />
+                      <TxHashLink hash={swapReceipt.txHash} explorerUrl={swapReceipt.explorerUrl} />
+                    </div>
+                  </div>
+                ) : null}
+              </Expander>
+            </div>
+          </Card>
+        </div>
+
+        <div className="min-w-0 space-y-5 lg:col-span-5">
+          <Card title="Bad prices are refused">
+            <p className="text-[13px] leading-relaxed text-muted">
+              Every payment is checked against three price oracles. If a pool quotes too far off,
+              the contract stops it and no money moves.
+            </p>
+
+            {firstLoad ? (
+              <div role="status" className="mt-4 space-y-2">
+                <span className="sr-only">Loading pool rates</span>
+                <Skeleton className="h-14 w-full rounded-xl" />
+              </div>
+            ) : skewedPool ? (
+              <div className="mt-4 grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-line">
+                <div className="bg-surface pr-3">
+                  <p className="text-xs text-subtle">Oracle rate</p>
+                  <p className="mt-0.5 text-xl font-semibold tabular-nums text-ink">
+                    {skewedPool.oracleFairRateEurcPerUsdc.toFixed(4)}
+                  </p>
+                </div>
+                <div className="bg-surface pl-4">
+                  <p className="text-xs text-subtle">Skewed test pool</p>
+                  <p className="mt-0.5 text-xl font-semibold tabular-nums text-bad">
+                    {skewedPool.spotRateEurcPerUsdc.toFixed(4)}
+                  </p>
+                </div>
+              </div>
+            ) : null}
+
+            <Button
+              variant="outline"
+              fullWidth
+              className="mt-4"
+              loading={testingRefusal}
+              disabled={!canSign || executingSwap}
+              icon={<ShieldAlert className="h-4 w-4" />}
+              onClick={() => void handleTestSkewedPoolRefusal()}
+            >
+              Try to pay through the skewed pool
+            </Button>
+
+            <Expander open={Boolean(refusalProof)}>
+              {refusalProof ? (
+                <div className="mt-3 space-y-1.5 rounded-xl bg-ok-soft p-3.5">
+                  <p className="flex items-center gap-2 text-sm font-semibold text-ink">
+                    <ShieldCheck className="h-4 w-4 text-ok" />
+                    Refused — {refusalProof.errorLabel}
+                  </p>
+                  <p className="text-xs leading-relaxed text-muted">
+                    Live simulation of {refusalProof.amountUsdc} USDC with a{" "}
+                    {refusalProof.slippageBps / 100}% limit. Nothing moved.
+                  </p>
+                  <details>
+                    <summary className="text-xs font-medium text-muted hover:underline">
+                      Soroban diagnostic
+                    </summary>
+                    <pre className="meridian-scroll mt-2 max-h-40 overflow-auto rounded-lg bg-surface p-2.5 text-[11px] text-muted">
+                      {refusalProof.rawSummary}
+                    </pre>
+                  </details>
+                </div>
+              ) : null}
+            </Expander>
+          </Card>
+
+          {skewedPool && parityPool && quote ? (
+            <Disclosure
+              title="Pool details"
+              meta={oraclesLedger ? `Ledger ${oraclesLedger.toLocaleString()}` : null}
+            >
+              <div className="space-y-5">
+                {[
+                  { name: "Parity pool (used to pay)", pool: parityPool, router: contracts.defiRouterParityId },
+                  { name: "Skewed public pool", pool: skewedPool, router: skewedPool.defiRouterId },
+                ].map(({ name, pool, router }) => (
+                  <div key={name}>
+                    <p className="text-[13px] font-semibold text-ink">{name}</p>
+                    <div className="divide-y divide-line">
+                      <DetailRow label="Spot rate">
+                        <span className="tabular-nums">{pool.spotRateEurcPerUsdc.toFixed(6)}</span>
+                      </DetailRow>
+                      <DetailRow label="Oracle median">
+                        <span className="tabular-nums">{pool.oracleFairRateEurcPerUsdc.toFixed(6)}</span>
+                      </DetailRow>
+                      <DetailRow label="Reserves">
+                        <span className="tabular-nums">
+                          {Number(pool.reserves.usdcFormatted).toFixed(2)} USDC /{" "}
+                          {Number(pool.reserves.eurcFormatted).toFixed(2)} EURC
+                        </span>
+                      </DetailRow>
+                      <DetailRow label="Pair">
+                        <AddressPill address={pool.pairContractId} explorerUrl={pool.pairExplorerUrl} />
+                      </DetailRow>
+                      <DetailRow label="Router">
+                        <AddressPill address={router} explorerUrl={contractExplorerUrl(router)} />
+                      </DetailRow>
+                    </div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-subtle">{pool.oracleGuardReason}</p>
+                  </div>
+                ))}
+                <div className="divide-y divide-line border-t border-line">
+                  <DetailRow label="Quote for 0.01 USDC">
+                    <span className="tabular-nums">
+                      {quote.amountOutFormatted} EURC
+                      {quote.effectiveDeviationBps !== undefined
+                        ? ` (${quote.effectiveDeviationBps > 0 ? "+" : ""}${quote.effectiveDeviationBps} bps)`
+                        : ""}
+                    </span>
+                  </DetailRow>
+                  <DetailRow label={`Lowest accepted (${slippageBps} bps)`}>
+                    <span className="tabular-nums">
+                      {slippageBps <= 250
+                        ? quote.oracleMinOut250BpsFormatted || fromStroops(quote.oracleMinOut250BpsRaw, 7)
+                        : quote.oracleMinOut500BpsFormatted || fromStroops(quote.oracleMinOut500BpsRaw, 7)}{" "}
+                      EURC
+                    </span>
+                  </DetailRow>
+                  <DetailRow label="Skewed pool deviation">
+                    <span className="tabular-nums">
+                      {skewedPool.spotDeviationBps > 0 ? "+" : ""}
+                      {skewedPool.spotDeviationBps.toLocaleString()} bps
+                    </span>
+                  </DetailRow>
+                </div>
+                <Link to="/docs" className="link text-[13px]">
+                  How the oracle guard works
+                </Link>
+              </div>
+            </Disclosure>
+          ) : null}
+        </div>
       </div>
     </div>
   );

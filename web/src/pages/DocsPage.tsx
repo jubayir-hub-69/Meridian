@@ -940,7 +940,7 @@ export function DocsPage() {
     : null;
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
+    <div className="docs-root min-h-screen bg-canvas text-ink">
       {/* Standalone Topbar — Single "Back to Meridian" Button, Zero Main App Sidebar */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto flex h-16 w-full max-w-7xl items-center justify-between gap-2 px-4 sm:gap-4 sm:px-6 lg:px-8">
@@ -987,7 +987,7 @@ export function DocsPage() {
               ) : null}
             </div>
 
-            <ThemeSwitcher compact />
+            <ThemeSwitcher />
           </div>
         </div>
       </header>
