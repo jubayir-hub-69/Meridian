@@ -237,6 +237,19 @@ export interface XoxnoMarketInfo {
   spokes: unknown[];
 }
 
+export interface RecentTransferEvent {
+  txHash: string;
+  explorerUrl: string;
+  direction: "in" | "out";
+  assetSymbol: "USDC" | "EURC";
+  amountRaw: string;
+  amountFormatted: string;
+  counterparty: string;
+  muxedId: string | null;
+  ledger: number;
+  timestamp: string | null;
+}
+
 export interface AccountSummaryData {
   address: string;
   addressType: "contract" | "account";
@@ -256,6 +269,7 @@ export interface AccountSummaryData {
     xoxnoApiError: string | null;
     xoxnoUsdcMarket: XoxnoMarketInfo | null;
   };
+  recentTransfers: RecentTransferEvent[];
 }
 
 // ============================================================================
@@ -341,6 +355,7 @@ export interface InvoiceRecord {
   detectedMuxedEvents: MuxedTransferEvent[];
   latestMuxedEvent: MuxedTransferEvent | null;
   reconcileSuggestion: InvoiceReconcileSuggestion | null;
+  olderThanScanWindow: boolean;
 }
 
 export interface InvoicesResponseData {
@@ -362,6 +377,10 @@ export interface InvoicesResponseData {
     oldestLedger: number | null;
     scannedContracts: string[];
     scanError: string | null;
+    coversAllOpenInvoices: boolean;
+    earliestOpenInvoiceCreatedLedger: number | null;
+    pagesFetched: number;
+    truncated: boolean;
   };
 }
 
@@ -407,6 +426,46 @@ export interface OracleAssetInspection {
   readings: OracleReading[];
 }
 
+export interface SoroswapPoolRequestedQuote {
+  amountInRaw: string;
+  amountInFormatted: string;
+  amountInUsdc: number;
+  requestedSlippageBps: number;
+  amountOutRaw: string;
+  amountOutFormatted: string;
+  amountOutEurc: number;
+  effectiveRateEurcPerUsdc: number;
+  priceImpactBps: number;
+  effectiveDeviationBps: number;
+  oracleFairOutRaw: string;
+  oracleFairOutFormatted: string;
+  oracleMinOutRaw: string;
+  oracleMinOutFormatted: string;
+  oracleMinOut250BpsRaw: string;
+  oracleMinOut250BpsFormatted: string;
+  oracleMinOut500BpsRaw: string;
+  oracleMinOut500BpsFormatted: string;
+  passesAt250Bps: boolean;
+  passesAt500Bps: boolean;
+  passesAtRequestedSlippage: boolean;
+}
+
+export interface OracleRequestedQuote {
+  amountUsdc: string;
+  amountInRaw: string;
+  slippageBps: number;
+  fairOutRaw: string;
+  fairOutFormatted: string;
+  fairOutEurc: number;
+  minAcceptableOutRaw: string;
+  minAcceptableOutFormatted: string;
+  minAcceptableOutEurc: number;
+  minAcceptableOut250BpsRaw: string;
+  minAcceptableOut250BpsFormatted: string;
+  minAcceptableOut500BpsRaw: string;
+  minAcceptableOut500BpsFormatted: string;
+}
+
 export interface SoroswapPoolInfo {
   label: string;
   role: "public_skewed" | "parity_seeded";
@@ -429,6 +488,12 @@ export interface SoroswapPoolInfo {
   spotDeviationBps: number;
   absSpotDeviationBps: number;
   spotAlignedAt250Bps: boolean;
+  maxUsdcAt250Bps: number;
+  maxUsdcAt250BpsRaw: string;
+  maxUsdcAt250BpsFormatted: string;
+  maxUsdcAt500Bps: number;
+  maxUsdcAt500BpsRaw: string;
+  maxUsdcAt500BpsFormatted: string;
   quotes: {
     for1Usdc: {
       amountInRaw: string;
@@ -452,6 +517,7 @@ export interface SoroswapPoolInfo {
       passesAt250Bps: boolean;
       passesAt500Bps: boolean;
     };
+    forRequestedAmount: SoroswapPoolRequestedQuote;
   };
   oracleGuardWillApprove: boolean;
   oracleGuardVerdict: "APPROVED" | "REFUSED";
@@ -480,6 +546,7 @@ export interface OraclesResponseData {
     priceInUsd: number;
     priceOutUsd: number;
   };
+  requestedQuote: OracleRequestedQuote;
   pools: {
     publicSkewed: SoroswapPoolInfo;
     paritySeeded: SoroswapPoolInfo;
@@ -489,6 +556,13 @@ export interface OraclesResponseData {
 // ============================================================================
 // 5. GET /api/proof
 // ============================================================================
+
+export type WasmVerificationStatus =
+  | "matched_local"
+  | "matched_manifest"
+  | "not_compared"
+  | "mismatch"
+  | "missing_on_chain";
 
 export interface ProofContractItem {
   key: string;
@@ -504,6 +578,10 @@ export interface ProofContractItem {
   onChainWasmSha256: string | null;
   localWasmSha256: string | null;
   wasmVerifiedOnChain: boolean;
+  localBuildPresent: boolean;
+  publishedWasmSha256: string | null;
+  manifestMatched: boolean;
+  verificationStatus: WasmVerificationStatus;
 }
 
 export interface ProofTxItem {
@@ -546,6 +624,12 @@ export interface ProofManifestData {
     contractId: string;
     explorerUrl: string;
     onChainWasmSha256: string | null;
+    localWasmSha256?: string | null;
+    wasmVerifiedOnChain?: boolean;
+    localBuildPresent?: boolean;
+    publishedWasmSha256?: string | null;
+    manifestMatched?: boolean;
+    verificationStatus?: WasmVerificationStatus;
     soroswapRouterId: string;
     usdcEurcPairId: string;
   } | null;
@@ -843,7 +927,7 @@ async function fetchJson<T>(
 }
 
 // ============================================================================
-// Exported Typed Client Functions (All 16 Phase 3 Routes)
+// Exported Typed Client Functions
 // ============================================================================
 
 export function fetchHealth(): Promise<ApiEnvelope<HealthData>> {
@@ -862,8 +946,28 @@ export function fetchInvoices(owner: string): Promise<ApiEnvelope<InvoicesRespon
   );
 }
 
-export function fetchOracles(): Promise<ApiEnvelope<OraclesResponseData>> {
-  return fetchJson<ApiEnvelope<OraclesResponseData>>("/api/oracles");
+export interface FetchOraclesOptions {
+  amountUsdc?: string;
+  slippageBps?: number;
+}
+
+export function fetchOracles(
+  options?: FetchOraclesOptions
+): Promise<ApiEnvelope<OraclesResponseData>> {
+  const params = new URLSearchParams();
+  if (options?.amountUsdc !== undefined && options.amountUsdc.trim() !== "") {
+    params.set("amountUsdc", options.amountUsdc.trim());
+  }
+  if (
+    options?.slippageBps !== undefined &&
+    Number.isFinite(options.slippageBps)
+  ) {
+    params.set("slippageBps", String(Math.round(options.slippageBps)));
+  }
+  const qs = params.toString();
+  return fetchJson<ApiEnvelope<OraclesResponseData>>(
+    qs ? `/api/oracles?${qs}` : "/api/oracles"
+  );
 }
 
 export function fetchAgentPolicy(
@@ -889,13 +993,6 @@ export function submitRelayer(
   return fetchJson<RelayerSubmitResponse>("/api/relayer", {
     method: "POST",
     body: JSON.stringify(payload),
-  });
-}
-
-export function sponsorRelayerXdr(xdrStr: string): Promise<RelayerSubmitResponse> {
-  return fetchJson<RelayerSubmitResponse>("/api/relayer/sponsor-xdr", {
-    method: "POST",
-    body: JSON.stringify({ xdr: xdrStr }),
   });
 }
 
@@ -943,22 +1040,6 @@ export function fetchX402Info(
     {},
     { acceptStatuses: [503] }
   );
-}
-
-/**
- * Probes an unpaid x402 endpoint to verify it fails closed with HTTP 402 + PAYMENT-REQUIRED header.
- */
-export async function probeUnpaidX402Endpoint(
-  slug: "fx-brief" | "yield-brief"
-): Promise<{ status: number; paymentRequiredHeader: string | null }> {
-  const res = await fetch(`/api/x402/paid/${encodeURIComponent(slug)}`, {
-    method: "GET",
-    headers: { Accept: "application/json" },
-  });
-  return {
-    status: res.status,
-    paymentRequiredHeader: res.headers.get("payment-required"),
-  };
 }
 
 /**

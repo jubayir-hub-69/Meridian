@@ -6,7 +6,6 @@
  * - Supports WebAuthn Passkey Smart Accounts via `smart-account-kit@0.11.1` + `/api/relayer`
  * - Supports Ed25519 Testnet Smart Accounts (0 XLM gasless deployment via `/api/relayer`)
  * - Supports Protocol 30 CAP-87 FIPS-204 ML-DSA-65 Post-Quantum signing via `@noble/post-quantum/ml-dsa.js`
- * - Supports optional Varial Wallet extension detection & public-key read via `@stellar/varial-sdk`
  * - Encodes exact contract calls for `InvoiceRouter`, `MeridianDeFiRouter`, `MeridianAgentPolicy`,
  *   `MeridianMlDsaVerifier`, and official Circle USDC/EURC SACs.
  */
@@ -31,7 +30,6 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import { LocalStorageAdapter, SmartAccountKit } from "smart-account-kit";
-import * as varialSdk from "@stellar/varial-sdk";
 import {
   payX402ViaAgent,
   prepareX402ViaAgent,
@@ -788,112 +786,6 @@ export async function connectPasskeySmartAccount(
 }
 
 // ============================================================================
-// Optional Varial Wallet (@stellar/varial-sdk) Detection & Connection
-// ============================================================================
-
-export interface VarialWalletStatus {
-  installed: boolean;
-  connected: boolean;
-  publicKey?: string;
-  network?: string;
-  networkPassphrase?: string;
-  message: string;
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
-  return new Promise<T>((resolve) => {
-    const timer = setTimeout(() => resolve(fallback), ms);
-    promise
-      .then((val) => {
-        clearTimeout(timer);
-        resolve(val);
-      })
-      .catch(() => {
-        clearTimeout(timer);
-        resolve(fallback);
-      });
-  });
-}
-
-export async function detectVarialWallet(): Promise<VarialWalletStatus> {
-  try {
-    const check = await withTimeout(
-      varialSdk.isConnected(),
-      1500,
-      { isConnected: false }
-    );
-    if (!check.isConnected) {
-      return {
-        installed: false,
-        connected: false,
-        message:
-          "Varial / Freighter browser extension not detected. You can use Meridian's gasless Smart Account or Passkeys without any extension.",
-      };
-    }
-    return {
-      installed: true,
-      connected: false,
-      message: "Varial / Freighter extension detected. Click Connect to read your public key.",
-    };
-  } catch {
-    return {
-      installed: false,
-      connected: false,
-      message:
-        "Varial / Freighter browser extension not detected in this browser.",
-    };
-  }
-}
-
-export async function connectVarialWallet(): Promise<VarialWalletStatus> {
-  try {
-    const status = await withTimeout(
-      varialSdk.isConnected(),
-      1500,
-      { isConnected: false }
-    );
-    if (!status.isConnected) {
-      return {
-        installed: false,
-        connected: false,
-        message:
-          "Varial / Freighter extension is not installed. Meridian works natively with Passkeys or Testnet Session Smart Accounts.",
-      };
-    }
-
-    const access = await varialSdk.requestAccess();
-    if (access.error || !access.address) {
-      return {
-        installed: true,
-        connected: false,
-        message:
-          access.error?.message ||
-          "Wallet access was declined or no address was returned.",
-      };
-    }
-
-    const net = await varialSdk.getNetwork();
-    return {
-      installed: true,
-      connected: true,
-      publicKey: access.address,
-      network: net.network || undefined,
-      networkPassphrase: net.networkPassphrase || undefined,
-      message: `Connected to ${access.address} (${net.network || "Stellar"})`,
-    };
-  } catch (err) {
-    return {
-      installed: false,
-      connected: false,
-      message:
-        err instanceof Error
-          ? err.message
-          : "Unable to connect to Varial / Freighter extension.",
-    };
-  }
-}
-
-// ============================================================================
 // Unified Smart Account Invocation Pipeline (Ed25519 / ML-DSA-65 / Passkey)
 // ============================================================================
 
@@ -1255,6 +1147,29 @@ export function buildAddContextRuleTx(
 }
 
 /**
+ * Builds `smartAccount.remove_context_rule(context_rule_id: u32)` on an
+ * OpenZeppelin v0.8.0 Smart Account.
+ *
+ * Warning: Never remove the last active `Default` rule (e.g. Rule #0) or the
+ * Smart Account will be permanently locked.
+ */
+export function buildRemoveContextRuleCall(params: {
+  smartAccountId: string;
+  contextRuleId: number;
+}): ContractCallSpec {
+  if (!Number.isInteger(params.contextRuleId) || params.contextRuleId < 0) {
+    throw new Error(
+      `Invalid contextRuleId "${params.contextRuleId}": must be a non-negative integer`
+    );
+  }
+  return {
+    contractId: params.smartAccountId,
+    method: "remove_context_rule",
+    args: [xdr.ScVal.scvU32(params.contextRuleId)],
+  };
+}
+
+/**
  * Generates a fresh Ed25519 session keypair for an autonomous x402 agent.
  */
 export function generateAgentSessionKeypair(): {
@@ -1265,6 +1180,49 @@ export function generateAgentSessionKeypair(): {
   return {
     secret: kp.secret(),
     publicKey: kp.publicKey(),
+  };
+}
+
+/**
+ * Builds `MeridianAgentPolicy.update_policy(context_rule_id, smart_account, max_per_tx, daily_limit, allowed_merchants, expiry_ledger)`.
+ *
+ * Note: `period_ledgers` is immutable on-chain after install; `periodLedgers` is
+ * accepted as an optional parameter for caller convenience and ignored on-chain.
+ * `validUntilLedger` (or `expiryLedger`) sets the policy-level `expiry_ledger: u32`
+ * (`0` disables policy-level expiry; effective expiry is `min(expiry_ledger, rule.valid_until)`).
+ */
+export function buildUpdateAgentPolicyCall(params: {
+  smartAccountId: string;
+  ruleId: number;
+  allowedMerchants: string[];
+  maxPerTxStroops: bigint;
+  dailyLimitStroops: bigint;
+  validUntilLedger?: number;
+  expiryLedger?: number;
+  periodLedgers?: number;
+  contracts?: MeridianContracts;
+}): ContractCallSpec {
+  const contracts = params.contracts ?? STELLAR_TESTNET_DEFAULTS;
+  const expiryLedger = params.expiryLedger ?? params.validUntilLedger ?? 0;
+  if (!Number.isInteger(params.ruleId) || params.ruleId < 0) {
+    throw new Error(`Invalid ruleId "${params.ruleId}": must be a non-negative integer`);
+  }
+  if (!Number.isInteger(expiryLedger) || expiryLedger < 0) {
+    throw new Error(`Invalid expiryLedger "${expiryLedger}": must be a non-negative integer`);
+  }
+  return {
+    contractId: contracts.agentPolicyId,
+    method: "update_policy",
+    args: [
+      xdr.ScVal.scvU32(params.ruleId),
+      Address.fromString(params.smartAccountId).toScVal(),
+      nativeToScVal(params.maxPerTxStroops, { type: "i128" }),
+      nativeToScVal(params.dailyLimitStroops, { type: "i128" }),
+      xdr.ScVal.scvVec(
+        params.allowedMerchants.map((addr) => Address.fromString(addr).toScVal())
+      ),
+      xdr.ScVal.scvU32(expiryLedger),
+    ],
   };
 }
 
@@ -1346,6 +1304,22 @@ export function buildInvoiceReconcileCall(params: {
   };
 }
 
+export function buildInvoiceCancelCall(params: {
+  owner: string;
+  invoiceId: string | bigint | number;
+  contracts?: MeridianContracts;
+}): ContractCallSpec {
+  const contracts = params.contracts ?? STELLAR_TESTNET_DEFAULTS;
+  return {
+    contractId: contracts.invoiceRouterId,
+    method: "cancel_invoice",
+    args: [
+      Address.fromString(params.owner).toScVal(),
+      xdr.ScVal.scvU64(xdr.Uint64.fromString(String(params.invoiceId))),
+    ],
+  };
+}
+
 export function buildSetBufferCall(params: {
   smartAccountId: string;
   bufferStroops: bigint;
@@ -1409,6 +1383,25 @@ export function buildWithdrawYieldCall(params: {
       Address.fromString(params.assetSac ?? contracts.usdcSac).toScVal(),
       xdr.ScVal.scvU32(params.hubId ?? 1),
       nativeToScVal(params.amountStroops, { type: "i128" }),
+    ],
+  };
+}
+
+export function buildRenewPositionCall(params: {
+  smartAccountId: string;
+  assetSac?: string;
+  useParityRouter?: boolean;
+  contracts?: MeridianContracts;
+}): ContractCallSpec {
+  const contracts = params.contracts ?? STELLAR_TESTNET_DEFAULTS;
+  return {
+    contractId: params.useParityRouter
+      ? contracts.defiRouterParityId
+      : contracts.defiRouterId,
+    method: "renew_position",
+    args: [
+      Address.fromString(params.smartAccountId).toScVal(),
+      Address.fromString(params.assetSac ?? contracts.usdcSac).toScVal(),
     ],
   };
 }

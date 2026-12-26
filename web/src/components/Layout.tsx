@@ -8,6 +8,7 @@ import {
   Bot,
   Check,
   ChevronDown,
+  Download,
   Eye,
   FileCheck2,
   Fingerprint,
@@ -20,6 +21,7 @@ import {
   ShieldCheck,
   Trash2,
   TrendingUp,
+  Upload,
   X,
 } from "lucide-react";
 import {
@@ -197,14 +199,65 @@ function AccountPanel({ onClose }: { onClose: () => void }) {
     removeAccount,
     clearReadOnlyAccounts,
     resetAccount,
+    exportAccountBackupJson,
+    importAccountBackupJson,
   } = useMeridian();
 
   const [menuError, setMenuError] = useState<string | null>(null);
+  const [menuNotice, setMenuNotice] = useState<string | null>(null);
   const [inspectInput, setInspectInput] = useState("");
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleExportBackup = () => {
+    setMenuError(null);
+    setMenuNotice(null);
+    try {
+      const json = exportAccountBackupJson();
+      const shortId = activeAccount
+        ? activeAccount.contractId.slice(0, 8).toLowerCase()
+        : "account";
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `meridian-testnet-backup-${shortId}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setMenuNotice("Downloaded Testnet account backup JSON.");
+    } catch (err) {
+      setMenuError(
+        err instanceof Error ? err.message : "Failed to export account backup."
+      );
+    }
+  };
+
+  const handleRestoreBackupFile = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setMenuError(null);
+    setMenuNotice(null);
+    try {
+      const raw = await file.text();
+      const restored = importAccountBackupJson(raw);
+      setMenuNotice(
+        `Restored "${restored.label}" (${truncateMiddle(restored.contractId, 4, 4)}).`
+      );
+    } catch (err) {
+      setMenuError(
+        err instanceof Error ? err.message : "Invalid account backup file."
+      );
+    }
+  };
 
   const handleCreateAndFund = async () => {
     setMenuError(null);
+    setMenuNotice(null);
     try {
       await createFreshAccount({ fundUsdc: "15" });
       onClose();
@@ -215,6 +268,7 @@ function AccountPanel({ onClose }: { onClose: () => void }) {
 
   const handleFund = async () => {
     setMenuError(null);
+    setMenuNotice(null);
     try {
       await fundActiveAccount("15");
     } catch (err) {
@@ -225,6 +279,7 @@ function AccountPanel({ onClose }: { onClose: () => void }) {
   const handleInspect = (e: React.FormEvent) => {
     e.preventDefault();
     setMenuError(null);
+    setMenuNotice(null);
     const clean = inspectInput.trim().toUpperCase();
     if (!StrKey.isValidContract(clean)) {
       setMenuError("Enter a valid Testnet Smart Account address (56 characters, starts with C).");
@@ -363,20 +418,49 @@ function AccountPanel({ onClose }: { onClose: () => void }) {
         </div>
       ) : null}
 
-      <div className="grid grid-cols-2 gap-2 border-t border-line pt-3">
-        <Button
-          variant={activeAccount && canSign ? "outline" : "primary"}
-          size="sm"
-          loading={accountActionBusy}
-          icon={<Plus className="h-3.5 w-3.5" />}
-          onClick={handleCreateAndFund}
-        >
-          New account
-        </Button>
-        <NavLink to="/recovery" onClick={onClose} className={buttonClass("outline", "sm")}>
-          <Fingerprint className="h-3.5 w-3.5 shrink-0" />
-          <span>Use a passkey</span>
-        </NavLink>
+      <div className="space-y-2 border-t border-line pt-3">
+        <div className="grid grid-cols-2 gap-2">
+          <Button
+            variant={activeAccount && canSign ? "outline" : "primary"}
+            size="sm"
+            loading={accountActionBusy}
+            icon={<Plus className="h-3.5 w-3.5" />}
+            onClick={handleCreateAndFund}
+          >
+            New account
+          </Button>
+          <NavLink to="/recovery" onClick={onClose} className={buttonClass("outline", "sm")}>
+            <Fingerprint className="h-3.5 w-3.5 shrink-0" />
+            <span>Use a passkey</span>
+          </NavLink>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!activeAccount}
+            icon={<Download className="h-3.5 w-3.5" />}
+            onClick={handleExportBackup}
+          >
+            Export backup
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<Upload className="h-3.5 w-3.5" />}
+            onClick={() => restoreInputRef.current?.click()}
+          >
+            Restore backup
+          </Button>
+          <input
+            ref={restoreInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            aria-label="Restore Testnet account backup JSON"
+            onChange={(e) => void handleRestoreBackupFile(e)}
+          />
+        </div>
       </div>
 
       <Disclosure title={<span className="text-[13px] font-medium">View another account</span>}>
@@ -413,6 +497,12 @@ function AccountPanel({ onClose }: { onClose: () => void }) {
           </form>
         </div>
       </Disclosure>
+
+      {menuNotice ? (
+        <p role="status" className="animate-rise rounded-lg bg-ok-soft px-3 py-2 text-xs text-ok">
+          {menuNotice}
+        </p>
+      ) : null}
 
       {menuError ? (
         <p role="alert" className="animate-rise rounded-lg bg-bad-soft px-3 py-2 text-xs text-bad">
@@ -644,7 +734,7 @@ export function Layout() {
                 </NavLink>
               ))}
             </div>
-            <div className="mt-5 flex items-center justify-between gap-3">
+            <div className="mt-5 flex items-center justify-between gap-3 sm:hidden">
               <span className="text-[13px] text-muted">Theme</span>
               <ThemeSwitcher />
             </div>

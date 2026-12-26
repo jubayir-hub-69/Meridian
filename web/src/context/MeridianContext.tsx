@@ -19,7 +19,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { xdr } from "@stellar/stellar-sdk";
+import { Buffer } from "buffer";
+import { Keypair, StrKey, hash, type xdr } from "@stellar/stellar-sdk";
 import {
   fetchAccountSummary,
   fetchHealth,
@@ -32,20 +33,19 @@ import {
 } from "../lib/api";
 import {
   STELLAR_TESTNET_DEFAULTS,
+  bytesToHex,
   connectPasskeySmartAccount,
-  connectVarialWallet,
   contractsFromHealth,
   contractsFromProof,
   deployPasskeySmartAccount,
   deploySmartAccountGasless,
-  detectVarialWallet,
   disconnectPasskeyKit,
+  hexToBytes,
   invokeFromSmartAccount,
   txExplorerUrl,
   type MeridianContracts,
   type MlDsaKeypairHex,
   type SmartAccountInvokeResult,
-  type VarialWalletStatus,
 } from "../lib/stellar";
 
 const LEGACY_ACCOUNT_STORAGE_KEY = "meridian_testnet_account_v1";
@@ -106,6 +106,8 @@ export type SessionTxCategory =
   | "x402"
   | "recovery";
 
+export const ACCOUNT_BACKUP_SCHEMA = "meridian.testnet.account-backup.v1" as const;
+
 export interface AgentSessionState {
   secret: string;
   publicKey: string;
@@ -115,6 +117,8 @@ export interface AgentSessionState {
   dailyLimitUsdc: string;
   validUntilLedger?: number;
 }
+
+export type LocalAgentSession = AgentSessionState;
 
 export interface ActiveSmartAccount {
   contractId: string;
@@ -126,8 +130,35 @@ export interface ActiveSmartAccount {
   mldsaKeypair?: MlDsaKeypairHex;
   mldsaRuleId?: number;
   agentSession?: AgentSessionState;
+  agentSessionsByRule?: Record<number, LocalAgentSession>;
   createdAt: string;
   deployTxHash?: string;
+}
+
+export type StoredSmartAccount = ActiveSmartAccount;
+
+export interface AccountBackupPayload {
+  schema: typeof ACCOUNT_BACKUP_SCHEMA;
+  version: 1;
+  network: "testnet";
+  exportedAt: string;
+  warning: string;
+  account: {
+    label: string;
+    contractId: string;
+    mode: AccountMode;
+    ownerKeypair?: {
+      publicKey: string;
+      secret: string;
+    };
+    passkeyCredentialId?: string;
+    mldsaKeypair?: MlDsaKeypairHex;
+    mldsaRuleId?: number;
+    agentSession?: LocalAgentSession;
+    agentSessionsByRule?: Record<number, LocalAgentSession>;
+    createdAt: string;
+    deployTxHash?: string;
+  };
 }
 
 export interface SessionTxRecord {
@@ -179,7 +210,6 @@ export interface MeridianContextValue {
   sessionTxs: SessionTxRecord[];
   accountTxs: SessionTxRecord[];
   currentSessionTxs: SessionTxRecord[];
-  varialWallet: VarialWalletStatus;
   accountActionBusy: boolean;
   refreshHealth: () => Promise<HealthData | null>;
   refreshSummary: (contractIdOverride?: string) => Promise<AccountSummaryData | null>;
@@ -216,6 +246,13 @@ export interface MeridianContextValue {
       | Partial<ActiveSmartAccount>
       | ((prev: ActiveSmartAccount) => ActiveSmartAccount)
   ) => void;
+  getAgentSessionForRule: (
+    ruleId: number,
+    contractId?: string
+  ) => LocalAgentSession | null;
+  removeAgentSessionForRule: (ruleId: number, contractId?: string) => void;
+  exportAccountBackupJson: (contractId?: string) => string;
+  importAccountBackupJson: (rawJson: string) => StoredSmartAccount;
   recordSessionTx: (
     tx: Omit<SessionTxRecord, "id" | "timestamp" | "explorerUrl" | "sessionId"> & {
       explorerUrl?: string;
@@ -227,10 +264,189 @@ export interface MeridianContextValue {
   executeSmartAccountCall: (
     params: ExecuteSmartAccountCallParams
   ) => Promise<SmartAccountInvokeResult>;
-  connectVarial: () => Promise<VarialWalletStatus>;
 }
 
 const MeridianContext = createContext<MeridianContextValue | null>(null);
+
+function isValidLocalAgentSessionObject(val: unknown): val is LocalAgentSession {
+  if (!val || typeof val !== "object") return false;
+  const s = val as Partial<LocalAgentSession>;
+  return (
+    typeof s.secret === "string" &&
+    typeof s.publicKey === "string" &&
+    typeof s.ruleId === "number" &&
+    Number.isInteger(s.ruleId) &&
+    s.ruleId >= 0
+  );
+}
+
+function pickLatestAgentSession(
+  byRule: Record<number, LocalAgentSession>
+): LocalAgentSession | undefined {
+  const ruleIds = Object.keys(byRule)
+    .map((k) => Number.parseInt(k, 10))
+    .filter((n) => Number.isInteger(n) && n >= 0)
+    .sort((a, b) => b - a);
+  return ruleIds.length > 0 ? byRule[ruleIds[0]] : undefined;
+}
+
+function normalizeAccountAgentSessions(
+  account: ActiveSmartAccount
+): ActiveSmartAccount {
+  const byRule: Record<number, LocalAgentSession> = {};
+
+  if (account.agentSessionsByRule && typeof account.agentSessionsByRule === "object") {
+    for (const [rawKey, entry] of Object.entries(account.agentSessionsByRule)) {
+      const parsedKey = Number.parseInt(rawKey, 10);
+      if (
+        Number.isInteger(parsedKey) &&
+        parsedKey >= 0 &&
+        isValidLocalAgentSessionObject(entry)
+      ) {
+        const normalizedEntry: LocalAgentSession = { ...entry, ruleId: entry.ruleId };
+        byRule[normalizedEntry.ruleId] = normalizedEntry;
+      }
+    }
+  }
+
+  let activeSession = isValidLocalAgentSessionObject(account.agentSession)
+    ? account.agentSession
+    : undefined;
+
+  if (activeSession) {
+    byRule[activeSession.ruleId] = activeSession;
+  } else {
+    activeSession = pickLatestAgentSession(byRule);
+  }
+
+  const hasMapEntries = Object.keys(byRule).length > 0;
+  return {
+    ...account,
+    agentSession: activeSession,
+    agentSessionsByRule: hasMapEntries ? byRule : undefined,
+  };
+}
+
+function validateBackupAgentSession(
+  raw: unknown,
+  fieldName: string,
+  expectedRuleId?: number
+): LocalAgentSession {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`Invalid backup: "${fieldName}" must be an object.`);
+  }
+  const obj = raw as Record<string, unknown>;
+  const ruleId = obj.ruleId;
+  if (typeof ruleId !== "number" || !Number.isInteger(ruleId) || ruleId < 0) {
+    throw new Error(`Invalid backup: "${fieldName}.ruleId" must be a non-negative integer.`);
+  }
+  if (expectedRuleId !== undefined && ruleId !== expectedRuleId) {
+    throw new Error(
+      `Invalid backup: "${fieldName}" key (${expectedRuleId}) does not match ruleId (${ruleId}).`
+    );
+  }
+  const secret = typeof obj.secret === "string" ? obj.secret.trim() : "";
+  if (!StrKey.isValidEd25519SecretSeed(secret)) {
+    throw new Error(`Invalid backup: "${fieldName}.secret" is not a valid Ed25519 secret seed.`);
+  }
+  const derivedPub = Keypair.fromSecret(secret).publicKey();
+  const publicKey =
+    typeof obj.publicKey === "string" && obj.publicKey.trim()
+      ? obj.publicKey.trim()
+      : derivedPub;
+  if (!StrKey.isValidEd25519PublicKey(publicKey) || publicKey !== derivedPub) {
+    throw new Error(
+      `Invalid backup: "${fieldName}.publicKey" does not match its Ed25519 secret seed.`
+    );
+  }
+  const merchantAddress =
+    typeof obj.merchantAddress === "string" ? obj.merchantAddress.trim() : "";
+  if (
+    merchantAddress &&
+    !StrKey.isValidEd25519PublicKey(merchantAddress) &&
+    !StrKey.isValidContract(merchantAddress)
+  ) {
+    throw new Error(
+      `Invalid backup: "${fieldName}.merchantAddress" must be a valid Stellar G... or C... address.`
+    );
+  }
+  const maxPerTxUsdc =
+    typeof obj.maxPerTxUsdc === "string" ? obj.maxPerTxUsdc.trim() : "";
+  const dailyLimitUsdc =
+    typeof obj.dailyLimitUsdc === "string" ? obj.dailyLimitUsdc.trim() : "";
+  if (!/^\d+(\.\d+)?$/.test(maxPerTxUsdc) || !/^\d+(\.\d+)?$/.test(dailyLimitUsdc)) {
+    throw new Error(
+      `Invalid backup: "${fieldName}" spending limits must be valid decimal strings.`
+    );
+  }
+  let validUntilLedger: number | undefined;
+  if (obj.validUntilLedger !== undefined && obj.validUntilLedger !== null) {
+    if (
+      typeof obj.validUntilLedger !== "number" ||
+      !Number.isInteger(obj.validUntilLedger) ||
+      obj.validUntilLedger < 0
+    ) {
+      throw new Error(
+        `Invalid backup: "${fieldName}.validUntilLedger" must be a non-negative integer.`
+      );
+    }
+    validUntilLedger = obj.validUntilLedger;
+  }
+  return {
+    secret,
+    publicKey,
+    ruleId,
+    merchantAddress,
+    maxPerTxUsdc,
+    dailyLimitUsdc,
+    ...(validUntilLedger !== undefined ? { validUntilLedger } : {}),
+  };
+}
+
+function validateBackupMlDsaKeypair(raw: unknown): MlDsaKeypairHex {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error('Invalid backup: "mldsaKeypair" must be an object.');
+  }
+  const obj = raw as Record<string, unknown>;
+  const publicKeyHex =
+    typeof obj.publicKeyHex === "string" ? obj.publicKeyHex.trim().toLowerCase() : "";
+  const secretKeyHex =
+    typeof obj.secretKeyHex === "string" ? obj.secretKeyHex.trim().toLowerCase() : "";
+  const keyHashHex =
+    typeof obj.keyHashHex === "string" ? obj.keyHashHex.trim().toLowerCase() : "";
+
+  if (!/^[0-9a-f]{3904}$/.test(publicKeyHex)) {
+    throw new Error(
+      "Invalid backup: ML-DSA-65 publicKeyHex must be exactly 1,952 bytes (3,904 hex chars)."
+    );
+  }
+  if (!/^[0-9a-f]{8064}$/.test(secretKeyHex)) {
+    throw new Error(
+      "Invalid backup: ML-DSA-65 secretKeyHex must be exactly 4,032 bytes (8,064 hex chars)."
+    );
+  }
+  if (!/^[0-9a-f]{64}$/.test(keyHashHex)) {
+    throw new Error(
+      "Invalid backup: ML-DSA-65 keyHashHex must be a 32-byte SHA-256 hex digest (64 hex chars)."
+    );
+  }
+
+  const computedHashHex = bytesToHex(hash(Buffer.from(hexToBytes(publicKeyHex))));
+  if (computedHashHex !== keyHashHex) {
+    throw new Error(
+      "Invalid backup: ML-DSA-65 keyHashHex does not match sha256(publicKeyHex)."
+    );
+  }
+
+  return {
+    publicKeyHex,
+    secretKeyHex,
+    keyHashHex,
+    publicKeyBytes: 1952,
+    secretKeyBytes: 4032,
+    signatureBytes: 3309,
+  };
+}
 
 function isValidStoredAccount(val: unknown): val is ActiveSmartAccount {
   return Boolean(
@@ -264,7 +480,7 @@ function readStoredAccountsState(): StoredAccountsState {
         for (const item of parsed.accounts) {
           if (isValidStoredAccount(item) && !seen.has(item.contractId)) {
             seen.add(item.contractId);
-            accounts.push(item);
+            accounts.push(normalizeAccountAgentSessions(item));
           }
         }
         const activeAccountId =
@@ -289,7 +505,7 @@ function readStoredAccountsState(): StoredAccountsState {
       if (isValidStoredAccount(legacy)) {
         const migrated: StoredAccountsState = {
           activeAccountId: legacy.contractId,
-          accounts: [legacy],
+          accounts: [normalizeAccountAgentSessions(legacy)],
         };
         writeStoredAccountsState(migrated);
         return migrated;
@@ -368,11 +584,6 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
 
   const [sessionTxs, setSessionTxs] = useState<SessionTxRecord[]>(() => readStoredTxs());
   const [accountActionBusy, setAccountActionBusy] = useState<boolean>(false);
-  const [varialWallet, setVarialWallet] = useState<VarialWalletStatus>({
-    installed: false,
-    connected: false,
-    message: "Checking browser extension...",
-  });
 
   // Upsert account into savedAccounts and activate it (NEVER silently loses or displaces prior accounts)
   const persistAccount = useCallback((next: ActiveSmartAccount | null) => {
@@ -387,28 +598,40 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
         return updated;
       }
 
+      const normalizedNext = normalizeAccountAgentSessions(next);
       const existingIdx = prev.accounts.findIndex(
-        (a) => a.contractId === next.contractId
+        (a) => a.contractId === normalizedNext.contractId
       );
       let nextAccounts: ActiveSmartAccount[];
       if (existingIdx >= 0) {
-        const existing = prev.accounts[existingIdx];
+        const existing = normalizeAccountAgentSessions(prev.accounts[existingIdx]);
         // Never downgrade a saved signing account to read-only inspect mode
-        const merged: ActiveSmartAccount =
-          next.mode === "inspect" && existing.mode !== "inspect"
-            ? existing
-            : { ...existing, ...next };
-        nextAccounts = [...prev.accounts];
-        nextAccounts[existingIdx] = merged;
+        if (normalizedNext.mode === "inspect" && existing.mode !== "inspect") {
+          nextAccounts = [...prev.accounts];
+          nextAccounts[existingIdx] = existing;
+        } else {
+          const mergedByRule: Record<number, LocalAgentSession> = {
+            ...(existing.agentSessionsByRule ?? {}),
+            ...(normalizedNext.agentSessionsByRule ?? {}),
+          };
+          const merged = normalizeAccountAgentSessions({
+            ...existing,
+            ...normalizedNext,
+            agentSessionsByRule:
+              Object.keys(mergedByRule).length > 0 ? mergedByRule : undefined,
+          });
+          nextAccounts = [...prev.accounts];
+          nextAccounts[existingIdx] = merged;
+        }
       } else {
-        nextAccounts = [...prev.accounts, next];
+        nextAccounts = [...prev.accounts, normalizedNext];
       }
 
       const updated: StoredAccountsState = {
-        activeAccountId: next.contractId,
+        activeAccountId: normalizedNext.contractId,
         accounts: nextAccounts,
       };
-      activeAccountIdRef.current = next.contractId;
+      activeAccountIdRef.current = normalizedNext.contractId;
       writeStoredAccountsState(updated);
       return updated;
     });
@@ -687,13 +910,6 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       .catch(() => {
         // Non-fatal on boot; ProofPage fetches independently with error UI
       });
-    detectVarialWallet()
-      .then((status) => {
-        if (active) setVarialWallet(status);
-      })
-      .catch(() => {
-        // Ignore detection errors
-      });
 
     const intervalId = window.setInterval(() => {
       if (active && typeof document !== "undefined" && !document.hidden) {
@@ -748,9 +964,35 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
           (a) => a.contractId === prev.activeAccountId
         );
         if (idx < 0) return prev;
-        const current = prev.accounts[idx];
-        const next =
-          typeof patch === "function" ? patch(current) : { ...current, ...patch };
+        const current = normalizeAccountAgentSessions(prev.accounts[idx]);
+        let next: ActiveSmartAccount;
+        if (typeof patch === "function") {
+          next = normalizeAccountAgentSessions(patch(current));
+        } else {
+          const hasExplicitMap = "agentSessionsByRule" in patch;
+          const byRule: Record<number, LocalAgentSession> = hasExplicitMap
+            ? { ...(patch.agentSessionsByRule ?? {}) }
+            : { ...(current.agentSessionsByRule ?? {}) };
+          if (patch.agentSession) {
+            byRule[patch.agentSession.ruleId] = patch.agentSession;
+          }
+          const hasEntries = Object.keys(byRule).length > 0;
+          const nextActiveSession =
+            "agentSession" in patch
+              ? patch.agentSession
+              : hasExplicitMap
+                ? current.agentSession && byRule[current.agentSession.ruleId]
+                  ? byRule[current.agentSession.ruleId]
+                  : pickLatestAgentSession(byRule)
+                : current.agentSession;
+
+          next = {
+            ...current,
+            ...patch,
+            agentSession: nextActiveSession,
+            agentSessionsByRule: hasEntries ? byRule : undefined,
+          };
+        }
         const nextAccounts = [...prev.accounts];
         nextAccounts[idx] = next;
         const updated: StoredAccountsState = {
@@ -762,6 +1004,310 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       });
     },
     []
+  );
+
+  const getAgentSessionForRule = useCallback(
+    (ruleId: number, contractId?: string): LocalAgentSession | null => {
+      if (!Number.isInteger(ruleId) || ruleId < 0) return null;
+      const targetId = contractId ?? activeAccountIdRef.current;
+      if (!targetId) return null;
+      const acct = savedAccountsRef.current.find((a) => a.contractId === targetId);
+      if (!acct) return null;
+      const fromMap = acct.agentSessionsByRule?.[ruleId];
+      if (fromMap) return fromMap;
+      if (acct.agentSession && acct.agentSession.ruleId === ruleId) {
+        return acct.agentSession;
+      }
+      return null;
+    },
+    []
+  );
+
+  const removeAgentSessionForRule = useCallback(
+    (ruleId: number, contractId?: string) => {
+      if (!Number.isInteger(ruleId) || ruleId < 0) return;
+      setAccountsState((prev) => {
+        const targetId = contractId ?? prev.activeAccountId;
+        if (!targetId) return prev;
+        const idx = prev.accounts.findIndex((a) => a.contractId === targetId);
+        if (idx < 0) return prev;
+
+        const current = normalizeAccountAgentSessions(prev.accounts[idx]);
+        const nextByRule: Record<number, LocalAgentSession> = {
+          ...(current.agentSessionsByRule ?? {}),
+        };
+        delete nextByRule[ruleId];
+
+        const nextActiveSession =
+          current.agentSession && current.agentSession.ruleId !== ruleId
+            ? current.agentSession
+            : pickLatestAgentSession(nextByRule);
+
+        const hasEntries = Object.keys(nextByRule).length > 0;
+        const nextAccount: ActiveSmartAccount = {
+          ...current,
+          agentSession: nextActiveSession,
+          agentSessionsByRule: hasEntries ? nextByRule : undefined,
+        };
+
+        const nextAccounts = [...prev.accounts];
+        nextAccounts[idx] = nextAccount;
+        const updated: StoredAccountsState = {
+          activeAccountId: prev.activeAccountId,
+          accounts: nextAccounts,
+        };
+        writeStoredAccountsState(updated);
+        return updated;
+      });
+    },
+    []
+  );
+
+  const exportAccountBackupJson = useCallback((contractId?: string): string => {
+    const targetId = contractId ?? activeAccountIdRef.current;
+    if (!targetId) {
+      throw new Error("No active account selected to export.");
+    }
+    const found = savedAccountsRef.current.find((a) => a.contractId === targetId);
+    if (!found) {
+      throw new Error(`Account ${targetId} was not found in saved accounts.`);
+    }
+    const normalized = normalizeAccountAgentSessions(found);
+
+    let ownerKeypair: { publicKey: string; secret: string } | undefined;
+    if (normalized.mode === "ed25519" && normalized.ownerSecret) {
+      const publicKey =
+        normalized.ownerPublicKey ||
+        Keypair.fromSecret(normalized.ownerSecret).publicKey();
+      ownerKeypair = {
+        publicKey,
+        secret: normalized.ownerSecret,
+      };
+    }
+
+    const payload: AccountBackupPayload = {
+      schema: ACCOUNT_BACKUP_SCHEMA,
+      version: 1,
+      network: "testnet",
+      exportedAt: new Date().toISOString(),
+      warning:
+        "Stellar Testnet ONLY. Keep this file private — it contains Testnet signing keys.",
+      account: {
+        label: normalized.label,
+        contractId: normalized.contractId,
+        mode: normalized.mode,
+        ...(ownerKeypair ? { ownerKeypair } : {}),
+        ...(normalized.passkeyCredentialId
+          ? { passkeyCredentialId: normalized.passkeyCredentialId }
+          : {}),
+        ...(normalized.mldsaKeypair ? { mldsaKeypair: normalized.mldsaKeypair } : {}),
+        ...(normalized.mldsaRuleId !== undefined
+          ? { mldsaRuleId: normalized.mldsaRuleId }
+          : {}),
+        ...(normalized.agentSession ? { agentSession: normalized.agentSession } : {}),
+        ...(normalized.agentSessionsByRule
+          ? { agentSessionsByRule: normalized.agentSessionsByRule }
+          : {}),
+        createdAt: normalized.createdAt,
+        ...(normalized.deployTxHash ? { deployTxHash: normalized.deployTxHash } : {}),
+      },
+    };
+
+    return JSON.stringify(payload, null, 2);
+  }, []);
+
+  const importAccountBackupJson = useCallback(
+    (rawJson: string): StoredSmartAccount => {
+      if (typeof rawJson !== "string" || !rawJson.trim()) {
+        throw new Error("Backup file is empty.");
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawJson);
+      } catch {
+        throw new Error("Invalid JSON file. Select a Meridian Testnet backup (.json).");
+      }
+
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("Invalid backup format: root value must be a JSON object.");
+      }
+
+      const root = parsed as Record<string, unknown>;
+      if (root.network !== "testnet") {
+        throw new Error(
+          'Invalid backup network: only Stellar Testnet backups (network: "testnet") are supported.'
+        );
+      }
+      if (root.schema !== ACCOUNT_BACKUP_SCHEMA || root.version !== 1) {
+        throw new Error(
+          `Unsupported backup schema or version (expected ${ACCOUNT_BACKUP_SCHEMA}, version 1).`
+        );
+      }
+      if (!root.account || typeof root.account !== "object" || Array.isArray(root.account)) {
+        throw new Error('Invalid backup format: missing "account" object.');
+      }
+
+      const acct = root.account as Record<string, unknown>;
+      const contractId =
+        typeof acct.contractId === "string" ? acct.contractId.trim().toUpperCase() : "";
+      if (!StrKey.isValidContract(contractId)) {
+        throw new Error(
+          "Invalid backup: contractId must be a valid Stellar Smart Account (C...) address."
+        );
+      }
+
+      const mode = acct.mode;
+      if (mode !== "ed25519" && mode !== "passkey" && mode !== "inspect") {
+        throw new Error(
+          'Invalid backup: mode must be "ed25519", "passkey", or "inspect".'
+        );
+      }
+
+      const rawLabel = typeof acct.label === "string" ? acct.label.trim() : "";
+      const label =
+        rawLabel.length > 0 ? rawLabel.slice(0, 120) : "Restored Testnet Account";
+
+      let ownerSecret: string | undefined;
+      let ownerPublicKey: string | undefined;
+      if (acct.ownerKeypair !== undefined && acct.ownerKeypair !== null) {
+        if (typeof acct.ownerKeypair !== "object" || Array.isArray(acct.ownerKeypair)) {
+          throw new Error('Invalid backup: "ownerKeypair" must be an object.');
+        }
+        const kpObj = acct.ownerKeypair as Record<string, unknown>;
+        const secret = typeof kpObj.secret === "string" ? kpObj.secret.trim() : "";
+        if (!StrKey.isValidEd25519SecretSeed(secret)) {
+          throw new Error(
+            "Invalid backup: ownerKeypair.secret is not a valid Stellar Ed25519 secret seed."
+          );
+        }
+        const derivedPub = Keypair.fromSecret(secret).publicKey();
+        const pub =
+          typeof kpObj.publicKey === "string" && kpObj.publicKey.trim()
+            ? kpObj.publicKey.trim()
+            : derivedPub;
+        if (!StrKey.isValidEd25519PublicKey(pub) || pub !== derivedPub) {
+          throw new Error(
+            "Invalid backup: ownerKeypair.publicKey does not match ownerKeypair.secret."
+          );
+        }
+        ownerSecret = secret;
+        ownerPublicKey = pub;
+      } else if (mode === "ed25519") {
+        throw new Error(
+          'Invalid backup: Ed25519 account backup is missing "ownerKeypair".'
+        );
+      }
+
+      let passkeyCredentialId: string | undefined;
+      if (acct.passkeyCredentialId !== undefined && acct.passkeyCredentialId !== null) {
+        if (
+          typeof acct.passkeyCredentialId !== "string" ||
+          !acct.passkeyCredentialId.trim()
+        ) {
+          throw new Error(
+            'Invalid backup: "passkeyCredentialId" must be a non-empty string.'
+          );
+        }
+        passkeyCredentialId = acct.passkeyCredentialId.trim();
+      }
+
+      let mldsaKeypair: MlDsaKeypairHex | undefined;
+      if (acct.mldsaKeypair !== undefined && acct.mldsaKeypair !== null) {
+        mldsaKeypair = validateBackupMlDsaKeypair(acct.mldsaKeypair);
+      }
+
+      let mldsaRuleId: number | undefined;
+      if (acct.mldsaRuleId !== undefined && acct.mldsaRuleId !== null) {
+        if (
+          typeof acct.mldsaRuleId !== "number" ||
+          !Number.isInteger(acct.mldsaRuleId) ||
+          acct.mldsaRuleId < 0
+        ) {
+          throw new Error('Invalid backup: "mldsaRuleId" must be a non-negative integer.');
+        }
+        mldsaRuleId = acct.mldsaRuleId;
+      }
+
+      const validatedByRule: Record<number, LocalAgentSession> = {};
+      if (
+        acct.agentSessionsByRule !== undefined &&
+        acct.agentSessionsByRule !== null
+      ) {
+        if (
+          typeof acct.agentSessionsByRule !== "object" ||
+          Array.isArray(acct.agentSessionsByRule)
+        ) {
+          throw new Error('Invalid backup: "agentSessionsByRule" must be an object.');
+        }
+        for (const [key, entry] of Object.entries(
+          acct.agentSessionsByRule as Record<string, unknown>
+        )) {
+          if (!/^\d+$/.test(key)) {
+            throw new Error(
+              `Invalid backup: agentSessionsByRule key "${key}" must be a non-negative integer.`
+            );
+          }
+          const ruleKey = Number.parseInt(key, 10);
+          const validEntry = validateBackupAgentSession(
+            entry,
+            `agentSessionsByRule[${key}]`,
+            ruleKey
+          );
+          validatedByRule[validEntry.ruleId] = validEntry;
+        }
+      }
+
+      let validatedActiveSession: LocalAgentSession | undefined;
+      if (acct.agentSession !== undefined && acct.agentSession !== null) {
+        validatedActiveSession = validateBackupAgentSession(
+          acct.agentSession,
+          "agentSession"
+        );
+        validatedByRule[validatedActiveSession.ruleId] = validatedActiveSession;
+      } else {
+        validatedActiveSession = pickLatestAgentSession(validatedByRule);
+      }
+
+      let deployTxHash: string | undefined;
+      if (acct.deployTxHash !== undefined && acct.deployTxHash !== null) {
+        if (
+          typeof acct.deployTxHash !== "string" ||
+          !/^[0-9a-f]{64}$/i.test(acct.deployTxHash.trim())
+        ) {
+          throw new Error(
+            'Invalid backup: "deployTxHash" must be a 64-character hex transaction hash.'
+          );
+        }
+        deployTxHash = acct.deployTxHash.trim().toLowerCase();
+      }
+
+      const createdAt =
+        typeof acct.createdAt === "string" && !Number.isNaN(Date.parse(acct.createdAt))
+          ? acct.createdAt
+          : new Date().toISOString();
+
+      const restored = normalizeAccountAgentSessions({
+        contractId,
+        mode,
+        label,
+        ...(ownerSecret ? { ownerSecret, ownerPublicKey } : {}),
+        ...(passkeyCredentialId ? { passkeyCredentialId } : {}),
+        ...(mldsaKeypair ? { mldsaKeypair } : {}),
+        ...(mldsaRuleId !== undefined ? { mldsaRuleId } : {}),
+        ...(validatedActiveSession ? { agentSession: validatedActiveSession } : {}),
+        ...(Object.keys(validatedByRule).length > 0
+          ? { agentSessionsByRule: validatedByRule }
+          : {}),
+        createdAt,
+        ...(deployTxHash ? { deployTxHash } : {}),
+      });
+
+      persistAccount(restored);
+      void refreshSummary(restored.contractId);
+      return restored;
+    },
+    [persistAccount, refreshSummary]
   );
 
   const createFreshAccount = useCallback(
@@ -1028,12 +1574,6 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
     [activeAccount, contracts, recordSessionTx, refreshSummaryAfterTx]
   );
 
-  const connectVarial = useCallback(async () => {
-    const res = await connectVarialWallet();
-    setVarialWallet(res);
-    return res;
-  }, []);
-
   const canSign = Boolean(
     activeAccount &&
       (activeAccount.mode === "ed25519" || activeAccount.mode === "passkey")
@@ -1069,7 +1609,6 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       sessionTxs,
       accountTxs,
       currentSessionTxs,
-      varialWallet,
       accountActionBusy,
       refreshHealth,
       refreshSummary,
@@ -1084,11 +1623,14 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       setActiveAccount: persistAccount,
       resetAccount,
       updateActiveAccount,
+      getAgentSessionForRule,
+      removeAgentSessionForRule,
+      exportAccountBackupJson,
+      importAccountBackupJson,
       recordSessionTx,
       clearSessionTxs,
       fundActiveAccount,
       executeSmartAccountCall,
-      connectVarial,
     }),
     [
       contracts,
@@ -1108,7 +1650,6 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       sessionTxs,
       accountTxs,
       currentSessionTxs,
-      varialWallet,
       accountActionBusy,
       refreshHealth,
       refreshSummary,
@@ -1123,11 +1664,14 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       persistAccount,
       resetAccount,
       updateActiveAccount,
+      getAgentSessionForRule,
+      removeAgentSessionForRule,
+      exportAccountBackupJson,
+      importAccountBackupJson,
       recordSessionTx,
       clearSessionTxs,
       fundActiveAccount,
       executeSmartAccountCall,
-      connectVarial,
     ]
   );
 
