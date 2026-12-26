@@ -7,6 +7,9 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -17,65 +20,129 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Install Rust stable, wasm32v1-none target & clippy
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust 1.95.0, wasm32v1-none target, clippy & rustfmt
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: "1.95.0"
           targets: wasm32v1-none
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Cache Cargo registry & build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Install Stellar CLI v30.1.0 (required by soroban-sdk 30.x)
+      - name: Install Stellar CLI v30.1.0 (SHA-256 verified)
+        env:
+          STELLAR_CLI_VERSION: "30.1.0"
+          STELLAR_CLI_SHA256: "3b63e324c205273d06bced9a629b8b797b39bd160c75badfc261cebf0fcba67b"
         run: |
+          set -euo pipefail
           mkdir -p /tmp/stellar-cli
-          curl -fsSL https://github.com/stellar/stellar-cli/releases/download/v30.1.0/stellar-cli-30.1.0-x86_64-unknown-linux-gnu.tar.gz -o /tmp/stellar-cli.tar.gz
-          tar -xzf /tmp/stellar-cli.tar.gz -C /tmp/stellar-cli
+          TARBALL="/tmp/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz" -o "$TARBALL"
+          printf '%s  %s\n' "$STELLAR_CLI_SHA256" "$TARBALL" | sha256sum -c -
+          tar -xzf "$TARBALL" -C /tmp/stellar-cli
           STELLAR_BIN=$(find /tmp/stellar-cli -type f -name stellar | head -n 1)
           sudo install -m 0755 "$STELLAR_BIN" /usr/local/bin/stellar
           stellar --version
 
       - name: Run workspace unit & integration tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
       - name: Run Clippy with warnings denied
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Verify Soroban Protocol 30 wasm32v1-none contract builds
         run: stellar contract build
+
+      - name: Compare built WASM SHA-256 hashes against published Testnet release manifest
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'EOF'
+          import fs from "node:fs";
+          import crypto from "node:crypto";
+
+          const src = fs.readFileSync("server/indexer.mjs", "utf8");
+          const block = src.match(/PUBLISHED_RELEASE_WASM_SHA256\s*=\s*Object\.freeze\(\{([\s\S]*?)\}\)/);
+          if (!block) {
+            console.error("ERROR: Could not locate PUBLISHED_RELEASE_WASM_SHA256 in server/indexer.mjs");
+            process.exit(1);
+          }
+
+          const published = {};
+          for (const m of block[1].matchAll(/(\w+):\s*[\r\n\s]*"([0-9a-f]{64})"/g)) {
+            published[m[1]] = m[2];
+          }
+
+          const artifacts = [
+            ["mldsaVerifier", "target/wasm32v1-none/release/meridian_mldsa_verifier.wasm"],
+            ["agentPolicy", "target/wasm32v1-none/release/meridian_agent_policy.wasm"],
+            ["invoiceRouter", "target/wasm32v1-none/release/meridian_invoice_router.wasm"],
+            ["oracleGuard", "target/wasm32v1-none/release/meridian_oracle_guard.wasm"],
+            ["defiRouter", "target/wasm32v1-none/release/meridian_defi_router.wasm"],
+          ];
+
+          let mismatches = 0;
+          for (const [key, filePath] of artifacts) {
+            const expected = published[key];
+            if (!expected) {
+              console.error(`ERROR: Missing published hash for ${key} in server/indexer.mjs`);
+              process.exit(1);
+            }
+            const actual = crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+            const ok = actual === expected;
+            console.log(`${ok ? "MATCH" : "MISMATCH"}  ${key} (${filePath})`);
+            console.log(`  built:     ${actual}`);
+            console.log(`  published: ${expected}`);
+            if (!ok) mismatches++;
+          }
+
+          if (mismatches > 0) {
+            console.error(`ERROR: ${mismatches}/5 built WASM artifacts drifted from PUBLISHED_RELEASE_WASM_SHA256`);
+            process.exit(1);
+          }
+          console.log("Verified: 5/5 built WASM artifacts match PUBLISHED_RELEASE_WASM_SHA256 byte-for-byte.");
+          EOF
 
       - name: Verify SEP-58 reproducible source archive (dry-run)
         run: stellar contract build archive --dry-run
 
   web-and-server:
-    name: Backend Syntax & Web Typecheck / Build
+    name: Backend Tests & Web Typecheck / Build
     runs-on: ubuntu-latest
     strategy:
       matrix:
         node-version: [22, 24]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
 
       - name: Install root backend & script dependencies
-        run: npm install
+        run: npm ci
 
       - name: Install web frontend dependencies
-        run: npm run web:install
+        run: npm --prefix web ci
 
       - name: Syntax-check Express server & route modules
         run: |
+          set -euo pipefail
           for f in server/*.mjs server/routes/*.mjs; do
             echo "Checking $f"
             node --check "$f"
           done
+
+      - name: Run backend unit tests
+        run: npm test
 
       - name: Typecheck web frontend
         run: npm run web:typecheck
@@ -85,16 +152,25 @@ jobs:
 
       - name: Verify browser zero-secret x402 hygiene & no committed Stellar secrets
         run: |
-          if git grep -n "agentSecretKey" -- web/src/lib/ web/src/pages/ web/src/context/ web/src/components/; then
+          set -euo pipefail
+          if git grep -n "agentSecretKey" -- web/src/; then
             echo "ERROR: agentSecretKey reference found in browser runtime source"
             exit 1
           fi
-          if [ -n "$(git ls-files .env)" ]; then
-            echo "ERROR: .env is tracked in git"
+          if git grep -nE "\b(agentSecret|ownerSecret|secretKeyHex|secretKey)\b" -- web/src/lib/api.ts; then
+            echo "ERROR: Prohibited secret field found in outbound browser API client (web/src/lib/api.ts)"
             exit 1
           fi
-          if git grep -nE "S[A-Z2-7]{55}" -- contracts/ server/ web/src/; then
-            echo "ERROR: Potential Stellar S... secret key found in source"
+          if [ -n "$(git ls-files .env .env.production .env.backup '*.tsbuildinfo')" ]; then
+            echo "ERROR: Sensitive .env or TypeScript build info file is tracked in git"
             exit 1
           fi
-          echo "Verified: 0 browser agentSecretKey references, .env untracked, 0 committed Stellar S... secrets."
+          SECRET_SCAN_PATHS=(contracts/ server/ web/src/ scripts/ README.md JUDGE.md SECURITY.md)
+          if [ -d tests ]; then
+            SECRET_SCAN_PATHS+=(tests/)
+          fi
+          if git grep -nE "(^|[^A-Za-z0-9])S[A-Z2-7]{55}([^A-Za-z0-9]|$)" -- "${SECRET_SCAN_PATHS[@]}"; then
+            echo "ERROR: Potential Stellar S... secret key found in tracked source/docs"
+            exit 1
+          fi
+          echo "Verified: 0 browser secret references, 0 outbound API secret fields, .env & tsbuildinfo untracked, 0 committed Stellar S... secrets."

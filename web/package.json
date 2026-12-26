@@ -2,6 +2,7 @@
   "name": "meridian-web",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite --port 3000 --host 127.0.0.1",
@@ -12,7 +13,6 @@
   "dependencies": {
     "@noble/post-quantum": "^0.8.1",
     "@stellar/stellar-sdk": "^17.5.0",
-    "@stellar/varial-sdk": "^7.0.0",
     "@types/qrcode": "^1.5.6",
     "buffer": "^6.0.3",
     "lucide-react": "^1.96.0",

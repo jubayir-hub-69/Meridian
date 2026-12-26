@@ -1,13 +1,19 @@
 # Secrets & local environment
 .env
 .env.local
-.env.*.local
+.env.production
+.env.backup
+.env.*
+!.env.example
+*.pem
+*.key
 
-# Node / JS
+# Node / JS / TypeScript
 node_modules/
 dist/
 .next/
 npm-debug.log*
+*.tsbuildinfo
 
 # Rust / Cargo / Soroban
 target/
