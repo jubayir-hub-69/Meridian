@@ -213,7 +213,8 @@ Meridian follows a strict zero-overclaim policy. Every feature is explicitly cla
 | **Responsive Fintech UI & Theme System** | **Working on Testnet** | 9 routes (`/`, `/tour`, `/invoices`, `/grow`, `/pay`, `/agents`, `/recovery`, `/proof`, `/docs`), strictly one Light / Dark / System theme switcher across Mobile, Tablet, and Desktop with FOUC prevention & forced-light QR codes, and responsive container-query tables/cards. |
 | **Confidential Tokens / Privacy-Preserving Balances** | **Roadmap (Not Shipped)** | Explicitly excluded from Testnet MVP; planned once Protocol-level confidential token primitives stabilize on Stellar. |
 | **Circle CCTP Cross-Chain USDC Bridging** | **Roadmap (Not Shipped)** | Planned for multi-chain freelancer settlement inflows; not built in MVP. |
-| **SEP-24 / Fiat Anchor Off-Ramps (Bank / Mobile Money)** | **Roadmap (Not Shipped)** | Planned for local fiat cash-out; not built in MVP. |
+| **SEP-24 / SEP-31 Fiat Anchor On/Off-Ramps (Bank / Mobile Money)** | **Roadmap (Not Shipped)** | Planned for local fiat on/off-ramp through Stellar SEP-24/31 anchors; not built in MVP. Today Meridian runs live on Stellar Testnet. |
+| **Transparent Protocol Fee / Revenue Model (FX Swap-and-Pay & Yield Routing)** | **Roadmap (Not Shipped)** | On Stellar Testnet today there is no user fee; planned post-MVP revenue is a small transparent fee on FX swap-and-pay and yield routing (not live in Testnet MVP). |
 | **Automated Recurring / Scheduled Payroll & Yield Sweeps** | **Roadmap (Not Shipped)** | Yield sweeps and payouts are currently explicit owner-authorized transactions. |
 | **Mainnet Deployment & Independent Security Audit** | **Roadmap (Not Shipped)** | Testnet hackathon prototype only; all WASMs are unaudited and require a formal third-party audit before Mainnet. |
 
