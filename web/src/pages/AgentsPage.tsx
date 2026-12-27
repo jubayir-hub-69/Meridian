@@ -750,11 +750,20 @@ export function AgentsPage() {
         const ledgersFromNow = Number.parseInt(rawExpiry, 10);
         if (!Number.isInteger(ledgersFromNow) || ledgersFromNow < 10) {
           throw new Error(
-            "Expiry must be at least 10 ledgers from now (or leave blank / 0 to use the rule cap)."
+            "Expiry must be at least 10 ledgers from now (or leave blank / 0 to keep the rule cap)."
           );
         }
         const baseLedger =
           policy.currentLedger || summaryLedger || healthLedger || 6_400_000;
+        const maxRemaining =
+          policy.ruleValidUntil && policy.ruleValidUntil > 0
+            ? Math.max(0, policy.ruleValidUntil - baseLedger)
+            : null;
+        if (maxRemaining !== null && ledgersFromNow > maxRemaining) {
+          throw new Error(
+            `Cannot extend expiry beyond Rule #${selectedRuleId}'s immutable on-chain cap (${maxRemaining.toLocaleString()} ledgers left, ledger ${policy.ruleValidUntil!.toLocaleString()}). Enter a smaller value to shorten it, or create a new agent key for a longer lifetime.`
+          );
+        }
         nextExpiryLedger = baseLedger + ledgersFromNow;
       }
     } catch (err) {
@@ -1196,6 +1205,30 @@ export function AgentsPage() {
 
   const ruleBusy = togglingRevoke || updatingPolicy || removingRule;
 
+  const maxRuleRemainingLedgers =
+    policy?.installed &&
+    policy.ruleValidUntil &&
+    policy.ruleValidUntil > 0
+      ? Math.max(0, policy.ruleValidUntil - policy.currentLedger)
+      : null;
+  const parsedEditExpiry =
+    editExpiryLedgers.trim() === "" || editExpiryLedgers.trim() === "0"
+      ? null
+      : Number.parseInt(editExpiryLedgers.trim(), 10);
+  const editExpiryExceedsRuleCap = Boolean(
+    maxRuleRemainingLedgers !== null &&
+      parsedEditExpiry !== null &&
+      Number.isInteger(parsedEditExpiry) &&
+      parsedEditExpiry > maxRuleRemainingLedgers
+  );
+  const editExpiryTooShort = Boolean(
+    parsedEditExpiry !== null &&
+      (!Number.isInteger(parsedEditExpiry) || parsedEditExpiry < 10)
+  );
+  const editExpiryDisabled = Boolean(
+    maxRuleRemainingLedgers !== null && maxRuleRemainingLedgers < 10
+  );
+
   return (
     <div className="space-y-5">
       <PageHeader
@@ -1454,34 +1487,53 @@ export function AgentsPage() {
                   </div>
                   <div>
                     <label htmlFor="edit-agent-expiry" className="field-label">
-                      Policy expiry (ledgers from now)
+                      {policy.ruleValidUntil
+                        ? "Shorten expiry (optional, ledgers from now)"
+                        : "Policy expiry (ledgers from now)"}
                     </label>
                     <input
                       id="edit-agent-expiry"
                       type="number"
                       min={0}
-                      max={100000}
-                      value={editExpiryLedgers}
+                      max={maxRuleRemainingLedgers ?? 100000}
+                      disabled={editExpiryDisabled}
+                      value={editExpiryDisabled ? "" : editExpiryLedgers}
                       onChange={(e) => setEditExpiryLedgers(e.target.value)}
                       placeholder={
-                        policy.ruleValidUntil
-                          ? "Leave blank to keep rule cap"
-                          : "0 = no policy-level expiry"
+                        editExpiryDisabled
+                          ? "Immutable rule cap (< 10 ledgers left)"
+                          : policy.ruleValidUntil
+                            ? `Max ${maxRuleRemainingLedgers?.toLocaleString() ?? ""} (leave blank to keep)`
+                            : "0 = no policy-level expiry"
                       }
-                      className="field mono-num !h-9"
+                      className="field mono-num !h-9 disabled:opacity-55"
                     />
-                    <p className="mt-1 text-[11px] leading-relaxed text-subtle">
-                      {policy.ruleValidUntil
-                        ? `Updates limits in place without creating a new rule. Leave blank to keep Rule #${policy.ruleId}'s cap (ledger ${policy.ruleValidUntil.toLocaleString()}), or enter ledgers from now to shorten it.`
-                        : "Enter ledgers from now (min 10), or leave blank / 0 for no policy-level expiry."}
-                    </p>
+                    {editExpiryExceedsRuleCap && maxRuleRemainingLedgers !== null ? (
+                      <p className="mt-1 text-[11px] leading-relaxed text-bad">
+                        Cannot extend beyond Rule #{policy.ruleId}&apos;s immutable on-chain cap (
+                        {maxRuleRemainingLedgers.toLocaleString()} ledgers left, ledger{" "}
+                        {policy.ruleValidUntil?.toLocaleString()}). Enter ≤{" "}
+                        {maxRuleRemainingLedgers.toLocaleString()} to shorten it, or create a new
+                        agent key for a longer lifetime.
+                      </p>
+                    ) : editExpiryTooShort ? (
+                      <p className="mt-1 text-[11px] leading-relaxed text-bad">
+                        Enter at least 10 ledgers from now, or leave blank to keep the current cap.
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-[11px] leading-relaxed text-subtle">
+                        {policy.ruleValidUntil
+                          ? `Outer Rule #${policy.ruleId} expiry (ledger ${policy.ruleValidUntil.toLocaleString()}, ~${maxRuleRemainingLedgers?.toLocaleString() ?? 0} ledgers left) is immutable on-chain — you can only shorten it here; create a new key to extend.`
+                          : "Enter ledgers from now (min 10), or leave blank / 0 for no policy-level expiry."}
+                      </p>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
                       type="submit"
                       size="sm"
                       loading={updatingPolicy}
-                      disabled={!canSign}
+                      disabled={!canSign || editExpiryExceedsRuleCap || editExpiryTooShort}
                     >
                       Save limits
                     </Button>

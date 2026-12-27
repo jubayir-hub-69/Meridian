@@ -81,6 +81,20 @@ function parsePositiveUsdcStroops(rawInput: string): bigint | null {
   }
 }
 
+/** Shows ≥4dp for EURC quotes/floors (6dp when 0 < val < 0.01) so small floors never round to 0.00. */
+function formatEurcPrecision(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0.0000";
+  if (value < 0.01) return value.toFixed(6);
+  return value.toFixed(4);
+}
+
+/** Shows 2dp for normal USDC capacity, or 4dp when 0 < cap < 0.10 so tiny capacity doesn't display as 0.00. */
+function formatCapacityUsdc(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0.00";
+  if (value < 0.1) return value.toFixed(4);
+  return value.toFixed(2);
+}
+
 /**
  * Computes an instant constant-product Soroswap v1 (0.3% fee) EURC quote from
  * live parity pool reserves & 3-oracle median prices so typing has zero lag,
@@ -775,7 +789,7 @@ export function PayPage() {
                           <span>
                             ≈{" "}
                             <span className="font-semibold text-ink tabular-nums">
-                              {activeQuote.amountOutEurc.toFixed(4)} EURC
+                              {formatEurcPrecision(activeQuote.amountOutEurc)} EURC
                             </span>{" "}
                             <span
                               className={cx(
@@ -797,17 +811,26 @@ export function PayPage() {
                     </div>
                   </div>
                   {hasPoolCapacity ? (
-                    <p className="text-xs tabular-nums text-subtle">
-                      Pool capacity: passes up to{" "}
-                      <span className="font-medium text-muted">
-                        {parityPool.maxUsdcAt250Bps.toFixed(2)} USDC
-                      </span>{" "}
-                      at 2.5% ·{" "}
-                      <span className="font-medium text-muted">
-                        {parityPool.maxUsdcAt500Bps.toFixed(2)} USDC
-                      </span>{" "}
-                      at 5%
-                    </p>
+                    <div className="space-y-1">
+                      <p className="text-xs tabular-nums text-subtle">
+                        Pool capacity: passes up to{" "}
+                        <span className="font-medium text-muted">
+                          {formatCapacityUsdc(parityPool.maxUsdcAt250Bps)} USDC
+                        </span>{" "}
+                        at 2.5% ·{" "}
+                        <span className="font-medium text-muted">
+                          {formatCapacityUsdc(parityPool.maxUsdcAt500Bps)} USDC
+                        </span>{" "}
+                        at 5%
+                      </p>
+                      {parityPool.maxUsdcAt250Bps < 0.01 ? (
+                        <p className="text-xs leading-relaxed text-warn">
+                          {parityPool.maxUsdcAt500Bps >= 0.01
+                            ? `2.5% capacity was temporarily drained by recent Testnet swaps — switch protection to 5% (up to ${formatCapacityUsdc(parityPool.maxUsdcAt500Bps)} USDC), or wait ~1–2 min for parity rebalance & click Refresh rates.`
+                            : "Testnet parity pool was temporarily drained by recent swaps — wait ~1–2 min for the rebalance keeper (or run npm run pool:topup) and click Refresh rates."}
+                        </p>
+                      ) : null}
+                    </div>
                   ) : null}
                 </div>
               </div>
@@ -908,7 +931,7 @@ export function PayPage() {
                       <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-ok" />
                       <span className="tabular-nums">
                         Passes live 3-oracle {slippageBps / 100}% check for {typedAmountClean} USDC
-                        {" · "}min {activeQuote.oracleMinOutEurc.toFixed(4)} EURC
+                        {" · "}min {formatEurcPrecision(activeQuote.oracleMinOutEurc)} EURC
                       </span>
                     </p>
                   ) : (
@@ -916,9 +939,15 @@ export function PayPage() {
                       <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                       <span className="tabular-nums">
                         Refused at {slippageBps / 100}% (#7021): {typedAmountClean} USDC quotes{" "}
-                        {activeQuote.amountOutEurc.toFixed(4)} EURC (
+                        {formatEurcPrecision(activeQuote.amountOutEurc)} EURC (
                         {activeQuote.priceImpactPct.toFixed(2)}% price impact), below the oracle
-                        floor of {activeQuote.oracleMinOutEurc.toFixed(4)} EURC.
+                        floor of {formatEurcPrecision(activeQuote.oracleMinOutEurc)} EURC.
+                        {parityPool &&
+                        (slippageBps >= 500
+                          ? parityPool.maxUsdcAt500Bps
+                          : parityPool.maxUsdcAt250Bps) < 0.01
+                          ? " Pool temporarily depleted by recent Testnet swaps — wait ~1–2 min for rebalance or click Refresh rates."
+                          : ""}
                       </span>
                     </p>
                   )
@@ -1063,7 +1092,7 @@ export function PayPage() {
                     <>
                       <DetailRow label={`Parity quote (${typedAmountClean} USDC)`}>
                         <span className="tabular-nums">
-                          {activeQuote.amountOutEurc.toFixed(4)} EURC (
+                          {formatEurcPrecision(activeQuote.amountOutEurc)} EURC (
                           {activeQuote.effectiveDeviationBps > 0 ? "+" : ""}
                           {activeQuote.effectiveDeviationBps} bps ·{" "}
                           {activeQuote.priceImpactPct.toFixed(2)}% impact)
@@ -1071,7 +1100,7 @@ export function PayPage() {
                       </DetailRow>
                       <DetailRow label={`Lowest accepted (${slippageBps} bps)`}>
                         <span className="tabular-nums">
-                          {activeQuote.oracleMinOutEurc.toFixed(4)} EURC
+                          {formatEurcPrecision(activeQuote.oracleMinOutEurc)} EURC
                         </span>
                       </DetailRow>
                     </>
@@ -1079,8 +1108,8 @@ export function PayPage() {
                   {hasPoolCapacity ? (
                     <DetailRow label="Parity pool capacity">
                       <span className="tabular-nums">
-                        {parityPool.maxUsdcAt250Bps.toFixed(2)} USDC (2.5%) ·{" "}
-                        {parityPool.maxUsdcAt500Bps.toFixed(2)} USDC (5%)
+                        {formatCapacityUsdc(parityPool.maxUsdcAt250Bps)} USDC (2.5%) ·{" "}
+                        {formatCapacityUsdc(parityPool.maxUsdcAt500Bps)} USDC (5%)
                       </span>
                     </DetailRow>
                   ) : null}

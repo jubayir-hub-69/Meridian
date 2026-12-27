@@ -295,12 +295,23 @@ export function TourPage() {
     updateActiveAccount,
     recordSessionTx,
     refreshSummary,
+    refreshSummaryAfterTx,
   } = useMeridian();
 
   const [steps, setSteps] = useState<Record<number, StepState>>(() => emptySteps());
   const [tourAccounting, setTourAccounting] = useState<TourAccounting>(() =>
     emptyAccounting()
   );
+  const accountingRef = useRef<TourAccounting>(emptyAccounting());
+  const updateTourAccounting = (
+    updater: TourAccounting | ((prev: TourAccounting) => TourAccounting)
+  ) => {
+    setTourAccounting((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      accountingRef.current = next;
+      return next;
+    });
+  };
   const [runningAll, setRunningAll] = useState(false);
   const [activeStepId, setActiveStepId] = useState<number | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
@@ -444,6 +455,7 @@ export function TourPage() {
           }
 
           let toppedUpAmount: string | null = null;
+          let topUpLedger: number | undefined;
           if (liveUsdc < 12) {
             const topUpNeeded = Math.max(5, Math.ceil(15.5 - liveUsdc));
             const topUpStr = String(topUpNeeded);
@@ -455,6 +467,7 @@ export function TourPage() {
               "topping up active Smart Account with Circle Testnet USDC"
             );
             toppedUpAmount = funded.usdcAmount;
+            topUpLedger = funded.ledger;
             finalUsdcStr =
               funded.balanceUsdc || (liveUsdc + Number(funded.usdcAmount)).toFixed(4);
             recordSessionTx({
@@ -480,10 +493,12 @@ export function TourPage() {
             });
           }
 
-          const step1Sum = await refreshSummary(activeAccount.contractId);
+          const step1Sum = topUpLedger
+            ? await refreshSummaryAfterTx(activeAccount.contractId, topUpLedger)
+            : await refreshSummary(activeAccount.contractId);
           const recordedStart =
             step1Sum?.balances.USDC.amount ?? Number(finalUsdcStr);
-          setTourAccounting({
+          updateTourAccounting({
             startUsdc: Number.isFinite(recordedStart) ? recordedStart : null,
             invoiceUsdc: 0,
             swapUsdc: 0,
@@ -571,11 +586,14 @@ export function TourPage() {
           createdAt: new Date().toISOString(),
           deployTxHash: deployed.txHash,
         });
-        const step1FreshSum = await refreshSummary(deployed.contractId);
+        const step1FreshSum = await refreshSummaryAfterTx(
+          deployed.contractId,
+          funded.ledger
+        );
         const recordedFreshStart =
           step1FreshSum?.balances.USDC.amount ??
           Number(funded.balanceUsdc || funded.usdcAmount);
-        setTourAccounting({
+        updateTourAccounting({
           startUsdc: Number.isFinite(recordedFreshStart)
             ? recordedFreshStart
             : null,
@@ -807,7 +825,7 @@ export function TourPage() {
             cp.payClient = remotePay.clientPublicKey;
             const paidNum = Number(remotePay.amountUsdc || "0.20");
             if (Number.isFinite(paidNum) && paidNum > 0) {
-              setTourAccounting((prev) => ({ ...prev, invoiceUsdc: paidNum }));
+              updateTourAccounting((prev) => ({ ...prev, invoiceUsdc: paidNum }));
             }
             recordSessionTx({
               hash: remotePay.transferTxHash,
@@ -911,8 +929,16 @@ export function TourPage() {
           }
         }
 
-        await refreshSummary(smartAccountId);
-        window.setTimeout(() => void refreshSummary(smartAccountId), 2000);
+        if (existingInv?.readyForReconciliation || existingInv?.reconciledOnChain) {
+          const detectedAmt = Number(existingInv.expectedAmountFormatted || "0.20");
+          if (Number.isFinite(detectedAmt) && detectedAmt > 0) {
+            updateTourAccounting((prev) =>
+              prev.invoiceUsdc > 0 ? prev : { ...prev, invoiceUsdc: detectedAmt }
+            );
+          }
+        }
+
+        await refreshSummaryAfterTx(smartAccountId);
 
         const step2Txs: StepTxProof[] = [];
         if (cp.createTxHash) {
@@ -1054,8 +1080,7 @@ export function TourPage() {
           ledger: wdRes.ledger,
           sponsorMode: wdRes.sponsorMode,
         });
-        await refreshSummary(smartAccountId);
-        window.setTimeout(() => void refreshSummary(smartAccountId), 2000);
+        await refreshSummaryAfterTx(smartAccountId, wdRes.ledger);
 
         patchStep(3, {
           status: "passed",
@@ -1157,9 +1182,8 @@ export function TourPage() {
           ledger: swapRes.ledger,
           sponsorMode: swapRes.sponsorMode,
         });
-        setTourAccounting((prev) => ({ ...prev, swapUsdc: 0.01 }));
-        await refreshSummary(smartAccountId);
-        window.setTimeout(() => void refreshSummary(smartAccountId), 2000);
+        updateTourAccounting((prev) => ({ ...prev, swapUsdc: 0.01 }));
+        await refreshSummaryAfterTx(smartAccountId, swapRes.ledger);
 
         patchStep(4, {
           status: "passed",
@@ -1324,7 +1348,7 @@ export function TourPage() {
         });
         const x402PaidNum = Number(fxPay.amountUsdc || "0.01");
         if (Number.isFinite(x402PaidNum) && x402PaidNum > 0) {
-          setTourAccounting((prev) => ({ ...prev, x402Usdc: x402PaidNum }));
+          updateTourAccounting((prev) => ({ ...prev, x402Usdc: x402PaidNum }));
         }
 
         patchStep(5, {
@@ -1347,8 +1371,7 @@ export function TourPage() {
             `Expected #4019 PerTxCapExceeded refusal for $0.02 request, got ok=${overCapPay.ok} code=${overCapPay.errorCode}`
           );
         }
-        await refreshSummary(smartAccountId);
-        window.setTimeout(() => void refreshSummary(smartAccountId), 2000);
+        await refreshSummaryAfterTx(smartAccountId);
 
         patchStep(5, {
           status: "passed",
@@ -1431,8 +1454,7 @@ export function TourPage() {
             `Expected #4009 PolicyRevoked refusal after revoke(), got ok=${postRevoke.ok} code=${postRevoke.errorCode}`
           );
         }
-        await refreshSummary(smartAccountId);
-        window.setTimeout(() => void refreshSummary(smartAccountId), 2000);
+        await refreshSummaryAfterTx(smartAccountId, revokeRes.ledger);
 
         patchStep(6, {
           status: "passed",
@@ -1609,22 +1631,35 @@ export function TourPage() {
           ledger: pqTransferRes.ledger,
           sponsorMode: pqTransferRes.sponsorMode,
         });
-        const finalSum = await refreshSummary(smartAccountId);
-        setTourAccounting((prev) => ({
+        // Ledger-aware post-Step-7 refresh so Tour's final RPC balance never lags behind
+        // Step 7's 0.50 USDC ML-DSA debit (or Step 5's 0.01 USDC x402 debit) vs Home.
+        let finalSum = await refreshSummaryAfterTx(
+          smartAccountId,
+          pqTransferRes.ledger
+        );
+        const liveAcc = accountingRef.current;
+        const expectedAfterStep7 =
+          liveAcc.startUsdc !== null
+            ? liveAcc.startUsdc +
+              liveAcc.invoiceUsdc -
+              liveAcc.swapUsdc -
+              liveAcc.x402Usdc -
+              0.5
+            : null;
+        if (
+          expectedAfterStep7 !== null &&
+          finalSum &&
+          Math.abs(finalSum.balances.USDC.amount - expectedAfterStep7) >= 0.005
+        ) {
+          await new Promise((r) => setTimeout(r, 2000));
+          const retrySum = await refreshSummary(smartAccountId);
+          if (retrySum) finalSum = retrySum;
+        }
+        updateTourAccounting((prev) => ({
           ...prev,
           mldsaUsdc: 0.5,
           endUsdc: finalSum?.balances.USDC.amount ?? prev.endUsdc,
         }));
-        window.setTimeout(() => {
-          void refreshSummary(smartAccountId).then((laterSum) => {
-            if (laterSum) {
-              setTourAccounting((prev) => ({
-                ...prev,
-                endUsdc: laterSum.balances.USDC.amount,
-              }));
-            }
-          });
-        }, 2000);
 
         patchStep(7, {
           status: "passed",
@@ -1695,7 +1730,7 @@ export function TourPage() {
   const handleResetTour = () => {
     if (runningAll || activeStepId !== null) return;
     setSteps(emptySteps());
-    setTourAccounting(emptyAccounting());
+    updateTourAccounting(emptyAccounting());
     setBannerError(null);
     // Clear Step 2 checkpoints and run context so the next run creates a fresh invoice cleanly
     runCtxRef.current =
@@ -1734,10 +1769,12 @@ export function TourPage() {
         tourAccounting.mldsaUsdc
       : null;
   const liveEndUsdc = activeUsdcBalance ?? tourAccounting.endUsdc;
+  const balanceDeltaUsdc =
+    expectedReconciledUsdc !== null && liveEndUsdc !== null
+      ? liveEndUsdc - expectedReconciledUsdc
+      : null;
   const rpcBalanceMatches =
-    expectedReconciledUsdc !== null &&
-    liveEndUsdc !== null &&
-    Math.abs(liveEndUsdc - expectedReconciledUsdc) < 0.005;
+    balanceDeltaUsdc !== null && Math.abs(balanceDeltaUsdc) < 0.005;
 
   return (
     <div className="space-y-5">
@@ -1882,7 +1919,7 @@ export function TourPage() {
                 {liveEndUsdc !== null
                   ? rpcBalanceMatches
                     ? ` (matches live RPC balance: ${liveEndUsdc.toFixed(2)} USDC)`
-                    : ` (live RPC balance: ${liveEndUsdc.toFixed(2)} USDC)`
+                    : ` (live RPC balance: ${liveEndUsdc.toFixed(2)} USDC · delta ${balanceDeltaUsdc !== null && balanceDeltaUsdc > 0 ? "+" : ""}${balanceDeltaUsdc?.toFixed(2)} USDC)`
                   : ""}
               </p>
             ) : null}
