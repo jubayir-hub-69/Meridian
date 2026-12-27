@@ -37,6 +37,7 @@ import {
 import { resolveClientIp } from "../server/routes/relayer.mjs";
 import * as x402RoutesModule from "../server/routes/x402.mjs";
 import { buildMeridianPaywallHtml } from "../server/x402-server.mjs";
+import { classifyWasmComparison } from "../scripts/verify-wasm.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -716,5 +717,64 @@ describe("buildMeridianPaywallHtml (x402 402 browser instructions)", () => {
     assert.doesNotMatch(html, /<script>/i);
     assert.doesNotMatch(html, /<img /i);
     assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  });
+});
+
+// ============================================================================
+// 9. Reproducible Build Verification Classifier (Never Masks Hash Mismatch)
+// ============================================================================
+
+describe("classifyWasmComparison (strict on-chain WASM hash honesty)", () => {
+  const ON_CHAIN = "fef50e79f4fe4fd15b18f3bf605d4a8ad2191ebb04012574828dfdca3343d89d";
+  const LINUX_PIN = "7a29c5d139bc48ec40de4d9209ed1c8f1ee94866832b278e6937d51566d36442";
+
+  it("returns MATCH only when local SHA-256 equals live on-chain SHA-256", () => {
+    const res = classifyWasmComparison({
+      localSha256: ON_CHAIN,
+      localBytes: 21380,
+      onChainSha256: ON_CHAIN,
+      expectedBytes: 21380,
+      linuxCiObservedSha256: LINUX_PIN,
+      platform: "win32",
+    });
+    assert.equal(res.status, "MATCH");
+    assert.equal(res.exactOnChainMatch, true);
+  });
+
+  it("never reports MATCH for Linux cross-OS hash drift (flags CROSS_OS_MISMATCH honestly)", () => {
+    const res = classifyWasmComparison({
+      localSha256: LINUX_PIN,
+      localBytes: 21380,
+      onChainSha256: ON_CHAIN,
+      expectedBytes: 21380,
+      linuxCiObservedSha256: LINUX_PIN,
+      platform: "linux",
+    });
+    assert.equal(res.status, "CROSS_OS_MISMATCH");
+    assert.equal(res.exactOnChainMatch, false);
+  });
+
+  it("flags MISMATCH for any unexpected local hash drift and MISSING_LOCAL_WASM when absent", () => {
+    const drift = classifyWasmComparison({
+      localSha256: "0".repeat(64),
+      localBytes: 21380,
+      onChainSha256: ON_CHAIN,
+      expectedBytes: 21380,
+      linuxCiObservedSha256: LINUX_PIN,
+      platform: "win32",
+    });
+    assert.equal(drift.status, "MISMATCH");
+    assert.equal(drift.exactOnChainMatch, false);
+
+    const missing = classifyWasmComparison({
+      localSha256: null,
+      localBytes: null,
+      onChainSha256: ON_CHAIN,
+      expectedBytes: 21380,
+      linuxCiObservedSha256: LINUX_PIN,
+      platform: "win32",
+    });
+    assert.equal(missing.status, "MISSING_LOCAL_WASM");
+    assert.equal(missing.exactOnChainMatch, false);
   });
 });

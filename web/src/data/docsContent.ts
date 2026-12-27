@@ -634,8 +634,8 @@ export const DOC_CHAPTERS: DocChapter[] = [
             type: 'callout',
             callout: {
               tone: 'note',
-              title: 'Self-Published Registry (unverified/) & Hosted Docker vs Local WASM Comparison',
-              body: 'All 5 contract crates are registered and WASM-published (v0.1.0) under the self-published unverified/meridian-* namespace on Stellar Registry (CDBL7MNO7UI5OAAIC67UIWKQ4P3S6RVQSFCQXUHUW6TOFCXSYRPNHY4S). Because the hosted Render Docker image omits contracts/ and target/, live /proof on https://meridian-stellar.onrender.com/proof honestly reports "On-chain (manifest matched · local build not compared)", whereas local checkouts with compiled .wasm artifacts and GitHub Actions CI compare compiled .wasm SHA-256 bytes directly against on-chain hashes ("Matched local build").',
+              title: 'Self-Published Registry (unverified/) & Reproducible Build Verification',
+              body: 'All 5 contract crates are registered and WASM-published (v0.1.0) under the self-published unverified/meridian-* namespace on Stellar Registry (CDBL7MNO7UI5OAAIC67UIWKQ4P3S6RVQSFCQXUHUW6TOFCXSYRPNHY4S). Run `npm run verify:wasm:build` locally to rebuild all 5 crates from source and compare local SHA-256 hashes directly against live Stellar Testnet Soroban RPC: Windows (`rustc 1.95.0` + `stellar-cli 30.1.0`, matching the publish host) matches 6/6 deployed instances (5/5 unique crates) byte-for-byte; Linux CI (`ubuntu-latest`) compiles all 5/5 to identical byte sizes with 2/5 exact cross-OS SHA-256 matches (MeridianMlDsaVerifier, OracleGuard) and 3/5 deterministic Linux hashes with OS path-separator drift (never claimed cross-OS matched). Because the hosted Render Docker image omits contracts/ and target/, live /proof honestly reports "On-chain (manifest matched · local build not compared)".',
             },
           },
           { type: 'contracts' },
@@ -1205,6 +1205,9 @@ npm run e2e:phase3
 # Production frontend check & standalone server (built UI + API together on http://localhost:4020)
 npm run web:typecheck && npm run web:build && npm start
 
+# Rebuild all 5 contracts fresh from source & verify local WASM hashes directly against live Testnet RPC
+npm run verify:wasm:build
+
 # SEP-58 reproducible source archive check (stellar-cli 30.1.0; excludes .env via .gitignore)
 stellar contract build archive --dry-run`,
             },
@@ -1319,9 +1322,14 @@ stellar contract build archive --dry-run`,
                 notes: 'Planned for cross-chain client inflows; not implemented in MVP.',
               },
               {
-                capability: 'SEP-24 Fiat Anchor Off-Ramps (Bank / Mobile Money)',
+                capability: 'SEP-24 / SEP-31 Fiat Anchor On/Off-Ramps (Bank / Mobile Money)',
                 status: 'Roadmap',
-                notes: 'Planned for local fiat cash-out; not implemented in MVP.',
+                notes: 'Planned for local fiat on/off-ramp through Stellar SEP-24/31 anchors; not implemented in MVP. Today Meridian runs live on Stellar Testnet.',
+              },
+              {
+                capability: 'Transparent Protocol Fee / Revenue Model (FX Swap-and-Pay & Yield Routing)',
+                status: 'Roadmap',
+                notes: 'On Stellar Testnet today there is no user fee; planned post-MVP revenue is a small transparent fee on FX swap-and-pay and yield routing (not live in Testnet MVP).',
               },
               {
                 capability: 'Automated Recurring Payroll & Scheduled Yield Sweeps',

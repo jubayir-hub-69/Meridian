@@ -12,6 +12,8 @@
     "test": "node --test tests/*.test.mjs",
     "contracts:build": "stellar contract build --optimize",
     "contracts:test": "cargo test --workspace",
+    "verify:wasm": "node scripts/verify-wasm.mjs",
+    "verify:wasm:build": "node scripts/verify-wasm.mjs --build",
     "web:install": "npm --prefix web install",
     "web:build": "npm --prefix web run build",
     "web:typecheck": "npm --prefix web run typecheck",

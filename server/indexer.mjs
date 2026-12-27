@@ -45,7 +45,7 @@ const STELLAR_REGISTRY_TESTNET =
 // current tree's archive hash dynamically via `reproducibleCommand`.
 export const SEP58_ARCHIVE_INFO = Object.freeze({
   snapshotLabel:
-    "Contract-publish baseline snapshot (v0.1.0 WASMs; current tree archives 180 files — verify HEAD via reproducibleCommand)",
+    "Contract-publish baseline snapshot (v0.1.0 WASMs; verify current HEAD via reproducibleCommand)",
   sourceSha256:
     "38f7720c1d97cbf8692ff8ee944dc25f5b21ab8bfbc4d4cce1218605f95cb96b",
   filesArchived: 123,

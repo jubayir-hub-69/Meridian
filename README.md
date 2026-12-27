@@ -143,6 +143,30 @@ All 5 crates are optimized with `stellar contract build --optimize`, deployed to
 >
 > *Note on `#5001+` error codes:* Soroban `#[contracterror]` numeric codes are **contract-scoped** — `InvoiceRouter` (`#5001–#5012`) and `OracleGuard` (`#5001–#5014`) emit errors under their own contract addresses and never collide.
 
+### Reproducible Build Verification (Fresh Source Build vs Live On-Chain RPC)
+
+Anyone can independently rebuild all 5 contract crates from `contracts/` source and compare every compiled local `.wasm` SHA-256 hash directly against the **live on-chain `wasm_hash`** fetched from Stellar Testnet Soroban RPC (`https://soroban-testnet.stellar.org`, `getLedgerEntries` on `LedgerKeyContractInstance`):
+
+```bash
+# Clean local meridian_*.wasm outputs, rebuild fresh from contracts/ source, and compare live against Testnet RPC
+npm run verify:wasm:build
+
+# Or compare already-built local target/wasm32v1-none/release/*.wasm artifacts against live Testnet RPC (optional --json)
+npm run verify:wasm
+```
+
+**Verified Reproducibility Matrix (Pinned Toolchain: `rustc 1.95.0 (59807616e 2026-04-14)` · `stellar-cli 30.1.0` · `soroban-sdk 30.0.0` · Live RPC check at Ledger `#6466645`):**
+
+| Contract Crate (Deployed Instances) | Byte Size | Live On-Chain & Windows (`win32/x64`) Build SHA-256 | Linux CI (`ubuntu-latest`) Build Status |
+|---|---|---|---|
+| **MeridianMlDsaVerifier** (`CBJI2UDU...`) | `3,310 B` | `993ca9eac07b3599a78da2a6ba720996e3c3b8db36887612cf30f1673dbfe4ca` (**EXACT MATCH**) | **EXACT CROSS-OS MATCH** (`993ca9ea...`) |
+| **OracleGuard** (`CASLGWYL...`) | `28,805 B` | `52e27dd427e48c71a5bbc974f60ec3ba37f863b9869f8b8b94949235f3069fff` (**EXACT MATCH**) | **EXACT CROSS-OS MATCH** (`52e27dd4...`) |
+| **MeridianAgentPolicy** (`CB36H7NE...`) | `21,380 B` | `fef50e79f4fe4fd15b18f3bf605d4a8ad2191ebb04012574828dfdca3343d89d` (**EXACT MATCH**) | Same size (`21,380 B`), **NOT cross-OS hash-identical** (`7a29c5d1...`) |
+| **InvoiceRouter** (`CDBFKNKN...`) | `16,610 B` | `9b96b7feaf2e61808020cbdc3dbdcfcbb388c44938e32fb5ca0d9b117afe99fe` (**EXACT MATCH**) | Same size (`16,610 B`), **NOT cross-OS hash-identical** (`a1f9aa32...`) |
+| **MeridianDeFiRouter** (`CDZUMBFK...` & `CBYJB3D5...`, 2 instances) | `22,349 B` | `73a0d61897c39f6141fd4aa0cd33b69298d5e7c726bbbafdc50260f0d4803d9f` (**EXACT MATCH** on both instances) | Same size (`22,349 B`), **NOT cross-OS hash-identical** (`9620806c...`) |
+
+> **Honest Cross-OS Disclosure:** The deployed Testnet contracts were compiled on Windows (`rustc 1.95.0` + `stellar-cli 30.1.0`), where `npm run verify:wasm:build` reproduces **6/6 deployed instances (5/5 unique crates)** byte-for-byte against live Soroban RPC. On Linux (`ubuntu-latest` CI, same `rustc 1.95.0` + `stellar-cli 30.1.0`), all **5/5** compile to identical byte sizes, **2/5** (`MeridianMlDsaVerifier`, `OracleGuard`) match the on-chain SHA-256 identically, and **3/5** (`MeridianAgentPolicy`, `InvoiceRouter`, `MeridianDeFiRouter`) produce deterministic Linux hashes that differ from the Windows-built on-chain WASMs due to OS host path-separator metadata. Those 3 are never claimed as cross-OS hash-matched on Linux — `scripts/verify-wasm.mjs` honestly flags them as `CROSS_OS_MISMATCH` (exit code `1`) rather than `MATCH`, and `.github/workflows/ci.yml` pins the Linux regression hashes separately to catch any source drift. All contracts remain unaudited and self-published under `unverified/`.
+
 ---
 
 ## Verified Live Stellar Testnet Proofs
@@ -353,7 +377,10 @@ git grep -n "agentSecretKey" -- web/src/
 git ls-files .env
 git grep -nE "S[A-Z2-7]{55}" -- contracts/ server/ web/src/
 
-# 5. Verify SEP-58 deterministic source archive (requires stellar-cli 30.1.0)
+# 5. Rebuild all 5 contracts fresh from source & verify local WASM SHA-256 hashes live against Stellar Testnet RPC
+npm run verify:wasm:build
+
+# 6. Verify SEP-58 deterministic source archive (requires stellar-cli 30.1.0)
 stellar contract build archive --dry-run
 ```
 - **Public Testnet AMM Skew & Disclosed Counterparties:** Public Testnet Soroswap `USDC/EURC` (`CDA3ZNR4...`) has severely skewed reserves because Testnet arbitrageurs are absent. Meridian treats this honestly as a **live fail-closed proof** (`#7021 SwapPriceGuardRefused`) via `CDZUMBFK...` and demonstrates passing `swap_and_pay` via `CBYJB3D5...` against an unmodified canonical Soroswap v1 pool seeded at live 3-oracle parity (`CDAVONSW...`, maintained within `OracleGuard` bounds by an on-chain AMM rebalance keeper).
