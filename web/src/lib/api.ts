@@ -609,6 +609,7 @@ export interface ProofManifestData {
     closeTime: number;
   };
   sep58: {
+    snapshotLabel?: string;
     sourceSha256: string;
     filesArchived: number;
     reproducibleCommand: string;

@@ -1686,7 +1686,9 @@ export function AgentsPage() {
                   disabled={!hasLocalSessionForSelectedRule || runningSlug !== null}
                   onClick={() => void handlePayX402(slug, ep.path)}
                 >
-                  Pay {ep.priceUsd}
+                  {isRevoked || isExpired || willExceedCap
+                    ? `Test refusal (${ep.priceUsd})`
+                    : `Pay ${ep.priceUsd}`}
                 </Button>
               </li>
             );

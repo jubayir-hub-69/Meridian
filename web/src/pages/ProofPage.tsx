@@ -342,9 +342,11 @@ export function ProofPage() {
       pending: loading && !relayerStatus,
     },
     {
-      label: "Source archive",
+      label: "Source archive (v0.1.0)",
       value: proof ? `${proof.sep58.filesArchived} files` : "—",
-      detail: proof ? truncateMiddle(proof.sep58.sourceSha256, 8, 6) : "SEP-58",
+      detail: proof
+        ? `Publish baseline · ${truncateMiddle(proof.sep58.sourceSha256, 6, 4)}`
+        : "SEP-58",
       pending: firstLoad,
     },
   ];
@@ -595,10 +597,15 @@ export function ProofPage() {
       {proof ? (
         <Disclosure title="Build verification and dependencies">
           <div className="divide-y divide-line">
+            <DetailRow label="SEP-58 snapshot">
+              <span className="text-right text-xs text-muted">
+                {proof.sep58.snapshotLabel || "v0.1.0 contract-publish baseline"}
+              </span>
+            </DetailRow>
             <DetailRow label="source_sha256">
               <AddressPill address={proof.sep58.sourceSha256} prefixChars={10} suffixChars={8} />
             </DetailRow>
-            <DetailRow label="Files archived">{proof.sep58.filesArchived}</DetailRow>
+            <DetailRow label="Files archived (v0.1.0)">{proof.sep58.filesArchived}</DetailRow>
             <DetailRow label="OZ smart account WASM">
               <AddressPill address={proof.openZeppelin.smartAccountWasmHash} prefixChars={8} suffixChars={6} />
             </DetailRow>

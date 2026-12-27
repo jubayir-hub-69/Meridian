@@ -149,6 +149,7 @@
   }
   .field::placeholder {
     color: var(--c-subtle);
+    opacity: 0.62;
   }
   .field:focus {
     outline: none;

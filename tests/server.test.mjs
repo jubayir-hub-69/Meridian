@@ -36,6 +36,7 @@ import {
 } from "../server/relayer.mjs";
 import { resolveClientIp } from "../server/routes/relayer.mjs";
 import * as x402RoutesModule from "../server/routes/x402.mjs";
+import { buildMeridianPaywallHtml } from "../server/x402-server.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -669,5 +670,51 @@ describe("computeInvoiceScanStartLedger (2026-12-27 Audit #5)", () => {
       allCreatedLedgers: [6_410_000],
     });
     assert.equal(start, 6_450_000);
+  });
+});
+
+// ============================================================================
+// 8. Custom x402 402 Browser Paywall HTML (No Developer Stub Leak)
+// ============================================================================
+
+describe("buildMeridianPaywallHtml (x402 402 browser instructions)", () => {
+  it("renders user-facing Meridian instructions with no @x402/paywall developer note or inline script", () => {
+    const html = buildMeridianPaywallHtml(
+      {
+        resource: {
+          url: "/api/x402/paid/fx-brief",
+          description: "Live 3-oracle Stellar Testnet FX brief",
+        },
+        accepts: [
+          {
+            network: "stellar:testnet",
+            amount: "100000",
+            payTo: "GCTESTMERCHANT12345",
+          },
+        ],
+      },
+      { appName: "Meridian", testnet: true }
+    );
+
+    assert.match(html, /Payment Required \(0\.01 USDC\)/);
+    assert.match(html, /href="\/agents"/);
+    assert.match(html, /PAYMENT-SIGNATURE/);
+    assert.doesNotMatch(html, /@x402\/paywall/i);
+    assert.doesNotMatch(html, /npm install/i);
+    assert.doesNotMatch(html, /<script/i);
+  });
+
+  it("escapes untrusted characters in resource description and URL", () => {
+    const html = buildMeridianPaywallHtml({
+      resource: {
+        url: '/api/x402/paid/fx-brief?q="><script>alert(1)</script>',
+        description: "Test <img src=x onerror=alert(1)>",
+      },
+      accepts: [{ amount: "200000", network: "stellar:testnet" }],
+    });
+
+    assert.doesNotMatch(html, /<script>/i);
+    assert.doesNotMatch(html, /<img /i);
+    assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   });
 });

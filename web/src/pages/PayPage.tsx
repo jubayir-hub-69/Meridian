@@ -43,7 +43,7 @@ import {
   cx,
 } from "../components/UiPrimitives";
 
-const AMOUNT_PRESETS = ["0.01", "0.10", "1.00", "5.00"] as const;
+const AMOUNT_PRESETS = ["0.01", "0.10", "0.50", "1.00"] as const;
 
 interface ActionNotice {
   tone: "info" | "success" | "warning" | "error";
@@ -264,10 +264,11 @@ export function PayPage() {
   const [quotingLive, setQuotingLive] = useState<boolean>(false);
   const [oraclesError, setOraclesError] = useState<string | null>(null);
 
-  // Payment form inputs
+  // Payment form inputs (default 0.10 stays comfortably within live Testnet parity pool capacity)
   const [recipient, setRecipient] = useState<string>("");
-  const [amountUsdc, setAmountUsdc] = useState<string>("1.00");
+  const [amountUsdc, setAmountUsdc] = useState<string>("0.10");
   const [slippageBps, setSlippageBps] = useState<number>(250);
+  const userEditedAmountRef = useRef<boolean>(false);
 
   // Supplier creation + action states
   const [creatingSupplier, setCreatingSupplier] = useState<boolean>(false);
@@ -311,7 +312,7 @@ export function PayPage() {
         const cleanAmount =
           requestedAmount && parsePositiveUsdcStroops(requestedAmount) !== null
             ? requestedAmount.trim()
-            : "1.00";
+            : "0.10";
         const cleanBps = requestedSlippage ?? 250;
         const res = await fetchOracles({
           amountUsdc: cleanAmount,
@@ -609,6 +610,19 @@ export function PayPage() {
   const skewedPool = oracles?.pools.publicSkewed ?? null;
   const parityPool = oracles?.pools.paritySeeded ?? null;
 
+  // Auto-clamp untouched initial default if live Testnet parity pool capacity drops below it
+  useEffect(() => {
+    if (userEditedAmountRef.current || !parityPool) return;
+    const cap =
+      slippageBps >= 500 ? parityPool.maxUsdcAt500Bps : parityPool.maxUsdcAt250Bps;
+    if (!Number.isFinite(cap) || cap <= 0) return;
+    const curr = Number(amountUsdc);
+    if (Number.isFinite(curr) && curr > cap) {
+      const safe = Math.max(0.01, Math.floor(cap * 80) / 100);
+      setAmountUsdc(safe.toFixed(2));
+    }
+  }, [parityPool, slippageBps, amountUsdc]);
+
   const activeQuote = useMemo(
     () => computeDynamicPayQuote(amountUsdc, slippageBps, parityPool, oracles),
     [amountUsdc, slippageBps, parityPool, oracles]
@@ -630,13 +644,15 @@ export function PayPage() {
       usdcBalanceRaw !== null &&
       parsedAmountStroops > usdcBalanceRaw
   );
+  const guardRefusingQuote = Boolean(activeQuote && !activeQuote.passesGuard);
   const canSubmitSwap =
     canSign &&
     !testingRefusal &&
     !executingSwap &&
     recipientValid &&
     amountValid &&
-    !amountExceedsBalance;
+    !amountExceedsBalance &&
+    !guardRefusingQuote;
   const hasPoolCapacity =
     parityPool !== null &&
     Number.isFinite(parityPool.maxUsdcAt250Bps) &&
@@ -719,7 +735,10 @@ export function PayPage() {
                     type="text"
                     inputMode="decimal"
                     value={amountUsdc}
-                    onChange={(e) => setAmountUsdc(e.target.value)}
+                    onChange={(e) => {
+                      userEditedAmountRef.current = true;
+                      setAmountUsdc(e.target.value);
+                    }}
                     placeholder="0.00"
                     className="min-w-0 flex-1 bg-transparent text-4xl font-semibold tracking-[-0.03em] tabular-nums text-ink outline-none placeholder:text-subtle"
                   />
@@ -732,7 +751,10 @@ export function PayPage() {
                         <button
                           key={preset}
                           type="button"
-                          onClick={() => setAmountUsdc(preset)}
+                          onClick={() => {
+                            userEditedAmountRef.current = true;
+                            setAmountUsdc(preset);
+                          }}
                           className={cx(
                             "rounded-full px-3 py-1 text-xs font-medium tabular-nums transition-colors",
                             amountUsdc === preset
@@ -869,9 +891,11 @@ export function PayPage() {
                 >
                   {executingSwap
                     ? "Paying…"
-                    : !trimmedRecipient
-                      ? "Enter supplier to swap & pay"
-                      : `Swap & pay ${typedAmountClean} USDC`}
+                    : guardRefusingQuote
+                      ? "Blocked by oracle guard (#7021)"
+                      : !trimmedRecipient
+                        ? "Enter supplier to swap & pay"
+                        : `Swap & pay ${typedAmountClean} USDC`}
                 </Button>
                 {canSign && !trimmedRecipient ? (
                   <p className="text-center text-xs text-subtle">

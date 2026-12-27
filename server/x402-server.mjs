@@ -342,6 +342,101 @@ export function resolveFacilitatorTarget() {
   };
 }
 
+function escapeHtml(raw) {
+  return String(raw ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function formatStroopsUsdc(rawAmount) {
+  try {
+    const stroops = BigInt(String(rawAmount ?? "0"));
+    const whole = stroops / 10_000_000n;
+    const frac = (stroops % 10_000_000n)
+      .toString()
+      .padStart(7, "0")
+      .replace(/0+$/, "");
+    const paddedFrac = frac.length >= 2 ? frac : frac.padEnd(2, "0");
+    return `${whole}.${paddedFrac}`;
+  } catch {
+    return "0.01";
+  }
+}
+
+/**
+ * Custom user-facing HTML page for browser requests to HTTP 402 x402 endpoints.
+ * Replaces @x402/express's default developer stub ("install @x402/paywall...")
+ * while keeping strict CSP compatibility (zero inline scripts) and standard
+ * x402 v2 PAYMENT-REQUIRED headers intact.
+ */
+export function buildMeridianPaywallHtml(paymentRequired, paywallConfig = {}) {
+  const appName = escapeHtml(paywallConfig?.appName || "Meridian");
+  const resource = paymentRequired?.resource ?? {};
+  const firstAccept = Array.isArray(paymentRequired?.accepts)
+    ? paymentRequired.accepts[0] ?? {}
+    : {};
+  const amountUsdc = escapeHtml(
+    formatStroopsUsdc(firstAccept.amount ?? firstAccept.maxAmountRequired)
+  );
+  const network = escapeHtml(firstAccept.network || STELLAR_TESTNET_CAIP2);
+  const payTo = escapeHtml(firstAccept.payTo || "");
+  const resourceUrl = escapeHtml(
+    resource.url || paywallConfig?.currentUrl || "/api/x402/paid"
+  );
+  const description = escapeHtml(
+    resource.description ||
+      "Paid Stellar Testnet intelligence endpoint protected by HTTP 402 (x402 v2)."
+  );
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>402 Payment Required · ${appName}</title>
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: #f8fafc; color: #0f172a; line-height: 1.55; }
+    main { max-width: 600px; margin: 48px auto; padding: 28px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; box-shadow: 0 4px 20px rgba(15, 23, 42, 0.05); }
+    .badge { display: inline-block; font-size: 12px; font-weight: 600; color: #0369a1; background: #e0f2fe; padding: 4px 10px; border-radius: 999px; }
+    h1 { margin: 12px 0 8px; font-size: 24px; letter-spacing: -0.02em; }
+    p { margin: 0 0 14px; color: #475569; font-size: 14px; }
+    dl { margin: 18px 0; padding: 14px 16px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; font-size: 13px; }
+    dt { color: #64748b; font-weight: 500; margin-top: 8px; }
+    dt:first-child { margin-top: 0; }
+    dd { margin: 2px 0 0; color: #0f172a; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+    a.btn { display: inline-block; text-decoration: none; font-size: 14px; font-weight: 600; padding: 10px 16px; border-radius: 10px; }
+    a.primary { background: #2563eb; color: #ffffff; }
+    a.secondary { background: #f1f5f9; color: #0f172a; border: 1px solid #cbd5e1; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: #f1f5f9; padding: 2px 6px; border-radius: 6px; color: #0f172a; }
+  </style>
+</head>
+<body>
+  <main>
+    <span class="badge">HTTP 402 · x402 v2 · Stellar Testnet</span>
+    <h1>Payment Required (${amountUsdc} USDC)</h1>
+    <p>${description}</p>
+    <dl>
+      <dt>Endpoint</dt>
+      <dd>${resourceUrl}</dd>
+      <dt>Price &amp; Network</dt>
+      <dd>${amountUsdc} Circle USDC on ${network}</dd>${payTo ? `\n      <dt>Recipient (payTo)</dt>\n      <dd>${payTo}</dd>` : ""}
+    </dl>
+    <p><strong>How to pay interactively:</strong> Open <strong>Meridian Agents</strong> to pay this endpoint from a policy-bounded 0-XLM Smart Account (signed locally in your browser).</p>
+    <p><strong>Automated x402 clients:</strong> Retry this request with a valid <code>PAYMENT-SIGNATURE</code> header matching the <code>PAYMENT-REQUIRED</code> response header.</p>
+    <div class="actions">
+      <a class="btn primary" href="/agents">Pay via Meridian Agents</a>
+      <a class="btn secondary" href="/tour">Run Live Tour</a>
+      <a class="btn secondary" href="/docs">Read x402 Docs</a>
+    </div>
+  </main>
+</body>
+</html>`;
+}
+
 function buildX402RoutesConfig(payToAddress) {
   const routes = {};
   for (const item of PAID_ENDPOINTS_CATALOG) {
@@ -414,11 +509,18 @@ export async function initX402Server({ forceRetry = false } = {}) {
       await httpServer.initialize();
 
       // Already explicitly initialized above -> pass syncFacilitatorOnStart=false
-      // so @x402/core never calls process.exit(1) via background init handler.
+      // so @x402/core never calls process.exit(1) via background init handler,
+      // and pass Meridian's branded user-facing HTML paywall provider instead of
+      // @x402/express's default developer stub ("install @x402/paywall...").
       const middleware = paymentMiddlewareFromHTTPServer(
         httpServer,
-        undefined,
-        undefined,
+        {
+          appName: "Meridian",
+          testnet: true,
+        },
+        {
+          generateHtml: buildMeridianPaywallHtml,
+        },
         false
       );
 

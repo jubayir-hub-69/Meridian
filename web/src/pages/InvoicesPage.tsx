@@ -630,7 +630,7 @@ export function InvoicesPage() {
                   required
                   value={expectedAmount}
                   onChange={(e) => setExpectedAmount(e.target.value)}
-                  placeholder="1.00"
+                  placeholder="e.g. 1.00"
                   className="field mono-num"
                 />
               </div>
@@ -645,7 +645,7 @@ export function InvoicesPage() {
                   required
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
-                  placeholder="Design Sprint — Milestone 1"
+                  placeholder="e.g. Design milestone"
                   className="field"
                 />
               </div>
@@ -659,7 +659,7 @@ export function InvoicesPage() {
                   maxLength={128}
                   value={memoNote}
                   onChange={(e) => setMemoNote(e.target.value)}
-                  placeholder="INV-2026-001"
+                  placeholder="e.g. INV-001"
                   className="field"
                 />
               </div>

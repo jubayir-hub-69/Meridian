@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Route, Routes } from "react-router-dom";
 import { Layout } from "./components/Layout";
 import { DashboardPage } from "./pages/DashboardPage";
 import { TourPage } from "./pages/TourPage";
@@ -9,6 +9,7 @@ import { PayPage } from "./pages/PayPage";
 import { AgentsPage } from "./pages/AgentsPage";
 import { RecoveryPage } from "./pages/RecoveryPage";
 import { DocsPage } from "./pages/DocsPage";
+import { NotFoundPage } from "./pages/NotFoundPage";
 
 export function App() {
   return (
@@ -24,7 +25,7 @@ export function App() {
         <Route path="/agents" element={<AgentsPage />} />
         <Route path="/recovery" element={<RecoveryPage />} />
         <Route path="/proof" element={<ProofPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="*" element={<NotFoundPage />} />
       </Route>
     </Routes>
   );

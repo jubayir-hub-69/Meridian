@@ -48,6 +48,43 @@ import {
 
 const BUFFER_PRESETS = ["2.00", "5.00", "10.00"] as const;
 const SUPPLY_PRESETS = ["1.00", "2.00", "5.00"] as const;
+const PRIOR_BUFFER_STORAGE_KEY = "meridian_grow_prior_buffer_v1";
+
+function readPriorBufferStroops(contractId: string | undefined): bigint | null {
+  if (!contractId || typeof window === "undefined") return null;
+  try {
+    const rawMap = JSON.parse(
+      window.localStorage.getItem(PRIOR_BUFFER_STORAGE_KEY) || "{}"
+    ) as Record<string, string>;
+    const val = rawMap[contractId];
+    if (typeof val === "string" && /^\d+$/.test(val)) {
+      return BigInt(val);
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function writePriorBufferStroops(
+  contractId: string | undefined,
+  stroops: bigint | null
+): void {
+  if (!contractId || typeof window === "undefined") return;
+  try {
+    const rawMap = JSON.parse(
+      window.localStorage.getItem(PRIOR_BUFFER_STORAGE_KEY) || "{}"
+    ) as Record<string, string>;
+    if (stroops === null) {
+      delete rawMap[contractId];
+    } else {
+      rawMap[contractId] = stroops.toString();
+    }
+    window.localStorage.setItem(PRIOR_BUFFER_STORAGE_KEY, JSON.stringify(rawMap));
+  } catch {
+    // Ignore storage write errors
+  }
+}
 
 function formatAgeSeconds(ageSecs: number): string {
   if (!Number.isFinite(ageSecs) || ageSecs < 0) return "—";
@@ -148,6 +185,10 @@ export function GrowPage() {
   const [supplyInput, setSupplyInput] = useState<string>("");
   const [supplyProgress, setSupplyProgress] = useState<string | null>(null);
   const [withdrawInput, setWithdrawInput] = useState<string>("");
+  const [priorBufferRaw, setPriorBufferRaw] = useState<bigint | null>(() =>
+    readPriorBufferStroops(activeAccount?.contractId)
+  );
+  const [restoreBufferOnExit, setRestoreBufferOnExit] = useState<boolean>(true);
   const [busyAction, setBusyAction] = useState<
     "buffer" | "supply" | "withdraw_partial" | "withdraw_all" | "renew" | null
   >(null);
@@ -162,6 +203,8 @@ export function GrowPage() {
       setSupplyInput("");
       setWithdrawInput("");
       setSupplyProgress(null);
+      setPriorBufferRaw(readPriorBufferStroops(currId ?? undefined));
+      setRestoreBufferOnExit(true);
       noticeAccountRef.current = currId;
     }
   }, [activeAccount?.contractId]);
@@ -314,6 +357,10 @@ export function GrowPage() {
         txCategory: "yield",
       });
 
+      // Explicit user-chosen reserve target supersedes any earlier auto-saved prior buffer
+      writePriorBufferStroops(activeAccount.contractId, null);
+      setPriorBufferRaw(null);
+
       setNotice({
         tone: "success",
         title: `Liquid Buffer Updated to ${fromStroops(stroops)} USDC`,
@@ -412,6 +459,13 @@ export function GrowPage() {
         txLabel: `Supply ${amountDisplay} Circle USDC to Live XOXNO Lending`,
         txCategory: "yield",
       });
+
+      // Remember the user's pre-supply reserve target so full exit can restore it automatically
+      if (requiresBufferStep && priorBufferRaw === null && bufferRaw !== nextBufferStroops) {
+        writePriorBufferStroops(activeAccount.contractId, bufferRaw);
+        setPriorBufferRaw(bufferRaw);
+        setRestoreBufferOnExit(true);
+      }
 
       setSupplyInput("");
       setWithdrawInput("");
@@ -522,6 +576,14 @@ export function GrowPage() {
       }
     }
 
+    const shouldRestorePriorBuffer = Boolean(
+      fullExit &&
+        restoreBufferOnExit &&
+        priorBufferRaw !== null &&
+        priorBufferRaw !== bufferRaw
+    );
+    const restoreTargetStroops = shouldRestorePriorBuffer ? priorBufferRaw : null;
+
     setBusyAction(fullExit ? "withdraw_all" : "withdraw_partial");
     setNotice(null);
     try {
@@ -540,17 +602,53 @@ export function GrowPage() {
           ? "Full Clean Exit XOXNO Yield Position -> Smart Account"
           : `Withdraw ${fromStroops(amountStroops)} USDC from XOXNO -> Smart Account`,
         txCategory: "yield",
+        skipSummaryRefresh: shouldRestorePriorBuffer,
       });
+
+      let restoredBufferLabel: string | null = null;
+      let restoreWarning: string | null = null;
+      if (restoreTargetStroops !== null) {
+        const targetLabel = formatStroopsShort(restoreTargetStroops);
+        try {
+          const restoreCall = buildSetBufferCall({
+            smartAccountId: activeAccount.contractId,
+            bufferStroops: restoreTargetStroops,
+            contracts,
+          });
+          await executeSmartAccountCall({
+            contractId: restoreCall.contractId,
+            method: restoreCall.method,
+            args: restoreCall.args,
+            txLabel: `Restore Reserve Target to ${targetLabel} USDC`,
+            txCategory: "yield",
+          });
+          restoredBufferLabel = targetLabel;
+          writePriorBufferStroops(activeAccount.contractId, null);
+          setPriorBufferRaw(null);
+        } catch (restoreErr) {
+          void refreshSummary(activeAccount.contractId);
+          restoreWarning =
+            restoreErr instanceof Error
+              ? restoreErr.message
+              : "Could not restore previous reserve target.";
+        }
+      }
 
       setSupplyInput("");
       setWithdrawInput("");
       setNotice({
-        tone: "success",
+        tone: restoreWarning ? "warning" : "success",
         title: fullExit
-          ? "Full Clean Exit Completed — Circle USDC Returned to Smart Account"
+          ? restoredBufferLabel
+            ? `Full Clean Exit Completed · Reserve Restored to ${restoredBufferLabel} USDC`
+            : "Full Clean Exit Completed — Circle USDC Returned to Smart Account"
           : `Withdrew ${fromStroops(amountStroops)} Circle USDC to Smart Account`,
         message: fullExit
-          ? "XOXNO Pool returned all supplied principal + accrued yield directly to your Smart Account and closed the Position NFT with zero dust."
+          ? restoredBufferLabel
+            ? `XOXNO Pool returned all supplied principal + accrued yield directly to your Smart Account and restored your previous ${restoredBufferLabel} USDC reserve target.`
+            : restoreWarning
+              ? `All Circle USDC returned to your Smart Account, but restoring the prior reserve target failed (${restoreWarning}). You can update it in Reserve target.`
+              : "XOXNO Pool returned all supplied principal + accrued yield directly to your Smart Account and closed the Position NFT with zero dust."
           : "XOXNO Pool transferred real Circle USDC directly back to your Smart Account.",
         txHash: res.hash,
         explorerUrl: res.explorerUrl,
@@ -805,6 +903,10 @@ export function GrowPage() {
                 ) : needsTwoStepBufferAdjust ? (
                   <p className="rounded-xl bg-accent-soft px-3 py-2 text-xs leading-relaxed text-ink">
                     <span className="font-semibold">2 on-chain steps:</span> sets your reserve target
+                    from{" "}
+                    <span className="font-medium tabular-nums">
+                      {formatStroopsShort(bufferRaw)}
+                    </span>{" "}
                     to{" "}
                     <span className="font-medium tabular-nums">
                       {formatStroopsShort(targetBufferForCustomSupply)} USDC
@@ -813,8 +915,11 @@ export function GrowPage() {
                     <span className="font-medium tabular-nums">
                       {formatStroopsShort(effectiveSupplyStroops)} USDC
                     </span>{" "}
-                    is supplied. Withdrawals won&apos;t reset the reserve target — edit it anytime in
-                    Reserve target.
+                    is supplied. You can automatically restore your prior{" "}
+                    <span className="font-medium tabular-nums">
+                      {formatStroopsShort(priorBufferRaw ?? bufferRaw)} USDC
+                    </span>{" "}
+                    target on full withdrawal.
                   </p>
                 ) : effectiveSupplyStroops > 0n ? (
                   <p className="text-xs leading-relaxed text-subtle">
@@ -942,6 +1047,25 @@ export function GrowPage() {
                     ? `Withdraw ${formatStroopsShort(parsedWithdraw)} USDC`
                     : "Enter amount to withdraw"}
                 </Button>
+                {collateralRaw > 0n &&
+                priorBufferRaw !== null &&
+                priorBufferRaw !== bufferRaw ? (
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-xl bg-sunken px-3 py-2.5 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={restoreBufferOnExit}
+                      onChange={(e) => setRestoreBufferOnExit(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-line-strong"
+                    />
+                    <span className="leading-relaxed text-muted">
+                      Restore previous reserve target (
+                      <span className="font-medium tabular-nums text-ink">
+                        {formatStroopsShort(priorBufferRaw)} USDC
+                      </span>
+                      ) after Withdraw everything
+                    </span>
+                  </label>
+                ) : null}
                 <Button
                   variant="ghost"
                   fullWidth
@@ -949,7 +1073,12 @@ export function GrowPage() {
                   disabled={!canSign || busyAction !== null || collateralRaw <= 0n}
                   onClick={() => void handleWithdraw(true)}
                 >
-                  Withdraw everything
+                  {collateralRaw > 0n &&
+                  restoreBufferOnExit &&
+                  priorBufferRaw !== null &&
+                  priorBufferRaw !== bufferRaw
+                    ? `Withdraw everything & restore ${formatStroopsShort(priorBufferRaw)} target`
+                    : "Withdraw everything"}
                 </Button>
                 {collateralRaw <= 0n ? (
                   <p className="text-center text-xs text-subtle">You have nothing supplied yet.</p>
