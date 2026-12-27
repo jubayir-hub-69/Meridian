@@ -1022,8 +1022,12 @@ export function fetchAgentPolicy(
   );
 }
 
-export function fetchProofManifest(): Promise<ApiEnvelope<ProofManifestData>> {
-  return fetchJson<ApiEnvelope<ProofManifestData>>("/api/proof");
+export function fetchProofManifest(
+  fresh = false
+): Promise<ApiEnvelope<ProofManifestData>> {
+  return fetchJson<ApiEnvelope<ProofManifestData>>(
+    fresh ? "/api/proof?fresh=1" : "/api/proof"
+  );
 }
 
 export function fetchRelayerStatus(): Promise<RelayerStatusResponse> {

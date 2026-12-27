@@ -950,7 +950,7 @@ export function RecoveryPage() {
     <div className="space-y-5">
       <PageHeader
         title="Security"
-        subtitle="Manage smart-account signers, passkeys, and ML-DSA-65 post-quantum recovery."
+        subtitle="Manage account signers, passkeys, and post-quantum recovery."
         badge={
           summary?.smartAccount.hasPqRecoverySigner ? (
             <StatusBadge variant="emerald" dot>
@@ -988,7 +988,7 @@ export function RecoveryPage() {
         <div className="min-w-0 lg:col-span-7">
           <Card
             title="Post-quantum signer (ML-DSA-65)"
-            subtitle={`Adds a CAP-87 post-quantum signing rule alongside Rule #0 — proves native Protocol 30 ML-DSA-65 verification (not standalone quantum protection ${rule0SignerClause}).`}
+            subtitle={`Adds a second ML-DSA-65 signing rule alongside Rule #0 (not standalone quantum protection ${rule0SignerClause}).`}
           >
             <ol className="pt-1">
               <Step

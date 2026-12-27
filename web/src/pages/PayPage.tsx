@@ -616,6 +616,27 @@ export function PayPage() {
 
   const firstLoad = loadingOracles && !oracles;
   const typedAmountClean = amountUsdc.trim() || "0";
+  const trimmedRecipient = recipient.trim();
+  const recipientValid = Boolean(
+    trimmedRecipient &&
+      (StrKey.isValidEd25519PublicKey(trimmedRecipient) ||
+        StrKey.isValidContract(trimmedRecipient))
+  );
+  const parsedAmountStroops = parsePositiveUsdcStroops(amountUsdc);
+  const amountValid = parsedAmountStroops !== null;
+  const usdcBalanceRaw = summary ? BigInt(summary.balances.USDC.raw) : null;
+  const amountExceedsBalance = Boolean(
+    parsedAmountStroops !== null &&
+      usdcBalanceRaw !== null &&
+      parsedAmountStroops > usdcBalanceRaw
+  );
+  const canSubmitSwap =
+    canSign &&
+    !testingRefusal &&
+    !executingSwap &&
+    recipientValid &&
+    amountValid &&
+    !amountExceedsBalance;
   const hasPoolCapacity =
     parityPool !== null &&
     Number.isFinite(parityPool.maxUsdcAt250Bps) &&
@@ -781,6 +802,11 @@ export function PayPage() {
                   placeholder="Supplier address (G… or C…)"
                   className="field mono-num"
                 />
+                {trimmedRecipient && !recipientValid ? (
+                  <p className="mt-1 text-xs text-bad">
+                    Enter a valid Stellar G… or C… recipient address.
+                  </p>
+                ) : null}
                 <Button
                   variant="ghost"
                   size="sm"
@@ -828,15 +854,30 @@ export function PayPage() {
               </div>
 
               <div className="space-y-2.5">
+                {amountExceedsBalance && summary ? (
+                  <p className="text-xs text-bad">
+                    Amount exceeds your available {Number(summary.balances.USDC.formatted).toFixed(2)}{" "}
+                    USDC balance.
+                  </p>
+                ) : null}
                 <Button
                   size="lg"
                   fullWidth
                   loading={executingSwap}
-                  disabled={!canSign || testingRefusal}
+                  disabled={!canSubmitSwap}
                   onClick={() => void handleExecuteParitySwap()}
                 >
-                  {executingSwap ? "Paying…" : `Swap & pay ${typedAmountClean} USDC`}
+                  {executingSwap
+                    ? "Paying…"
+                    : !trimmedRecipient
+                      ? "Enter supplier to swap & pay"
+                      : `Swap & pay ${typedAmountClean} USDC`}
                 </Button>
+                {canSign && !trimmedRecipient ? (
+                  <p className="text-center text-xs text-subtle">
+                    Enter a supplier address above or click Create a test supplier first.
+                  </p>
+                ) : null}
                 {activeQuote ? (
                   activeQuote.passesGuard ? (
                     <p className="flex items-center justify-center gap-1.5 text-center text-xs text-subtle">
@@ -892,12 +933,11 @@ export function PayPage() {
         </div>
 
         <div className="min-w-0 space-y-5 lg:col-span-5">
-          <Card title="Deliberate fail-closed #7021 oracle-guard demo">
+          <Card title="Oracle price guard demo (#7021)">
             <p className="text-[13px] leading-relaxed text-muted">
-              Every payment is checked against three live oracles. The public Testnet pool (~0.0003)
-              is intentionally skewed as a deliberate fail-closed{" "}
-              <span className="mono-num font-medium text-ink">#7021</span> oracle-guard demo — the
-              contract refuses the bad rate and zero USDC moves.
+              Every swap is checked against three live price feeds. The public Testnet pool (~0.0003)
+              is a deliberate fail-closed <span className="mono-num font-medium text-ink">#7021</span>{" "}
+              guard demo — the contract blocks the bad rate and zero USDC moves.
             </p>
 
             {firstLoad ? (

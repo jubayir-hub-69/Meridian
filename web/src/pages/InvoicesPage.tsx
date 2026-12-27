@@ -560,7 +560,7 @@ export function InvoicesPage() {
     <div className="space-y-5">
       <PageHeader
         title="Receive"
-        subtitle="Request USDC via a CAP-84 MuxedContract (W... address — smart-account address embedding a 64-bit invoice ID) and SEP-7 QR."
+        subtitle="Request USDC with a unique CAP-84 MuxedContract (W...) invoice address and QR code."
         actions={
           activeAccount ? (
             <>

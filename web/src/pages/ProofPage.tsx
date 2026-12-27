@@ -162,7 +162,7 @@ function getVerificationBadge(status?: WasmVerificationStatus): {
 }
 
 export function ProofPage() {
-  const { activeAccount, accountTxs, currentSessionTxs } = useMeridian();
+  const { activeAccount, accountTxs, currentSessionTxs, healthLedger, refreshHealth } = useMeridian();
   const [proof, setProof] = useState<ProofManifestData | null>(null);
   const [relayerStatus, setRelayerStatus] = useState<RelayerStatusResponse | null>(null);
   const [x402Info, setX402Info] = useState<X402InfoData | null>(null);
@@ -193,55 +193,94 @@ export function ProofPage() {
   const displayedSessionTxs =
     effectiveScope === "account" ? accountTxs : activeSessionTxs;
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [proofRes, relayerRes, x402Res] = await Promise.allSettled([
-        fetchProofManifest(),
-        fetchRelayerStatus(),
-        fetchX402Info(),
-      ]);
+  const loadAll = useCallback(
+    async (fresh = false) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const [proofRes, relayerRes, x402Res] = await Promise.allSettled([
+          fetchProofManifest(fresh),
+          fetchRelayerStatus(),
+          fetchX402Info(),
+        ]);
 
-      if (proofRes.status === "fulfilled") {
-        setProof(proofRes.value.data);
-        setLedger(proofRes.value.ledger ?? proofRes.value.data.network.latestLedger);
-      } else {
-        throw proofRes.reason;
+        if (fresh) {
+          void refreshHealth();
+        }
+
+        if (proofRes.status === "fulfilled") {
+          setProof(proofRes.value.data);
+          setLedger(proofRes.value.ledger ?? proofRes.value.data.network.latestLedger);
+        } else {
+          throw proofRes.reason;
+        }
+        if (relayerRes.status === "fulfilled") {
+          setRelayerStatus(relayerRes.value);
+        }
+        if (x402Res.status === "fulfilled") {
+          setX402Info(x402Res.value.data);
+        }
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : "Failed to load live proof manifest"
+        );
+      } finally {
+        setLoading(false);
       }
-      if (relayerRes.status === "fulfilled") {
-        setRelayerStatus(relayerRes.value);
-      }
-      if (x402Res.status === "fulfilled") {
-        setX402Info(x402Res.value.data);
-      }
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to load live proof manifest"
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [refreshHealth]
+  );
 
   useEffect(() => {
-    void loadAll();
+    void loadAll(false);
   }, [loadAll]);
 
-  const contractsList = proof?.contracts ?? [];
-  const totalContracts = contractsList.length || 5;
-  const localVerifiedCount = contractsList.filter(
+  const displayedContracts = proof
+    ? [
+        ...proof.contracts.map((c) =>
+          c.key === "defiRouter"
+            ? {
+                ...c,
+                name: "MeridianDeFiRouter (Yield & Skewed-Pool Guard)",
+                role: "Zero-Admin XOXNO Lending Yield Router (/grow) & Public Skewed-Pool #7021 Guard Demo (/pay)",
+              }
+            : c
+        ),
+        ...(proof.parityDeFiRouter
+          ? [
+              {
+                key: "parityDeFiRouter",
+                name: "MeridianDeFiRouter (Parity Swap Router)",
+                contractId: proof.parityDeFiRouter.contractId,
+                explorerUrl: proof.parityDeFiRouter.explorerUrl,
+                registryName: "Same WASM as unverified/meridian-defi-router",
+                role: "Zero-Admin Oracle-Guarded USDC -> EURC Soroswap Router (invoked by live /pay)",
+                wasmSha256: proof.parityDeFiRouter.onChainWasmSha256,
+                onChainWasmSha256: proof.parityDeFiRouter.onChainWasmSha256,
+                publishedWasmSha256: proof.parityDeFiRouter.publishedWasmSha256,
+                localBuildPresent: proof.parityDeFiRouter.localBuildPresent,
+                manifestMatched: proof.parityDeFiRouter.manifestMatched,
+                verificationStatus: proof.parityDeFiRouter.verificationStatus,
+              },
+            ]
+          : []),
+      ]
+    : [];
+
+  const totalCrates = proof?.contracts.length || 5;
+  const totalInstances = displayedContracts.length || 6;
+  const localVerifiedCount = displayedContracts.filter(
     (c) => c.verificationStatus === "matched_local"
   ).length;
-  const manifestMatchedCount = contractsList.filter(
+  const manifestMatchedCount = displayedContracts.filter(
     (c) => c.verificationStatus === "matched_manifest"
   ).length;
-  const mismatchCount = contractsList.filter(
+  const mismatchCount = displayedContracts.filter(
     (c) =>
       c.verificationStatus === "mismatch" ||
       c.verificationStatus === "missing_on_chain"
   ).length;
-  const onChainPresentCount = contractsList.filter((c) =>
+  const onChainPresentCount = displayedContracts.filter((c) =>
     Boolean(c.onChainWasmSha256)
   ).length;
 
@@ -252,30 +291,32 @@ export function ProofPage() {
   if (proof) {
     if (mismatchCount > 0) {
       contractFactLabel = "WASM verification";
-      contractFactValue = `${mismatchCount} of ${totalContracts} mismatch`;
+      contractFactValue = `${mismatchCount} of ${totalInstances} mismatch`;
       contractFactDetail = `${localVerifiedCount} local · ${manifestMatchedCount} manifest matched`;
-    } else if (localVerifiedCount === totalContracts) {
+    } else if (localVerifiedCount === totalInstances) {
       contractFactLabel = "Contracts verified";
-      contractFactValue = `${localVerifiedCount} of ${totalContracts} local verified`;
-      contractFactDetail = "On-chain WASM matched local build";
+      contractFactValue = `${localVerifiedCount} of ${totalInstances} instances`;
+      contractFactDetail = `${totalCrates} crates · local .wasm matched`;
     } else if (localVerifiedCount > 0) {
       contractFactLabel = "Contracts verified";
-      contractFactValue = `${localVerifiedCount} of ${totalContracts} local verified`;
+      contractFactValue = `${localVerifiedCount} of ${totalInstances} local verified`;
       contractFactDetail = `${manifestMatchedCount} more matched published manifest`;
-    } else if (manifestMatchedCount === totalContracts) {
+    } else if (manifestMatchedCount === totalInstances) {
       contractFactLabel = "Contracts on-chain";
-      contractFactValue = `${manifestMatchedCount} of ${totalContracts} on-chain`;
-      contractFactDetail = "Manifest matched · local not compared";
+      contractFactValue = `${manifestMatchedCount} of ${totalInstances} instances`;
+      contractFactDetail = `${totalCrates} crates · manifest matched (no local build)`;
     } else {
       contractFactLabel = "Contracts on-chain";
-      contractFactValue = `${onChainPresentCount} of ${totalContracts} on-chain`;
-      contractFactDetail = "Local build not compared";
+      contractFactValue = `${onChainPresentCount} of ${totalInstances} instances`;
+      contractFactDetail = `${totalCrates} crates · local build not compared`;
     }
   }
 
   const [openRow, setOpenRow] = useState<string | null>(null);
   const firstLoad = loading && !proof;
   const operational = Boolean(relayerStatus?.ready && x402Info?.ready);
+  const ledgerLag =
+    healthLedger && ledger && healthLedger > ledger ? healthLedger - ledger : 0;
 
   const facts: Array<{ label: string; value: ReactNode; detail: ReactNode; pending: boolean }> = [
     {
@@ -287,7 +328,11 @@ export function ProofPage() {
     {
       label: "Network",
       value: proof ? `Protocol ${proof.network.protocolVersion}` : "—",
-      detail: ledger ? `Ledger ${ledger.toLocaleString()}` : "Testnet",
+      detail: ledger
+        ? ledgerLag > 2
+          ? `Snapshot #${ledger.toLocaleString()} (${ledgerLag} behind live)`
+          : `Snapshot #${ledger.toLocaleString()} (15s cache)`
+        : "Testnet",
       pending: firstLoad,
     },
     {
@@ -319,7 +364,7 @@ export function ProofPage() {
             size="sm"
             loading={loading}
             icon={<RefreshCw className="h-3.5 w-3.5" />}
-            onClick={() => void loadAll()}
+            onClick={() => void loadAll(true)}
           >
             Verify again
           </Button>
@@ -356,10 +401,10 @@ export function ProofPage() {
       <Card
         title="Deployed contracts"
         subtitle={
-          proof && localVerifiedCount < totalContracts
-            ? "Published under Stellar Registry unverified/meridian-* (self-published manifest). Hosted Docker omits Rust target/, so live Render shows On-chain (manifest matched · local build not compared); local/CI builds verify local .wasm bytes directly."
+          proof && localVerifiedCount < totalInstances
+            ? "5 Soroban crates deployed as 6 Testnet instances (MeridianDeFiRouter is immutable and deployed twice from the same WASM: Yield/Skewed Guard + Parity Swap). Self-published under unverified/meridian-*; hosted Docker omits Rust target/ so live Render compares against the published manifest."
             : proof
-              ? "Published under Stellar Registry unverified/meridian-* (self-published manifest). Local .wasm bytes matched on-chain hashes directly."
+              ? "5 Soroban crates deployed as 6 Testnet instances (MeridianDeFiRouter deployed twice from the same WASM). Self-published under unverified/meridian-*; local .wasm bytes matched on-chain hashes directly."
               : undefined
         }
         padding="none"
@@ -378,10 +423,10 @@ export function ProofPage() {
         }
       >
         {firstLoad ? (
-          <SkeletonRows rows={5} label="Verifying contract hashes" className="px-5" />
+          <SkeletonRows rows={6} label="Verifying contract hashes" className="px-5" />
         ) : proof ? (
           <ul className="stagger divide-y divide-line">
-            {proof.contracts.map((c) => {
+            {displayedContracts.map((c) => {
               const badge = getVerificationBadge(c.verificationStatus);
               const displayedWasm = c.onChainWasmSha256 || c.wasmSha256;
               return (

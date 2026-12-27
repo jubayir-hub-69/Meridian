@@ -62,6 +62,7 @@ import {
   StatusBadge,
   TxHashLink,
   cx,
+  truncateMiddle,
 } from "../components/UiPrimitives";
 
 type StepStatus = "pending" | "running" | "passed" | "failed";
@@ -92,43 +93,43 @@ interface TourDefinition {
 const TOUR_STEPS: TourDefinition[] = [
   {
     id: 1,
-    title: "Gasless 0-XLM Smart Account + Real Circle USDC",
+    title: "Gasless 0-XLM Account & Circle USDC",
     plainSummary: "Reuse or deploy a 0-XLM Smart Account and verify live Circle Testnet USDC balance.",
     proDetail: "OZ v0.8.0 Smart Account + /api/faucet/fund-account.",
   },
   {
     id: 2,
-    title: "CAP-84 W... Invoice + Remote Payment + Reconcile",
+    title: "CAP-84 W... Invoice, Payment & Reconcile",
     plainSummary: "Create an invoice, receive a direct W... payment, detect to_muxed_id, and reconcile.",
     proDetail: "InvoiceRouter + RPC getEvents.",
   },
   {
     id: 3,
-    title: "3-Oracle Guard + XOXNO Supply & Full Withdraw",
-    plainSummary: "Verify 3-oracle consensus, set a 10 USDC buffer, supply excess to XOXNO, and exit cleanly.",
+    title: "3-Oracle Guard & XOXNO Yield",
+    plainSummary: "Verify 3-oracle consensus, set a 10 USDC reserve target, supply excess to XOXNO, and exit cleanly.",
     proDetail: "OracleGuard + MeridianDeFiRouter -> XOXNO Hub 1.",
   },
   {
     id: 4,
-    title: "Skewed Pool Refusal (#7021) + Parity USDC → EURC Swap",
-    plainSummary: "Prove skewed pool refuses (#7021), then deliver EURC to a supplier via parity pool.",
+    title: "Skewed Pool Refusal (#7021) & EURC Swap",
+    plainSummary: "Prove skewed pool refuses (#7021), then deliver EURC to a supplier via the parity router.",
     proDetail: "MeridianDeFiRouter (Skewed vs Parity) -> Soroswap.",
   },
   {
     id: 5,
-    title: "x402 Policy + $0.01 Settle + $0.02 Refusal (#4019)",
+    title: "Agent Policy ($0.01 Pass · $0.02 #4019)",
     plainSummary: "Install a $0.015/tx agent cap, settle $0.01 in-browser, and block $0.02 (#4019).",
     proDetail: "MeridianAgentPolicy + zero-secret browser x402.",
   },
   {
     id: 6,
-    title: "Owner Kill-Switch revoke() + Refusal (#4009)",
+    title: "Owner Kill-Switch Revoke (#4009)",
     plainSummary: "Revoke the agent policy via Rule #0 and verify $0.01 is immediately blocked (#4009).",
     proDetail: "MeridianAgentPolicy.revoke() -> #4009.",
   },
   {
     id: 7,
-    title: "CAP-87 ML-DSA-65 Post-Quantum Recovery Transfer",
+    title: "ML-DSA-65 Post-Quantum Transfer",
     plainSummary: "Register a browser ML-DSA-65 keypair and move 0.50 USDC signed only by ML-DSA-65.",
     proDetail: "MeridianMlDsaVerifier (3,309-byte ML-DSA-65 signature / 5,261-byte sigData incl. 1,952-byte public key).",
   },
@@ -1827,16 +1828,24 @@ export function TourPage() {
             />
             <span>
               <span className="font-medium text-ink">
-                {!hasActiveEd25519
-                  ? "Create a fresh account for this tour (no existing account connected)"
-                  : "Create a fresh account instead of reusing the connected account"}
+                {hasActiveEd25519
+                  ? "Create a fresh account instead of reusing the connected account"
+                  : activeAccount?.mode === "passkey"
+                    ? "Create a fresh automated test account for this tour"
+                    : activeAccount?.mode === "inspect"
+                      ? "Create a fresh signing account for this tour"
+                      : "Create a fresh account for this tour (no account connected)"}
               </span>
               <span className="block text-xs text-subtle">
-                {!hasActiveEd25519
-                  ? "Step 1 deploys a gasless 0-XLM Smart Account and funds it with 15 USDC."
-                  : deployFreshForRun
+                {hasActiveEd25519
+                  ? deployFreshForRun
                     ? "New account will be created and added to your saved accounts."
-                    : `Reusing your connected account${activeUsdcBalance !== null ? ` (${activeUsdcBalance.toFixed(2)} USDC)` : ""}; tops up if below 12 USDC.`}
+                    : `Reusing your connected Ed25519 account${activeUsdcBalance !== null ? ` (${activeUsdcBalance.toFixed(2)} USDC)` : ""}; tops up if below 12 USDC.`
+                  : activeAccount?.mode === "passkey"
+                    ? `Your Passkey account (${truncateMiddle(activeAccount.contractId, 4, 4)}) stays saved; the automated tour deploys a temporary Ed25519 account with 15 USDC so you aren't prompted 14 times.`
+                    : activeAccount?.mode === "inspect"
+                      ? `Connected account (${truncateMiddle(activeAccount.contractId, 4, 4)}) is view-only and stays saved; Step 1 deploys a signing account with 15 USDC.`
+                      : "Step 1 deploys a gasless 0-XLM Smart Account and funds it with 15 USDC."}
               </span>
             </span>
           </label>

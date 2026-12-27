@@ -147,7 +147,7 @@ export function GrowPage() {
   const [bufferInput, setBufferInput] = useState<string>("5.00");
   const [supplyInput, setSupplyInput] = useState<string>("");
   const [supplyProgress, setSupplyProgress] = useState<string | null>(null);
-  const [withdrawInput, setWithdrawInput] = useState<string>("1.00");
+  const [withdrawInput, setWithdrawInput] = useState<string>("");
   const [busyAction, setBusyAction] = useState<
     "buffer" | "supply" | "withdraw_partial" | "withdraw_all" | "renew" | null
   >(null);
@@ -160,6 +160,7 @@ export function GrowPage() {
     if (noticeAccountRef.current !== currId) {
       setNotice(null);
       setSupplyInput("");
+      setWithdrawInput("");
       setSupplyProgress(null);
       noticeAccountRef.current = currId;
     }
@@ -375,7 +376,7 @@ export function GrowPage() {
     try {
       if (requiresBufferStep) {
         setSupplyProgress(
-          `Step 1/2: Setting Keep ready buffer to ${formatStroopsShort(nextBufferStroops)} USDC…`
+          `Step 1/2: Setting reserve target to ${formatStroopsShort(nextBufferStroops)} USDC…`
         );
         const bufferCall = buildSetBufferCall({
           smartAccountId: activeAccount.contractId,
@@ -413,6 +414,7 @@ export function GrowPage() {
       });
 
       setSupplyInput("");
+      setWithdrawInput("");
       setNotice({
         tone: "success",
         title: `Supplied ${amountDisplay} Circle USDC to Live XOXNO Lending`,
@@ -541,6 +543,7 @@ export function GrowPage() {
       });
 
       setSupplyInput("");
+      setWithdrawInput("");
       setNotice({
         tone: "success",
         title: fullExit
@@ -574,6 +577,19 @@ export function GrowPage() {
   const excess = Number(fromStroops(excessRaw));
   const buffer = Number(fromStroops(bufferRaw));
   const hasPosition = Boolean(primaryPosition && primaryPosition.xoxnoAccountId !== "0");
+  const parsedWithdraw = parseOptionalStroops(withdrawInput);
+  const withdrawExceedsCollateral =
+    parsedWithdraw !== null && parsedWithdraw > collateralRaw;
+  const withdrawInvalidFormat =
+    withdrawInput.trim() !== "" &&
+    (parsedWithdraw === null || parsedWithdraw <= 0n);
+  const canSubmitPartialWithdraw =
+    canSign &&
+    busyAction === null &&
+    collateralRaw > 0n &&
+    parsedWithdraw !== null &&
+    parsedWithdraw > 0n &&
+    !withdrawExceedsCollateral;
   const canSubmitSupply =
     canSign &&
     busyAction === null &&
@@ -664,10 +680,20 @@ export function GrowPage() {
                   <dd className="mt-0.5 text-sm font-medium tabular-nums text-ink">{liquid.toFixed(2)}</dd>
                 </div>
                 <div>
-                  <dt className="text-subtle">Keep ready</dt>
+                  <dt
+                    className="text-subtle"
+                    title="Minimum USDC kept liquid when supplying. Changing it never moves funds; withdrawals do not reset it."
+                  >
+                    Reserve target
+                  </dt>
                   <dd className="mt-0.5 text-sm font-medium tabular-nums text-ink">{buffer.toFixed(2)}</dd>
                 </div>
               </dl>
+              <p className="mt-2.5 text-xs leading-relaxed text-subtle">
+                <span className="font-medium text-muted">In account</span> is your actual liquid USDC;{" "}
+                <span className="font-medium text-muted">Reserve target</span> is the minimum kept
+                liquid when supplying (withdrawals don&apos;t reset it).
+              </p>
 
               {hasPosition ? (
                 <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
@@ -704,7 +730,7 @@ export function GrowPage() {
             options={[
               { value: "supply", label: "Supply" },
               { value: "withdraw", label: "Withdraw" },
-              { value: "buffer", label: "Keep ready" },
+              { value: "buffer", label: "Reserve target" },
             ]}
           />
 
@@ -716,9 +742,13 @@ export function GrowPage() {
                     <label htmlFor="grow-supply-amount" className="field-label">
                       Choose amount to lend (USDC)
                     </label>
-                    <span className="text-xs tabular-nums text-subtle">
-                      Available {liquid.toFixed(2)} USDC
-                    </span>
+                    {syncing ? (
+                      <Skeleton className="h-3.5 w-28" />
+                    ) : (
+                      <span className="text-xs tabular-nums text-subtle">
+                        Available {summary ? `${liquid.toFixed(2)} USDC` : "—"}
+                      </span>
+                    )}
                   </div>
                   <input
                     id="grow-supply-amount"
@@ -774,16 +804,17 @@ export function GrowPage() {
                   </p>
                 ) : needsTwoStepBufferAdjust ? (
                   <p className="rounded-xl bg-accent-soft px-3 py-2 text-xs leading-relaxed text-ink">
-                    <span className="font-semibold">2 on-chain steps:</span> (1) set your liquid
-                    buffer to{" "}
+                    <span className="font-semibold">2 on-chain steps:</span> sets your reserve target
+                    to{" "}
                     <span className="font-medium tabular-nums">
                       {formatStroopsShort(targetBufferForCustomSupply)} USDC
                     </span>{" "}
-                    via <code className="mono-num text-[11px]">set_buffer</code>, then (2) supply{" "}
+                    so exactly{" "}
                     <span className="font-medium tabular-nums">
                       {formatStroopsShort(effectiveSupplyStroops)} USDC
                     </span>{" "}
-                    via <code className="mono-num text-[11px]">supply_excess</code>.
+                    is supplied. Withdrawals won&apos;t reset the reserve target — edit it anytime in
+                    Reserve target.
                   </p>
                 ) : effectiveSupplyStroops > 0n ? (
                   <p className="text-xs leading-relaxed text-subtle">
@@ -838,27 +869,78 @@ export function GrowPage() {
             ) : tab === "withdraw" ? (
               <div className="space-y-4">
                 <div>
-                  <label htmlFor="grow-withdraw" className="field-label">
-                    Amount (USDC)
-                  </label>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <label htmlFor="grow-withdraw" className="field-label">
+                      Amount (USDC)
+                    </label>
+                    {syncing ? (
+                      <Skeleton className="h-3.5 w-28" />
+                    ) : (
+                      <span className="text-xs tabular-nums text-subtle">
+                        Earning {summary ? `${supplied.toFixed(2)} USDC` : "—"}
+                      </span>
+                    )}
+                  </div>
                   <input
                     id="grow-withdraw"
                     type="text"
                     inputMode="decimal"
                     value={withdrawInput}
                     onChange={(e) => setWithdrawInput(e.target.value)}
-                    placeholder="1.00"
+                    placeholder="e.g. 0.50"
                     className="field mono-num"
                   />
+                  {collateralRaw > 0n ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      {[
+                        { label: "25%", raw: collateralRaw / 4n },
+                        { label: "50%", raw: collateralRaw / 2n },
+                        { label: `Max (${formatStroopsShort(collateralRaw)})`, raw: collateralRaw },
+                      ]
+                        .filter((p) => p.raw > 0n)
+                        .map((preset) => {
+                          const valStr = formatStroopsShort(preset.raw);
+                          return (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() => setWithdrawInput(valStr)}
+                              className={cx(
+                                "rounded-full px-3 py-1 text-xs font-medium tabular-nums transition-colors",
+                                withdrawInput.trim() === valStr
+                                  ? "bg-accent-soft text-accent"
+                                  : "bg-sunken text-muted hover:text-ink"
+                              )}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                    </div>
+                  ) : null}
                 </div>
+                {withdrawExceedsCollateral ? (
+                  <p className="text-xs text-bad">
+                    Amount exceeds your earning balance ({formatStroopsShort(collateralRaw)} USDC).
+                    Enter a smaller amount or use Withdraw everything.
+                  </p>
+                ) : withdrawInvalidFormat ? (
+                  <p className="text-xs text-bad">
+                    Enter a valid positive USDC amount.
+                  </p>
+                ) : null}
                 <Button
                   size="lg"
                   fullWidth
                   loading={busyAction === "withdraw_partial"}
-                  disabled={!canSign || busyAction !== null || collateralRaw <= 0n}
+                  disabled={!canSubmitPartialWithdraw}
                   onClick={() => void handleWithdraw(false)}
                 >
-                  Withdraw
+                  {parsedWithdraw !== null &&
+                  parsedWithdraw > 0n &&
+                  !withdrawExceedsCollateral
+                    ? `Withdraw ${formatStroopsShort(parsedWithdraw)} USDC`
+                    : "Enter amount to withdraw"}
                 </Button>
                 <Button
                   variant="ghost"
@@ -877,7 +959,7 @@ export function GrowPage() {
               <form onSubmit={handleSetBuffer} className="space-y-4">
                 <div>
                   <label htmlFor="grow-buffer" className="field-label">
-                    Always keep in your account (USDC)
+                    Reserve target to keep liquid (USDC)
                   </label>
                   <input
                     id="grow-buffer"
@@ -913,9 +995,12 @@ export function GrowPage() {
                   loading={busyAction === "buffer"}
                   disabled={!canSign || busyAction !== null}
                 >
-                  Save
+                  Save reserve target
                 </Button>
-                <p className="text-center text-xs text-subtle">Only money above this can be supplied.</p>
+                <p className="text-center text-xs text-subtle">
+                  Sets the minimum kept in your account when supplying. Changing it never moves
+                  funds, and withdrawals keep this target unchanged.
+                </p>
               </form>
             )}
           </div>

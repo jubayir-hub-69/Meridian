@@ -20,6 +20,7 @@ import {
 import {
   PROOF_CACHE_TTL_MS,
   SEP58_ARCHIVE_INFO,
+  computeInvoiceScanStartLedger,
   createProofCache,
   evaluateWasmVerification,
 } from "../server/indexer.mjs";
@@ -632,5 +633,41 @@ describe("MERIDIAN_TRUST_PROXY IP extraction & relayer allowlist", () => {
     const httpJson = await httpRes.json();
     assert.equal(httpJson.success, false);
     assert.equal(httpJson.code, RelayerErrorCodes.UNAUTHORIZED);
+  });
+});
+
+// ============================================================================
+// 7. Invoice Scan Window Non-Collapse (2026-12-27 Audit #5)
+// ============================================================================
+
+describe("computeInvoiceScanStartLedger (2026-12-27 Audit #5)", () => {
+  it("never collapses the scan window to 0-1 ledgers when a brand-new open invoice is created", () => {
+    const start = computeInvoiceScanStartLedger({
+      latestLedger: 6_463_946,
+      retentionFloor: 6_400_000,
+      earliestOpenInvoiceCreatedLedger: 6_463_946,
+      allCreatedLedgers: [6_455_055, 6_463_946],
+    });
+    assert.equal(start, 6_453_946);
+  });
+
+  it("expands earlier than the 10,000-ledger default when an older open invoice exists within retention", () => {
+    const start = computeInvoiceScanStartLedger({
+      latestLedger: 6_463_946,
+      retentionFloor: 6_400_000,
+      earliestOpenInvoiceCreatedLedger: 6_430_000,
+      allCreatedLedgers: [6_430_000, 6_463_946],
+    });
+    assert.equal(start, 6_430_000);
+  });
+
+  it("clamps to retentionFloor when an invoice predates RPC retention", () => {
+    const start = computeInvoiceScanStartLedger({
+      latestLedger: 6_463_946,
+      retentionFloor: 6_450_000,
+      earliestOpenInvoiceCreatedLedger: 6_410_000,
+      allCreatedLedgers: [6_410_000],
+    });
+    assert.equal(start, 6_450_000);
   });
 });

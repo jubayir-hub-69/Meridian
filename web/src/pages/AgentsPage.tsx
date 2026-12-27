@@ -1171,17 +1171,24 @@ export function AgentsPage() {
           assetSymbol: policy?.assetSymbol ?? "USDC",
         }));
 
-  const policyState = policy?.revoked
-    ? { label: "Revoked", variant: "rose" as const }
-    : policy?.expired
-      ? { label: "Expired", variant: "amber" as const }
-      : { label: "Active", variant: "emerald" as const };
+  const isPolicyRevoked = Boolean(policy?.installed && policy.revoked);
+  const isPolicyExpired = Boolean(policy?.installed && policy.expired);
+  const isPolicyInactive = isPolicyRevoked || isPolicyExpired;
+
+  const policyState =
+    isPolicyRevoked && isPolicyExpired
+      ? { label: "Revoked · Expired", variant: "rose" as const }
+      : isPolicyRevoked
+        ? { label: "Revoked", variant: "rose" as const }
+        : isPolicyExpired
+          ? { label: "Expired", variant: "amber" as const }
+          : { label: "Active", variant: "emerald" as const };
 
   const expiryText = !policy?.installed
     ? ""
-    : policy.expired || policy.revoked
+    : isPolicyExpired || isPolicyRevoked
       ? policy.effectiveExpiryLedger
-        ? `Ledger ${policy.effectiveExpiryLedger.toLocaleString()}`
+        ? `Ledger ${policy.effectiveExpiryLedger.toLocaleString()}${isPolicyExpired ? " (expired)" : ""}`
         : "—"
       : policy.ledgersUntilExpiry !== null && policy.ledgersUntilExpiry !== undefined
         ? `${policy.ledgersUntilExpiry.toLocaleString()} ledgers left`
@@ -1193,7 +1200,7 @@ export function AgentsPage() {
     <div className="space-y-5">
       <PageHeader
         title="Agents"
-        subtitle="Scoped session keys with on-chain USDC limits for live HTTP 402 endpoints (UI-triggered; no background LLM)."
+        subtitle="Set on-chain USDC limits for a scoped session key and test live paid API requests."
         actions={
           <Button
             variant="outline"
@@ -1246,13 +1253,16 @@ export function AgentsPage() {
               >
                 {availableAgentRules.map((id, idx) => {
                   const meta = summaryAgentRulesMap.get(id);
-                  const tag = meta?.revoked
-                    ? "Revoked"
-                    : meta?.expired
-                      ? "Expired"
-                      : meta?.active
-                        ? "Active"
-                        : "Installed";
+                  const tag =
+                    meta?.revoked && meta?.expired
+                      ? "Revoked · Expired"
+                      : meta?.revoked
+                        ? "Revoked"
+                        : meta?.expired
+                          ? "Expired"
+                          : meta?.active
+                            ? "Active"
+                            : "Installed";
                   const hasKey = Boolean(getAgentSessionForRule(id));
                   return (
                     <option key={id} value={id}>
@@ -1299,11 +1309,23 @@ export function AgentsPage() {
               </div>
 
               <p className="mt-4 text-[40px] leading-none font-semibold tracking-[-0.03em] tabular-nums text-ink">
-                {policy.remainingDailyBudgetFormatted}
+                {isPolicyInactive
+                  ? "0.00"
+                  : trimUsdcDecimals(policy.remainingDailyBudgetFormatted, "0.00")}
                 <span className="ml-2 text-base font-medium tracking-normal text-subtle">
-                  {policy.assetSymbol ?? "USDC"} left today
+                  {policy.assetSymbol ?? "USDC"}{" "}
+                  {isPolicyInactive ? "available" : "left today"}
                 </span>
               </p>
+              {isPolicyInactive ? (
+                <p className="mt-1.5 text-xs text-subtle">
+                  {isPolicyRevoked && isPolicyExpired
+                    ? "Revoked and expired — create a new key or remove this rule."
+                    : isPolicyExpired
+                      ? "Expired — create a new key or remove this rule."
+                      : "Revoked — restore access to resume spending within today's remaining limit."}
+                </p>
+              ) : null}
               <div
                 className="mt-4 h-2.5 overflow-hidden rounded-full bg-sunken"
                 role="progressbar"
@@ -1315,49 +1337,62 @@ export function AgentsPage() {
                 <div
                   className={cx(
                     "h-full rounded-full transition-[width] duration-700 ease-out-soft",
-                    policy.revoked ? "bg-bad" : spentPercent >= 85 ? "bg-warn" : "bg-accent"
+                    isPolicyInactive
+                      ? "bg-bad"
+                      : spentPercent >= 85
+                        ? "bg-warn"
+                        : "bg-accent"
                   )}
                   style={{ width: `${spentPercent}%` }}
                 />
               </div>
               <p className="mt-1.5 text-xs tabular-nums text-subtle">
-                {policy.spentInPeriodFormatted} of {policy.dailyLimitFormatted} spent
+                {trimUsdcDecimals(policy.spentInPeriodFormatted, "0")} of{" "}
+                {trimUsdcDecimals(policy.dailyLimitFormatted, "0")} {policy.assetSymbol ?? "USDC"}{" "}
+                spent{isPolicyInactive ? " before deactivation" : ""}
               </p>
 
               <div className="mt-3 divide-y divide-line border-t border-line">
                 <DetailRow label="Per payment, at most">
                   <span className="tabular-nums">
-                    {policy.maxPerTxFormatted} {policy.assetSymbol ?? "USDC"}
+                    {trimUsdcDecimals(policy.maxPerTxFormatted, "0")}{" "}
+                    {policy.assetSymbol ?? "USDC"}
                   </span>
                 </DetailRow>
-                <DetailRow label={policy.expired || policy.revoked ? "Valid until" : "Expires"}>
+                <DetailRow label={isPolicyExpired || isPolicyRevoked ? "Valid until" : "Expires"}>
                   <span className="tabular-nums">{expiryText}</span>
                 </DetailRow>
               </div>
 
               <div className="mt-3 space-y-2">
-                <Button
-                  variant={policy.revoked ? "emerald" : "danger"}
-                  fullWidth
-                  loading={togglingRevoke}
-                  disabled={!canSign || ruleBusy}
-                  icon={
-                    policy.revoked ? (
-                      <RotateCcw className="h-4 w-4" />
-                    ) : (
-                      <Ban className="h-4 w-4" />
-                    )
-                  }
-                  onClick={() => void handleToggleRevoke()}
-                >
-                  {policy.revoked ? "Restore access" : "Revoke access now"}
-                </Button>
+                {isPolicyExpired ? (
+                  <p className="rounded-xl bg-sunken px-3 py-2 text-center text-xs text-subtle">
+                    Rule expired on-chain and cannot be restored. Remove it or create a new key.
+                  </p>
+                ) : (
+                  <Button
+                    variant={isPolicyRevoked ? "emerald" : "danger"}
+                    fullWidth
+                    loading={togglingRevoke}
+                    disabled={!canSign || ruleBusy}
+                    icon={
+                      isPolicyRevoked ? (
+                        <RotateCcw className="h-4 w-4" />
+                      ) : (
+                        <Ban className="h-4 w-4" />
+                      )
+                    }
+                    onClick={() => void handleToggleRevoke()}
+                  >
+                    {isPolicyRevoked ? "Restore access" : "Revoke access now"}
+                  </Button>
+                )}
 
                 <div className="grid grid-cols-2 gap-2">
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={!canSign || ruleBusy}
+                    disabled={!canSign || ruleBusy || isPolicyExpired}
                     icon={<SlidersHorizontal className="h-3.5 w-3.5" />}
                     onClick={handleOpenEditLimits}
                   >
@@ -1598,7 +1633,7 @@ export function AgentsPage() {
       {/* Paid APIs */}
       <Card
         title="Try a paid request"
-        subtitle="Calls Meridian's own live HTTP 402 endpoints. Signed in your browser — the session key never leaves this device."
+        subtitle="UI-triggered calls to Meridian's live HTTP 402 endpoints (no background LLM). Signed in your browser."
         padding="none"
       >
         <ul className="divide-y divide-line">
@@ -1606,8 +1641,11 @@ export function AgentsPage() {
             const slug = ep.slug === "yield-brief" ? "yield-brief" : "fx-brief";
             const perTxCap = policy?.installed ? (policy.maxPerTx ?? 0) : null;
             const willExceedCap =
-              perTxCap !== null && Number(ep.priceUsdc) > perTxCap && !policy?.revoked;
-            const isRevoked = Boolean(policy?.installed && policy.revoked);
+              perTxCap !== null &&
+              Number(ep.priceUsdc) > perTxCap &&
+              !isPolicyInactive;
+            const isRevoked = isPolicyRevoked;
+            const isExpired = isPolicyExpired;
             const Icon = slug === "fx-brief" ? Coins : TrendingUp;
 
             return (
@@ -1623,19 +1661,26 @@ export function AgentsPage() {
                     <span className="mono-num">{ep.path}</span>
                     {policy?.installed ? (
                       <span
-                        className={cx("ml-2", isRevoked || willExceedCap ? "text-bad" : "text-ok")}
+                        className={cx(
+                          "ml-2",
+                          isRevoked || isExpired || willExceedCap ? "text-bad" : "text-ok"
+                        )}
                       >
-                        {isRevoked
-                          ? "Will be refused: revoked"
-                          : willExceedCap
-                            ? "Will be refused: over your cap"
-                            : "Within your limits"}
+                        {isRevoked && isExpired
+                          ? "Will be refused: revoked & expired"
+                          : isRevoked
+                            ? "Will be refused: revoked"
+                            : isExpired
+                              ? "Will be refused: expired"
+                              : willExceedCap
+                                ? "Will be refused: over your cap"
+                                : "Within your limits"}
                       </span>
                     ) : null}
                   </p>
                 </div>
                 <Button
-                  variant={isRevoked || willExceedCap ? "outline" : "primary"}
+                  variant={isRevoked || isExpired || willExceedCap ? "outline" : "primary"}
                   size="sm"
                   loading={runningSlug === slug}
                   disabled={!hasLocalSessionForSelectedRule || runningSlug !== null}

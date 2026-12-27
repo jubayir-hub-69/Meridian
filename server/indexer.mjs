@@ -1411,6 +1411,34 @@ async function scanLiveMuxedTransferEvents(owner, network, { startLedger: reques
   };
 }
 
+export function computeInvoiceScanStartLedger({
+  latestLedger,
+  retentionFloor,
+  earliestOpenInvoiceCreatedLedger,
+  allCreatedLedgers = [],
+  defaultWindowLedgers = 10_000,
+}) {
+  const defaultRecentStart = Math.max(1, latestLedger - defaultWindowLedgers);
+  const candidates = [defaultRecentStart];
+  if (
+    typeof earliestOpenInvoiceCreatedLedger === "number" &&
+    earliestOpenInvoiceCreatedLedger > 0
+  ) {
+    candidates.push(earliestOpenInvoiceCreatedLedger);
+  }
+  const validAllCreated = allCreatedLedgers.filter(
+    (l) => typeof l === "number" && l > 0
+  );
+  if (validAllCreated.length > 0) {
+    candidates.push(Math.min(...validAllCreated));
+  }
+  const desiredStartLedger = Math.min(...candidates);
+  return Math.min(
+    latestLedger,
+    Math.max(desiredStartLedger, retentionFloor ?? 1, 1)
+  );
+}
+
 export async function getInvoicesWithLiveMuxedEvents(owner) {
   if (!isValidStellarAddress(owner)) {
     const err = new Error(
@@ -1480,17 +1508,12 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
         ? Math.max(1, network.sequence - network.ledgerRetentionWindow + 1)
         : 1;
 
-  const desiredStartLedger =
-    earliestOpenInvoiceCreatedLedger != null
-      ? earliestOpenInvoiceCreatedLedger
-      : allCreatedLedgers.length > 0
-        ? Math.min(...allCreatedLedgers)
-        : Math.max(1, network.sequence - 10_000);
-
-  const scanStartLedger = Math.min(
-    network.sequence,
-    Math.max(desiredStartLedger, retentionFloor, 1)
-  );
+  const scanStartLedger = computeInvoiceScanStartLedger({
+    latestLedger: network.sequence,
+    retentionFloor,
+    earliestOpenInvoiceCreatedLedger,
+    allCreatedLedgers,
+  });
 
   // Step 2: Scan live SAC CAP-84 muxed transfer events across the full needed window
   const eventScan = await scanLiveMuxedTransferEvents(owner, network, {

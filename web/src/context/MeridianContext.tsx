@@ -854,10 +854,10 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
   );
 
   /**
-   * Ledger-aware post-transaction balance & rules refresh.
+   * Ledger-aware post-transaction balance, yield collateral, buffer & rules refresh.
    * Stellar Testnet RPC replicas can lag 1 ledger (~5s) behind a freshly settled tx,
-   * so we fetch immediately and retry cleanly until either the balance changes or the
-   * RPC ledger catches up to `expectedMinLedger`.
+   * so we poll cleanly until RPC reaches `expectedMinLedger` (or observed state changes
+   * at/after `expectedMinLedger`) so header USDC and Grow Earning update before returning.
    */
   const refreshSummaryAfterTx = useCallback(
     async (
@@ -870,6 +870,12 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       const beforeCached = summaryCacheRef.current.get(targetId);
       const beforeUsdcRaw = beforeCached?.data?.balances?.USDC?.raw ?? null;
       const beforeEurcRaw = beforeCached?.data?.balances?.EURC?.raw ?? null;
+      const beforeCollateralRaw =
+        beforeCached?.data?.yield?.primary?.currentCollateral?.raw ?? null;
+      const beforeBufferRaw =
+        beforeCached?.data?.yield?.primary?.buffer?.raw ?? null;
+      const beforeRulesCount =
+        beforeCached?.data?.smartAccount?.rules?.length ?? null;
       const beforeLedger = beforeCached?.ledger ?? 0;
 
       const hasSettledOnRpc = (
@@ -877,11 +883,38 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
         fetchedLedger: number | null
       ) => {
         if (!data) return false;
+        const ledgerBehindTx = Boolean(
+          expectedMinLedger &&
+            fetchedLedger !== null &&
+            fetchedLedger < expectedMinLedger
+        );
+        if (ledgerBehindTx) {
+          return false;
+        }
         const usdcChanged =
           beforeUsdcRaw !== null && data.balances.USDC.raw !== beforeUsdcRaw;
         const eurcChanged =
           beforeEurcRaw !== null && data.balances.EURC.raw !== beforeEurcRaw;
-        if (usdcChanged || eurcChanged) return true;
+        const collateralChanged =
+          beforeCollateralRaw !== null &&
+          (data.yield.primary?.currentCollateral?.raw ?? null) !==
+            beforeCollateralRaw;
+        const bufferChanged =
+          beforeBufferRaw !== null &&
+          (data.yield.primary?.buffer?.raw ?? null) !== beforeBufferRaw;
+        const rulesChanged =
+          beforeRulesCount !== null &&
+          data.smartAccount.rules.length !== beforeRulesCount;
+
+        if (
+          usdcChanged ||
+          eurcChanged ||
+          collateralChanged ||
+          bufferChanged ||
+          rulesChanged
+        ) {
+          return true;
+        }
         if (
           expectedMinLedger &&
           fetchedLedger !== null &&
@@ -889,34 +922,50 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
         ) {
           return true;
         }
-        if (fetchedLedger !== null && beforeLedger > 0 && fetchedLedger > beforeLedger) {
+        if (
+          !expectedMinLedger &&
+          fetchedLedger !== null &&
+          beforeLedger > 0 &&
+          fetchedLedger > beforeLedger
+        ) {
           return true;
         }
         return false;
       };
 
-      const first = await refreshSummary(targetId);
-      const firstLedger = summaryCacheRef.current.get(targetId)?.ledger ?? null;
-      if (hasSettledOnRpc(first, firstLedger)) {
+      let latest = await refreshSummary(targetId);
+      let latestLedger = summaryCacheRef.current.get(targetId)?.ledger ?? null;
+      if (hasSettledOnRpc(latest, latestLedger)) {
         void refreshHealth(true);
-        return first;
+        return latest;
       }
 
-      // Non-blocking staged follow-up polls to absorb 1-2 ledger Testnet RPC replica lag
-      const delays = [1800, 4200, 7000];
-      delays.forEach((delayMs, idx) => {
-        window.setTimeout(() => {
-          if (activeAccountIdRef.current !== targetId) return;
-          const latestCached = summaryCacheRef.current.get(targetId);
-          if (idx > 0 && hasSettledOnRpc(latestCached?.data ?? null, latestCached?.ledger ?? null)) {
-            return;
-          }
-          void refreshSummary(targetId);
+      // Await up to 2 quick polls so UI state (header USDC, Grow Earning/Reserve)
+      // settles before the action's success toast appears.
+      const inlineDelays = [1100, 1800];
+      for (const delayMs of inlineDelays) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        if (activeAccountIdRef.current !== targetId) return latest;
+        latest = await refreshSummary(targetId);
+        latestLedger = summaryCacheRef.current.get(targetId)?.ledger ?? null;
+        if (hasSettledOnRpc(latest, latestLedger)) {
           void refreshHealth(true);
-        }, delayMs);
-      });
+          return latest;
+        }
+      }
 
-      return first;
+      // Final non-blocking follow-up poll in case Testnet RPC replica lags >3s
+      window.setTimeout(() => {
+        if (activeAccountIdRef.current !== targetId) return;
+        const cachedNow = summaryCacheRef.current.get(targetId);
+        if (hasSettledOnRpc(cachedNow?.data ?? null, cachedNow?.ledger ?? null)) {
+          return;
+        }
+        void refreshSummary(targetId);
+        void refreshHealth(true);
+      }, 3000);
+
+      return latest;
     },
     [refreshHealth, refreshSummary]
   );
@@ -1618,7 +1667,7 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
           });
         }
         if (!params.skipSummaryRefresh) {
-          void refreshSummaryAfterTx(activeAccount.contractId, result.ledger);
+          await refreshSummaryAfterTx(activeAccount.contractId, result.ledger);
         }
       }
 
