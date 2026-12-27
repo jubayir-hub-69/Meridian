@@ -1169,8 +1169,8 @@ export function RecoveryPage() {
                 title="Register the key"
                 description={
                   step2Done
-                    ? `Registered on Rule #${effectiveMldsaRuleId} alongside Rule #0.`
-                    : "Adds a CAP-87 ML-DSA-65 rule to your account via Rule #0. No fee."
+                    ? `Registered on Rule #${effectiveMldsaRuleId} (Default, no-expiry recovery rule) alongside Rule #0.`
+                    : "Adds a Default (full-access, no-expiry) CAP-87 ML-DSA-65 recovery rule via Rule #0. No fee."
                 }
                 done={step2Done}
                 active={step1Done && !step2Done}
@@ -1381,7 +1381,11 @@ export function RecoveryPage() {
 
       <Card
         title="Who can sign"
-        subtitle="Access rules read live from your smart account."
+        subtitle={
+          activeAccount && summary
+            ? `${activeRules.length} active access ${activeRules.length === 1 ? "rule" : "rules"} (${rules.length} total on-chain).`
+            : "Access rules read live from your smart account."
+        }
         padding="none"
         headerAction={
           inactiveRulesCount > 0 ? (
@@ -1490,7 +1494,9 @@ export function RecoveryPage() {
                               {signer.label || signer.kind}
                               {signer.keyDataLength ? (
                                 <span className="ml-2 font-normal text-subtle">
-                                  {signer.keyDataLength} bytes
+                                  {signer.role === "pq_recovery" && signer.keyDataLength === 32
+                                    ? "32-byte sha256(pk) commitment (1,952B ML-DSA-65 pk · 3,309B sig)"
+                                    : `${signer.keyDataLength} bytes`}
                                 </span>
                               ) : null}
                             </p>

@@ -16,10 +16,10 @@ Open **[`https://meridian-stellar.onrender.com/tour`](https://meridian-stellar.o
 
 | Step | What Runs Live on Stellar Testnet | Expected Verification |
 |---|---|---|
-| **1. Gasless Smart Account + Real Circle USDC** | Reuses an active Ed25519 Testnet Smart Account (topping up if `< 12 USDC`), or deploys a fresh 0-XLM canonical OZ v0.8.0 Ed25519 Smart Account via `/api/relayer` and funds `15.00` real Circle USDC (`CBIELTK6...`; if a Passkey or view-only account is connected, deploys a fresh tour account while keeping your saved account intact). | `C...` Smart Account ready with 0 XLM gas; live `15.00 USDC` balance updates from RPC. |
+| **1. Gasless Smart Account + Circle Testnet USDC** | Reuses an active Ed25519 Testnet Smart Account (topping up if `< 12 USDC`), or deploys a fresh 0-XLM canonical OZ v0.8.0 Ed25519 Smart Account via `/api/relayer` and funds `15.00` official Circle Testnet USDC (`CBIELTK6...`; if a Passkey or view-only account is connected, deploys a fresh tour account while keeping your saved account intact). | `C...` Smart Account ready with 0 XLM gas; live `15.00 USDC` balance updates from RPC. |
 | **2. CAP-84 `MuxedContract` (`W...`) Invoice + Payment + Reconcile** | Calls `InvoiceRouter.create_invoice` (`0.20 USDC`) to mint a **CAP-84 `MuxedContract` (`W...` address — a Protocol 30 address encoding the Smart Account contract ID `C...` plus a 64-bit invoice memo ID)**, triggers a disclosed Testnet client Circle USDC SAC payment (`+0.20 USDC`) to `W...`, detects `to_muxed_id` via RPC `getEvents`, and signs owner-attested `record_muxed_settlement` (`/invoices` also supports manual **Reconcile** & `cancel_invoice`). | Invoice moves `Open` → `Paid` (`+0.20 USDC`) with exact `W...` address, SEP-7 QR, Reconciled ledger, and Stellar Expert Tx links (idempotent on retry). |
 | **3. Live 3-Oracle Guard + XOXNO Lending** | Reads live prices from `OracleGuard`, sets a `10.00 USDC` reserve target (`set_buffer`), supplies excess Circle USDC into live XOXNO Lending (Hub 1 Core via Yield Router `CDZUMBFK...`), then withdraws cleanly back to the Smart Account (`0.00` net change). | 3/3 valid within heartbeat; live XOXNO `supply_excess` & `withdraw_yield` Tx hashes finalized. |
-| **4. Fail-Closed Skewed Pool + Parity `USDC → EURC` Swap-and-Pay** | Tests `MeridianDeFiRouter.swap_and_pay` via Public Skewed Router (`CDZUMBFK...`, deliberate `#7021` guard demo), then swaps `0.01 USDC → EURC` via Parity Swap Router (`CBYJB3D5...`, same WASM hash `73a0d618...`, unaudited) on the seeded parity Soroswap v1 pool delivering real Circle EURC to a Testnet supplier. | Public pool refused `#7021 SwapPriceGuardRefused`; parity pool delivers real Circle EURC (`−0.01 USDC`). |
+| **4. Fail-Closed Skewed Pool + Parity `USDC → EURC` Swap-and-Pay** | Tests `MeridianDeFiRouter.swap_and_pay` via Public Skewed Router (`CDZUMBFK...`, deliberate `#7021` guard demo), then swaps `0.01 USDC → EURC` via Parity Swap Router (`CBYJB3D5...`, same WASM hash `73a0d618...`, unaudited) on the seeded parity Soroswap v1 pool delivering official Circle Testnet EURC to a Testnet supplier. | Public pool refused `#7021 SwapPriceGuardRefused`; parity pool delivers official Circle Testnet EURC (`−0.01 USDC`). |
 | **5. x402 Agent Policy + `$0.01` Settle + `$0.02` Refusal** | Installs an expiring policy-bounded Ed25519 agent session key + `MeridianAgentPolicy` (`max_per_tx=$0.015`, `daily=$0.05`), prepares & signs `$0.01` `/api/x402/paid/fx-brief` locally in-browser (`POST /api/x402/agent/prepare` → local Ed25519 signing → `POST /api/x402/agent/pay`; raw secret fields rejected HTTP `400`), and attempts `$0.02` `/yield-brief`. | `$0.01` settles on-chain (`200 OK`, `−0.01 USDC`, 0 policy events, zero secret over HTTP); `$0.02` refused `#4019 PerTxCapExceeded` (`402`). |
 | **6. Owner Instant Kill-Switch (`revoke`)** | Owner invokes `MeridianAgentPolicy.revoke()` gaslessly, then the agent retries `$0.01 fx-brief`. | Revoke Tx finalized; subsequent `$0.01` payment refused `#4009 PolicyRevoked`. |
 | **7. Protocol 30 ML-DSA-65 Post-Quantum Recovery** | Generates a real FIPS-204 ML-DSA-65 keypair in-browser (`@noble/post-quantum`), registers a CAP-87 `32-byte` `sha256(pk)` signing rule alongside Rule #0 (Ed25519 or Passkey `secp256r1`), and executes a `0.50 USDC` transfer authorized **exclusively** by a **`3,309-byte` raw ML-DSA-65 signature** inside a **`5,261-byte` `sigData` envelope** (`1,952-byte` public key + `3,309-byte` signature, context `meridian-mldsa-v1`). | On-chain `ml_dsa_65_verify` succeeds (`−0.50 USDC`); final balance reconciles exactly (`15.00 + 0.20 − 0.01 − 0.01 − 0.50 = 14.68 USDC` on a fresh account). |
@@ -75,15 +75,20 @@ npm test
 npm run web:typecheck
 npm run web:build
 
-# 3. SEP-58 reproducible source archive check (stellar-cli 30.1.0; excludes .env)
+# 3. Rebuild all 5 contracts fresh from source & verify local WASM SHA-256 live against Stellar Testnet RPC
+#    (Windows rustc 1.95.0 publish host: 6/6 deployed instances exact match;
+#     Linux CI ubuntu-latest: 2/5 cross-OS exact match + 3/5 identical byte size with OS path-separator hash drift)
+npm run verify:wasm:build
+
+# 4. SEP-58 reproducible source archive check (stellar-cli 30.1.0; excludes .env)
 stellar contract build archive --dry-run
 
-# 4. Zero-secret & hygiene checks
+# 5. Zero-secret & hygiene checks
 git grep -n "agentSecretKey" -- web/src/                                                         # expected: 0 matches
 git ls-files .env                                                                                # expected: empty
 git grep -nE "S[A-Z2-7]{55}" -- contracts/ server/ web/src/                                      # expected: 0 matches
 
-# 5. Live Stellar Testnet End-to-End Suites (requires funded TESTNET_DEPLOYER_SECRET in .env)
+# 6. Live Stellar Testnet End-to-End Suites (requires funded TESTNET_DEPLOYER_SECRET in .env)
 npm run e2e:phase1   # ML-DSA-65 PQ Recovery + Zero-Event Agent Policy + negative proofs
 npm run e2e:phase2   # CAP-84 W... Invoices + 3-Oracle Guard + XOXNO Yield + Guarded Swap-and-Pay
 npm run e2e:phase3   # Full Express server + Relayer 403 check + Live x402 settlement + 0 secret leaks

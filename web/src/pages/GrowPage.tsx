@@ -649,7 +649,7 @@ export function GrowPage() {
             : restoreWarning
               ? `All Circle USDC returned to your Smart Account, but restoring the prior reserve target failed (${restoreWarning}). You can update it in Reserve target.`
               : "XOXNO Pool returned all supplied principal + accrued yield directly to your Smart Account and closed the Position NFT with zero dust."
-          : "XOXNO Pool transferred real Circle USDC directly back to your Smart Account.",
+          : "XOXNO Pool transferred official Circle Testnet USDC directly back to your Smart Account.",
         txHash: res.hash,
         explorerUrl: res.explorerUrl,
       });
@@ -1149,7 +1149,7 @@ export function GrowPage() {
         }
       >
         <p className="mb-4 text-[13px] text-subtle">
-          Supplying only works while three independent price feeds agree. Reflector CEX and FX share a
+          Supplying only works while three live Testnet oracle feeds agree. Reflector CEX and FX share a
           provider; Chainlink is a Testnet proxy; OracleGuard has an admin address to configure feeds.
           {oraclesLedger ? ` Read at ledger ${oraclesLedger.toLocaleString()}.` : ""}
         </p>

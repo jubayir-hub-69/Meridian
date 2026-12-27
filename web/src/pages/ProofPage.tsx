@@ -644,8 +644,16 @@ export function ProofPage() {
             <span className="font-medium text-muted">
               On-chain (manifest matched · local build not compared)
             </span>
-            ; run locally or in CI to compare compiled <code className="mono-num">.wasm</code> bytes
-            directly:
+            . Rebuild all 5 crates from source and compare local <code className="mono-num">.wasm</code>{" "}
+            SHA-256 hashes directly against live Stellar Testnet RPC (Windows publish host: 6/6
+            instances exact; Linux CI: 2/5 cross-OS exact + 3/5 identical byte size with OS
+            path-separator hash drift):
+          </p>
+          <pre className="meridian-scroll mt-1.5 overflow-x-auto rounded-lg bg-sunken px-3 py-2 text-xs text-ink">
+            npm run verify:wasm:build
+          </pre>
+          <p className="mt-2.5 text-xs leading-relaxed text-subtle">
+            Verify SEP-58 deterministic source archive at current HEAD:
           </p>
           <pre className="meridian-scroll mt-1.5 overflow-x-auto rounded-lg bg-sunken px-3 py-2 text-xs text-ink">
             {proof.sep58.reproducibleCommand}

@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Ban,
   Check,
+  CheckCircle2,
   ChevronDown,
   Clock,
   Copy,
@@ -53,6 +54,20 @@ import {
 const AMOUNT_PRESETS = ["0.25", "1.00", "2.50", "5.00"] as const;
 
 type Filter = "all" | "open" | "ready" | "paid";
+
+function formatInvoiceAmountDisplay(formatted: string | undefined): string {
+  const num = Number(formatted ?? "0");
+  if (!Number.isFinite(num) || num <= 0) return "0.00";
+  if (num < 0.01) {
+    // Preserve up to 7 decimals for sub-cent invoices (min 4dp) so tiny amounts never round to 0.00
+    const trimmed = num.toFixed(7).replace(/0+$/, "");
+    const dec = trimmed.split(".")[1] ?? "";
+    return dec.length < 4 ? num.toFixed(4) : trimmed;
+  }
+  const fixed2 = num.toFixed(2);
+  if (Math.abs(num - Number(fixed2)) < 1e-7) return fixed2;
+  return num.toFixed(7).replace(/0+$/, "");
+}
 
 function InvoiceQrCode({ uri, invoiceId }: { uri: string; invoiceId: string }) {
   const [dataUrl, setDataUrl] = useState<string>("");
@@ -179,7 +194,7 @@ export function InvoicesPage() {
     };
   }, []);
 
-  // Clear cross-account banners & payment helpers on account change
+  // Clear cross-account banners, form inputs & payment helpers on account change
   useEffect(() => {
     setInvoicesData(null);
     setExpandedId(null);
@@ -190,6 +205,10 @@ export function InvoicesPage() {
       setNotice(null);
       setRemotePayments({});
       setSyncingNewInvoiceId(null);
+      setExpectedAmount("");
+      setLabel("");
+      setMemoNote("");
+      setFormOpen(false);
       noticeAccountRef.current = currId;
     }
   }, [activeAccount?.contractId]);
@@ -787,7 +806,7 @@ export function InvoicesPage() {
                             </span>
                           </span>
                           <span className="shrink-0 text-sm font-semibold tabular-nums text-ink">
-                            {Number(inv.expectedAmountFormatted).toFixed(2)}
+                            {formatInvoiceAmountDisplay(inv.expectedAmountFormatted)}
                             <span className="ml-1 font-normal text-subtle">{inv.assetSymbol}</span>
                           </span>
                           <ChevronDown
@@ -816,26 +835,48 @@ export function InvoicesPage() {
                       <Expander open={expanded}>
                         {expanded ? (
                           <div className="flex flex-col gap-5 px-5 pt-1 pb-5 sm:flex-row">
-                            <div className="flex flex-col items-center gap-2 sm:items-start">
-                              <InvoiceQrCode uri={inv.sep7Uri || inv.muxedAddress} invoiceId={inv.id} />
-                              {inv.sep7Uri ? (
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  fullWidth
-                                  icon={
-                                    copied === inv.id ? (
-                                      <Check className="h-3.5 w-3.5 animate-pop text-ok" />
-                                    ) : (
-                                      <Copy className="h-3.5 w-3.5" />
-                                    )
-                                  }
-                                  onClick={() => void copy(inv.sep7Uri!, inv.id)}
-                                >
-                                  {copied === inv.id ? "Copied" : "Copy payment link"}
-                                </Button>
-                              ) : null}
-                            </div>
+                            {inv.status === "Open" && !inv.reconciledOnChain ? (
+                              <div className="flex flex-col items-center gap-2 sm:items-start">
+                                <InvoiceQrCode uri={inv.sep7Uri || inv.muxedAddress} invoiceId={inv.id} />
+                                {inv.sep7Uri ? (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    fullWidth
+                                    icon={
+                                      copied === inv.id ? (
+                                        <Check className="h-3.5 w-3.5 animate-pop text-ok" />
+                                      ) : (
+                                        <Copy className="h-3.5 w-3.5" />
+                                      )
+                                    }
+                                    onClick={() => void copy(inv.sep7Uri!, inv.id)}
+                                  >
+                                    {copied === inv.id ? "Copied" : "Copy payment link"}
+                                  </Button>
+                                ) : null}
+                              </div>
+                            ) : (
+                              <div className="flex w-full shrink-0 flex-col items-center justify-center rounded-xl border border-line bg-sunken px-4 py-5 text-center sm:w-[152px]">
+                                {inv.status === "Cancelled" ? (
+                                  <>
+                                    <Ban className="h-6 w-6 text-subtle" />
+                                    <p className="mt-2 text-xs font-medium text-ink">Invoice cancelled</p>
+                                    <p className="mt-1 text-[11px] leading-snug text-subtle">
+                                      QR code and payment link disabled.
+                                    </p>
+                                  </>
+                                ) : (
+                                  <>
+                                    <CheckCircle2 className="h-6 w-6 text-ok" />
+                                    <p className="mt-2 text-xs font-medium text-ink">Invoice paid</p>
+                                    <p className="mt-1 text-[11px] leading-snug text-subtle">
+                                      Reconciled on-chain; payment link closed.
+                                    </p>
+                                  </>
+                                )}
+                              </div>
+                            )}
 
                             <div className="min-w-0 flex-1">
                               <div className="divide-y divide-line">

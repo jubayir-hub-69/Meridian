@@ -165,6 +165,7 @@ interface Step2Checkpoint {
 interface TourAccounting {
   startUsdc: number | null;
   invoiceUsdc: number;
+  priorYieldExitUsdc: number;
   swapUsdc: number;
   x402Usdc: number;
   mldsaUsdc: number;
@@ -175,6 +176,7 @@ function emptyAccounting(): TourAccounting {
   return {
     startUsdc: null,
     invoiceUsdc: 0,
+    priorYieldExitUsdc: 0,
     swapUsdc: 0,
     x402Usdc: 0,
     mldsaUsdc: 0,
@@ -501,6 +503,7 @@ export function TourPage() {
           updateTourAccounting({
             startUsdc: Number.isFinite(recordedStart) ? recordedStart : null,
             invoiceUsdc: 0,
+            priorYieldExitUsdc: 0,
             swapUsdc: 0,
             x402Usdc: 0,
             mldsaUsdc: 0,
@@ -553,7 +556,7 @@ export function TourPage() {
 
         patchStep(1, {
           substatus:
-            "Funding brand-new Smart Account with 15 real Circle Testnet USDC...",
+            "Funding brand-new Smart Account with 15 official Circle Testnet USDC...",
         });
         const funded = await withTransientRetry(
           () => fundAccountFaucet(deployed.contractId, "15"),
@@ -598,6 +601,7 @@ export function TourPage() {
             ? recordedFreshStart
             : null,
           invoiceUsdc: 0,
+          priorYieldExitUsdc: 0,
           swapUsdc: 0,
           x402Usdc: 0,
           mldsaUsdc: 0,
@@ -607,7 +611,7 @@ export function TourPage() {
         patchStep(1, {
           status: "passed",
           substatus: "",
-          summary: `Brand-new Smart Account deployed gaslessly (${deployed.sponsorMode}) with 0 XLM and funded with ${funded.balanceUsdc || funded.usdcAmount} real Circle Testnet USDC (any previous accounts remain saved in Account Switcher).`,
+          summary: `Brand-new Smart Account deployed gaslessly (${deployed.sponsorMode}) with 0 XLM and funded with ${funded.balanceUsdc || funded.usdcAmount} official Circle Testnet USDC (any previous accounts remain saved in Account Switcher).`,
           txs: [
             {
               label: "Deploy Smart Account",
@@ -814,7 +818,7 @@ export function TourPage() {
 
           if (!cp.payTxHash) {
             patchStep(2, {
-              substatus: `Remote Testnet client sending 0.20 real Circle USDC to W... address (${muxedW.slice(0, 10)}...)...`,
+              substatus: `Remote Testnet client sending 0.20 official Circle Testnet USDC to W... address (${muxedW.slice(0, 10)}...)...`,
             });
             const remotePay = await withTransientRetry(
               () => payInvoiceFaucet(muxedW, "0.20", cp.idempotencyKey),
@@ -982,6 +986,8 @@ export function TourPage() {
       // ------------------------------------------------------------------
       if (stepId === 3) {
         const { smartAccountId, ownerSecret } = ensureAccountReady();
+        const preStep3Sum = await refreshSummary(smartAccountId);
+        const beforeStep3Liquid = preStep3Sum?.balances.USDC.amount ?? null;
 
         patchStep(3, {
           substatus: "Inspecting live 3-Oracle consensus on Stellar Testnet...",
@@ -1080,7 +1086,17 @@ export function TourPage() {
           ledger: wdRes.ledger,
           sponsorMode: wdRes.sponsorMode,
         });
-        await refreshSummaryAfterTx(smartAccountId, wdRes.ledger);
+        const afterStep3Sum = await refreshSummaryAfterTx(smartAccountId, wdRes.ledger);
+        const afterStep3Liquid = afterStep3Sum?.balances.USDC.amount ?? null;
+        if (beforeStep3Liquid !== null && afterStep3Liquid !== null) {
+          const step3NetDelta = afterStep3Liquid - beforeStep3Liquid;
+          if (Math.abs(step3NetDelta) >= 0.005) {
+            updateTourAccounting((prev) => ({
+              ...prev,
+              priorYieldExitUsdc: step3NetDelta,
+            }));
+          }
+        }
 
         patchStep(3, {
           status: "passed",
@@ -1641,7 +1657,8 @@ export function TourPage() {
         const expectedAfterStep7 =
           liveAcc.startUsdc !== null
             ? liveAcc.startUsdc +
-              liveAcc.invoiceUsdc -
+              liveAcc.invoiceUsdc +
+              liveAcc.priorYieldExitUsdc -
               liveAcc.swapUsdc -
               liveAcc.x402Usdc -
               0.5
@@ -1763,7 +1780,8 @@ export function TourPage() {
   const expectedReconciledUsdc =
     tourAccounting.startUsdc !== null
       ? tourAccounting.startUsdc +
-        tourAccounting.invoiceUsdc -
+        tourAccounting.invoiceUsdc +
+        tourAccounting.priorYieldExitUsdc -
         tourAccounting.swapUsdc -
         tourAccounting.x402Usdc -
         tourAccounting.mldsaUsdc
@@ -1909,8 +1927,11 @@ export function TourPage() {
             {tourAccounting.startUsdc !== null && expectedReconciledUsdc !== null ? (
               <p className="mono-num border-t border-line/50 pt-2 text-xs leading-relaxed text-muted">
                 Start {tourAccounting.startUsdc.toFixed(2)} + Invoice{" "}
-                {tourAccounting.invoiceUsdc.toFixed(2)} − Swap{" "}
-                {tourAccounting.swapUsdc.toFixed(2)} − x402{" "}
+                {tourAccounting.invoiceUsdc.toFixed(2)}
+                {Math.abs(tourAccounting.priorYieldExitUsdc) >= 0.005
+                  ? ` ${tourAccounting.priorYieldExitUsdc > 0 ? "+" : "−"} Prior XOXNO exit ${Math.abs(tourAccounting.priorYieldExitUsdc).toFixed(2)}`
+                  : ""}{" "}
+                − Swap {tourAccounting.swapUsdc.toFixed(2)} − x402{" "}
                 {tourAccounting.x402Usdc.toFixed(2)} − ML-DSA{" "}
                 {tourAccounting.mldsaUsdc.toFixed(2)} ={" "}
                 <strong className="font-semibold text-ink">
