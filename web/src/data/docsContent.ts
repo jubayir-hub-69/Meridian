@@ -453,7 +453,7 @@ export const DOC_CHAPTERS: DocChapter[] = [
             type: 'callout',
             callout: {
               tone: 'note',
-              title: 'Live Production Demo & Real On-Chain Settlement',
+              title: 'Live Testnet Demo & Real On-Chain Settlement',
               body: 'Live Demo: https://meridian-stellar.onrender.com/ (Direct 7-step Golden Path tour: https://meridian-stellar.onrender.com/tour). Real Stellar Testnet on-chain settlement — simulated/seeded Testnet helpers (remote client invoice payer, treasury USDC faucet, reusable EURC supplier, seeded parity AMM pool, UI-triggered agent payment demo buttons with no autonomous background LLM, fixed baseline proof history, and plaintext localStorage session keys with JSON backup/restore) are explicitly disclosed. Every balance, CAP-84 MuxedContract (W... address) invoice event, 3-oracle median, XOXNO supply APY, Soroswap pool quote, x402 settlement, and ML-DSA-65 transfer executes live on Stellar Testnet and resolves to real Stellar Expert transaction hashes.',
             },
           },
@@ -1080,19 +1080,19 @@ curl -i http://127.0.0.1:4020/api/x402/paid/fx-brief`,
     title: 'Quickstart & Judge Verification Guide',
     shortTitle: 'Quickstart & Judging',
     summary:
-      'Zero-setup Live Production Demo (https://meridian-stellar.onrender.com/tour), reconciled 5/6/15 contract counts, local clone-and-run commands, .env guide, Rust/JS tests, automated Phase 1/2/3 Testnet E2E, and SEP-58 verification.',
+      'Zero-setup Live Testnet Demo (https://meridian-stellar.onrender.com/tour), reconciled 5/6/15 contract counts, local clone-and-run commands, .env guide, Rust/JS tests, automated Phase 1/2/3 Testnet E2E, and SEP-58 verification.',
     keywords: ['quickstart', 'live demo', 'render', 'install', 'env', 'judge', 'tour', 'e2e', 'phase1', 'phase2', 'phase3', 'sep-58'],
     subsections: [
       {
         id: 'quickstart-run',
-        title: 'Option A: Live Production Demo (2 Min, Zero Setup) vs Option B: Local Run',
+        title: 'Option A: Live Testnet Demo (2 Min, Zero Setup) vs Option B: Local Run',
         keywords: ['render', 'meridian-stellar.onrender.com', 'git clone', 'npm install', 'npm run dev', 'localhost:3000', 'localhost:4020', 'troubleshooting', '5', '6', '15'],
         blocks: [
           {
             type: 'callout',
             callout: {
               tone: 'note',
-              title: '▶ Live Production Demo (Recommended — Zero Setup)',
+              title: '▶ Live Testnet Demo (Recommended — Zero Setup)',
               body: 'Open https://meridian-stellar.onrender.com/tour (app home: https://meridian-stellar.onrender.com/) and click "Run Full Golden Path" to verify all 7 live Stellar Testnet transactions and itemized USDC reconciliation in ~2 minutes with zero local install. Note: hosted Render Docker omits contracts/ and target/, so live /proof honestly displays "On-chain (manifest matched · local build not compared)" while local & CI builds verify compiled .wasm bytes directly.',
             },
           },
