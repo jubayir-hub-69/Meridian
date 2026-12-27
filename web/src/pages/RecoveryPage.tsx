@@ -717,6 +717,74 @@ export function RecoveryPage() {
     }
   };
 
+function formatPqTransferError(
+  err: unknown,
+  context: { amountUsdc: string; availableUsdc?: string }
+): { title: string; message: string; rawDetails?: string } {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  const lower = raw.toLowerCase();
+
+  if (
+    /error\(contract,\s*#10\)/i.test(raw) ||
+    lower.includes("insufficient balance") ||
+    lower.includes("underfunded")
+  ) {
+    return {
+      title: "Insufficient USDC balance",
+      message: context.availableUsdc
+        ? `Your Smart Account has ${context.availableUsdc} USDC available, which is less than ${context.amountUsdc} USDC. No funds moved.`
+        : `Your Smart Account does not have enough USDC for a ${context.amountUsdc} USDC transfer. No funds moved.`,
+      rawDetails: raw,
+    };
+  }
+
+  if (
+    /error\(contract,\s*#13\)/i.test(raw) ||
+    lower.includes("trustline") ||
+    lower.includes("no trust") ||
+    lower.includes("accountnotfound") ||
+    lower.includes("account not found")
+  ) {
+    return {
+      title: "Recipient cannot receive Testnet USDC",
+      message:
+        'The recipient address needs an active Stellar Testnet account with an official Circle Testnet USDC trustline. Click "Create a test recipient" to provision one automatically.',
+      rawDetails: raw,
+    };
+  }
+
+  const pqCodeMatch = raw.match(/error\(contract,\s*#(300[1-9])\)/i);
+  if (pqCodeMatch || lower.includes("ml_dsa_65")) {
+    return {
+      title: `ML-DSA-65 signature check failed${pqCodeMatch ? ` (#${pqCodeMatch[1]})` : ""}`,
+      message:
+        "The on-chain CAP-87 ML-DSA-65 verifier rejected the signature. Verify that this browser's key matches the registered post-quantum rule.",
+      rawDetails: raw,
+    };
+  }
+
+  const genericContractMatch = raw.match(/error\(contract,\s*#(\d+)\)/i);
+  if (genericContractMatch || raw.includes("HostError") || raw.includes("diag(")) {
+    return {
+      title: genericContractMatch
+        ? `ML-DSA-65 transfer rejected (#${genericContractMatch[1]})`
+        : "ML-DSA-65 transfer rejected on-chain",
+      message:
+        "Stellar Testnet simulation rejected this post-quantum transfer. No USDC moved. Expand Technical details below to inspect the Soroban trace.",
+      rawDetails: raw,
+    };
+  }
+
+  return {
+    title: "ML-DSA-65 transfer failed",
+    message:
+      raw.length > 220
+        ? `${raw.slice(0, 220)}…`
+        : raw || "Post-quantum authorized transfer failed.",
+    rawDetails: raw.length > 220 ? raw : undefined,
+  };
+}
+
   const handleExecutePqTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (
@@ -753,6 +821,16 @@ export function RecoveryPage() {
         title: "Invalid USDC amount",
         message:
           err instanceof Error ? err.message : "Enter a valid USDC amount.",
+      });
+      return;
+    }
+
+    const availableUsdcRaw = summary ? BigInt(summary.balances.USDC.raw) : null;
+    if (availableUsdcRaw !== null && stroops > availableUsdcRaw) {
+      setNotice({
+        tone: "error",
+        title: "Insufficient USDC balance",
+        message: `You entered ${pqAmountUsdc.trim()} USDC, but your Smart Account currently holds ${Number(summary?.balances.USDC.formatted ?? "0").toFixed(2)} USDC available. No funds moved.`,
       });
       return;
     }
@@ -797,13 +875,17 @@ export function RecoveryPage() {
         explorerUrl: res.explorerUrl,
       });
     } catch (err) {
+      const formatted = formatPqTransferError(err, {
+        amountUsdc: pqAmountUsdc.trim() || "0",
+        availableUsdc: summary
+          ? Number(summary.balances.USDC.formatted).toFixed(2)
+          : undefined,
+      });
       setNotice({
         tone: "error",
-        title: "ML-DSA-65 transfer failed",
-        message:
-          err instanceof Error
-            ? err.message
-            : "Post-quantum authorized transfer failed.",
+        title: formatted.title,
+        message: formatted.message,
+        rawDetails: formatted.rawDetails,
       });
     } finally {
       setSendingPqTx(false);
@@ -1257,10 +1339,17 @@ export function RecoveryPage() {
                       </Button>
                     </div>
                     <div className="flex items-end gap-2">
-                      <div className="w-32">
-                        <label htmlFor="pq-amount" className="field-label">
-                          USDC
-                        </label>
+                      <div className="w-40">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <label htmlFor="pq-amount" className="field-label">
+                            USDC
+                          </label>
+                          {summary ? (
+                            <span className="text-[11px] tabular-nums text-subtle">
+                              Avail. {Number(summary.balances.USDC.formatted).toFixed(2)}
+                            </span>
+                          ) : null}
+                        </div>
                         <input
                           id="pq-amount"
                           type="text"
@@ -1279,6 +1368,12 @@ export function RecoveryPage() {
                         Sign and send
                       </Button>
                     </div>
+                    <p className="text-xs leading-relaxed text-subtle">
+                      Recovery scope: Rule #{effectiveMldsaRuleId} is a Default (full-access,
+                      no-expiry) CAP-87 recovery rule with no per-tx cap so it can rescue your full
+                      balance if Rule #0 is lost (use <Link to="/agents" className="link">Agents</Link> for
+                      capped session keys).
+                    </p>
                   </form>
                 </Expander>
 

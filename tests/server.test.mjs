@@ -34,7 +34,10 @@ import {
   submitViaOzChannels,
   validateHostFunctionAndAuth,
 } from "../server/relayer.mjs";
-import { resolveClientIp } from "../server/routes/relayer.mjs";
+import {
+  createFundAccountBudgetMiddleware,
+  resolveClientIp,
+} from "../server/routes/relayer.mjs";
 import * as x402RoutesModule from "../server/routes/x402.mjs";
 import { buildMeridianPaywallHtml } from "../server/x402-server.mjs";
 import { classifyWasmComparison } from "../scripts/verify-wasm.mjs";
@@ -776,5 +779,113 @@ describe("classifyWasmComparison (strict on-chain WASM hash honesty)", () => {
     });
     assert.equal(missing.status, "MISSING_LOCAL_WASM");
     assert.equal(missing.exactOnChainMatch, false);
+  });
+});
+
+// ============================================================================
+// 10. Per-Account Cumulative Faucet Cap (`createFundAccountBudgetMiddleware`)
+// ============================================================================
+
+describe("createFundAccountBudgetMiddleware (per-account rolling USDC cap)", () => {
+  function runMiddleware(mw, body, downstreamStatus = 200) {
+    let nextCalled = false;
+    let statusCode = downstreamStatus;
+    let jsonPayload = null;
+    const headers = new Map();
+    const listeners = new Map();
+    const req = { body };
+    const res = {
+      writableEnded: false,
+      get statusCode() {
+        return statusCode;
+      },
+      setHeader(k, v) {
+        headers.set(k.toLowerCase(), v);
+      },
+      status(code) {
+        statusCode = code;
+        return this;
+      },
+      json(payload) {
+        jsonPayload = payload;
+        this.writableEnded = true;
+        return this;
+      },
+      on(event, fn) {
+        const list = listeners.get(event) ?? [];
+        list.push(fn);
+        listeners.set(event, list);
+      },
+      finishWith(code) {
+        statusCode = code;
+        this.writableEnded = true;
+        for (const fn of listeners.get("finish") ?? []) fn();
+      },
+    };
+
+    mw(req, res, () => {
+      nextCalled = true;
+      res.finishWith(downstreamStatus);
+    });
+
+    return { nextCalled, statusCode, jsonPayload, headers };
+  }
+
+  it("allows up to 30 USDC per account per window and refuses the 3rd +15 USDC with HTTP 429", () => {
+    let now = 1_000_000;
+    const mw = createFundAccountBudgetMiddleware({
+      maxUsdcPerWindow: 30,
+      windowMs: 60_000,
+      nowFn: () => now,
+    });
+    const accountA = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const accountB = "CBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+
+    const r1 = runMiddleware(mw, { smartAccountId: accountA, usdcAmount: "15" }, 200);
+    assert.equal(r1.nextCalled, true);
+    assert.equal(r1.headers.get("x-faucet-account-remaining-usdc"), "15.00");
+
+    now += 15_000;
+    const r2 = runMiddleware(mw, { smartAccountId: accountA, usdcAmount: "15" }, 200);
+    assert.equal(r2.nextCalled, true);
+    assert.equal(r2.headers.get("x-faucet-account-remaining-usdc"), "0.00");
+
+    // 3rd +15 USDC within the window must be blocked with HTTP 429
+    now += 15_000;
+    const r3 = runMiddleware(mw, { smartAccountId: accountA, usdcAmount: "15" }, 200);
+    assert.equal(r3.nextCalled, false);
+    assert.equal(r3.statusCode, 429);
+    assert.equal(r3.jsonPayload?.code, "FAUCET_ACCOUNT_CAP_EXCEEDED");
+    assert.equal(r3.headers.get("x-faucet-account-remaining-usdc"), "0.00");
+    assert.ok(Number(r3.headers.get("retry-after")) >= 1);
+
+    // Separate account is unaffected
+    const rB = runMiddleware(mw, { smartAccountId: accountB, usdcAmount: "15" }, 200);
+    assert.equal(rB.nextCalled, true);
+
+    // After window expires past the first grant, accountA gets capacity back
+    now += 31_000;
+    const r4 = runMiddleware(mw, { smartAccountId: accountA, usdcAmount: "15" }, 200);
+    assert.equal(r4.nextCalled, true);
+  });
+
+  it("rolls back reservation on downstream failure and passes malformed amounts through for 400 validation", () => {
+    const mw = createFundAccountBudgetMiddleware({
+      maxUsdcPerWindow: 30,
+      windowMs: 60_000,
+    });
+    const account = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+
+    const failed = runMiddleware(mw, { smartAccountId: account, usdcAmount: "30" }, 503);
+    assert.equal(failed.nextCalled, true);
+
+    // Since the 503 failed, the full 30 USDC budget must still be available
+    const retry = runMiddleware(mw, { smartAccountId: account, usdcAmount: "30" }, 200);
+    assert.equal(retry.nextCalled, true);
+    assert.equal(retry.headers.get("x-faucet-account-remaining-usdc"), "0.00");
+
+    // Malformed amount passes through to handleFundAccount for HTTP 400 validation
+    const malformed = runMiddleware(mw, { smartAccountId: account, usdcAmount: "-5" }, 400);
+    assert.equal(malformed.nextCalled, true);
   });
 });

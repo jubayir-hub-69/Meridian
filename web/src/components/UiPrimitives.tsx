@@ -844,35 +844,19 @@ export function DetailRow({ label, children }: { label: ReactNode; children: Rea
 }
 
 // ============================================================================
-// Numbers that move when they change
+// Settled monetary numbers
 // ============================================================================
 
-/** Tweens between the old and new value so a balance change is visible. */
+/**
+ * Renders the exact settled monetary value immediately.
+ * Avoids requestAnimationFrame tweening that displays transient fabricated values
+ * or stalls on stale numbers when a browser tab is backgrounded or throttled.
+ */
 export function AnimatedNumber({ value, decimals = 2 }: { value: number; decimals?: number }) {
-  const [shown, setShown] = useState(value);
-  const shownRef = useRef(value);
-
-  useEffect(() => {
-    const from = shownRef.current;
-    if (from === value) return;
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const duration = reduced ? 0 : 700;
-    const startedAt = performance.now();
-    let frame = 0;
-    const tick = (now: number) => {
-      const t = duration === 0 ? 1 : Math.min(1, (now - startedAt) / duration);
-      const next = t === 1 ? value : from + (value - from) * (1 - Math.pow(1 - t, 3));
-      shownRef.current = next;
-      setShown(next);
-      if (t < 1) frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [value]);
-
+  const safe = Number.isFinite(value) ? value : 0;
   return (
     <span className="tabular-nums">
-      {shown.toLocaleString("en-US", {
+      {safe.toLocaleString("en-US", {
         minimumFractionDigits: decimals,
         maximumFractionDigits: decimals,
       })}
@@ -919,6 +903,7 @@ export interface ActionNotice {
   tone: AlertTone;
   title: string;
   message: string;
+  rawDetails?: string;
   txHash?: string;
   explorerUrl?: string;
 }
@@ -942,7 +927,17 @@ export function ActionToast({
         ) : undefined
       }
     >
-      {notice.message}
+      <p>{notice.message}</p>
+      {notice.rawDetails ? (
+        <details className="mt-2">
+          <summary className="cursor-pointer text-xs font-medium hover:underline">
+            Technical details
+          </summary>
+          <pre className="meridian-scroll mt-1.5 max-h-36 overflow-auto rounded-lg bg-sunken p-2 text-[11px]">
+            {notice.rawDetails}
+          </pre>
+        </details>
+      ) : null}
     </Toast>
   );
 }

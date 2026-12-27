@@ -471,7 +471,10 @@ function ContractsReferenceGrid({
               ) : null}
             </div>
             <p className="text-xs leading-relaxed text-slate-700">
-              All 5 primary contracts are registered &amp; WASM-published (v0.1.0) in the{" "}
+              All 5 Soroban contract crates (deployed as 6 Testnet instances —{" "}
+              <code className="mono-num font-medium text-slate-900">MeridianDeFiRouter</code> is
+              immutable and deployed twice from the same WASM) are registered &amp; WASM-published
+              (v0.1.0) in the{" "}
               <code className="mono-num font-medium text-slate-900">unverified/</code>{" "}
               namespace on Stellar Registry{" "}
               <span className="mono-num font-medium text-slate-900">
@@ -961,15 +964,25 @@ export function DocsPage() {
     }
   };
 
-  const totalContracts = proof?.contracts.length ?? 5;
+  const proofInstances = useMemo(
+    () =>
+      proof
+        ? [
+            ...proof.contracts,
+            ...(proof.parityDeFiRouter ? [proof.parityDeFiRouter] : []),
+          ]
+        : [],
+    [proof]
+  );
+  const totalContracts = proofInstances.length || 6;
   const localVerifiedCount = proof
-    ? proof.contracts.filter((c) => c.verificationStatus === "matched_local").length
+    ? proofInstances.filter((c) => c.verificationStatus === "matched_local").length
     : null;
   const manifestMatchedCount = proof
-    ? proof.contracts.filter((c) => c.verificationStatus === "matched_manifest").length
+    ? proofInstances.filter((c) => c.verificationStatus === "matched_manifest").length
     : 0;
   const mismatchCount = proof
-    ? proof.contracts.filter(
+    ? proofInstances.filter(
         (c) =>
           c.verificationStatus === "mismatch" ||
           c.verificationStatus === "missing_on_chain"

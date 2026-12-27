@@ -1691,13 +1691,50 @@ export function AgentsPage() {
         <ul className="divide-y divide-line">
           {paidEndpoints.map((ep) => {
             const slug = ep.slug === "yield-brief" ? "yield-brief" : "fx-brief";
+            let priceStroops: bigint | null = null;
+            try {
+              if (ep.amountStroops) {
+                priceStroops = BigInt(ep.amountStroops);
+              }
+            } catch {
+              priceStroops = null;
+            }
+            const maxPerTxStroops =
+              policy?.installed && policy.maxPerTxRaw !== undefined
+                ? BigInt(policy.maxPerTxRaw)
+                : null;
+            const remainingDailyStroops =
+              policy?.installed && policy.remainingDailyBudgetRaw !== undefined
+                ? BigInt(policy.remainingDailyBudgetRaw)
+                : null;
             const perTxCap = policy?.installed ? (policy.maxPerTx ?? 0) : null;
-            const willExceedCap =
-              perTxCap !== null &&
-              Number(ep.priceUsdc) > perTxCap &&
-              !isPolicyInactive;
+            const remainingDaily = policy?.installed
+              ? (policy.remainingDailyBudget ?? 0)
+              : null;
+
+            const willExceedPerTxCap =
+              !isPolicyInactive &&
+              (priceStroops !== null && maxPerTxStroops !== null
+                ? priceStroops > maxPerTxStroops
+                : perTxCap !== null && Number(ep.priceUsdc) > perTxCap);
+
+            const willExceedDailyBudget =
+              !isPolicyInactive &&
+              (priceStroops !== null && remainingDailyStroops !== null
+                ? remainingDailyStroops <= 0n || priceStroops > remainingDailyStroops
+                : remainingDaily !== null &&
+                  (remainingDaily <= 0 || Number(ep.priceUsdc) > remainingDaily));
+
+            const dailyBudgetExhausted =
+              !isPolicyInactive &&
+              (remainingDailyStroops !== null
+                ? remainingDailyStroops <= 0n
+                : remainingDaily !== null && remainingDaily <= 0);
+
             const isRevoked = isPolicyRevoked;
             const isExpired = isPolicyExpired;
+            const willBeRefused =
+              isRevoked || isExpired || willExceedPerTxCap || willExceedDailyBudget;
             const Icon = slug === "fx-brief" ? Coins : TrendingUp;
 
             return (
@@ -1715,7 +1752,7 @@ export function AgentsPage() {
                       <span
                         className={cx(
                           "ml-2",
-                          isRevoked || isExpired || willExceedCap ? "text-bad" : "text-ok"
+                          willBeRefused ? "text-bad" : "text-ok"
                         )}
                       >
                         {isRevoked && isExpired
@@ -1724,21 +1761,25 @@ export function AgentsPage() {
                             ? "Will be refused: revoked"
                             : isExpired
                               ? "Will be refused: expired"
-                              : willExceedCap
-                                ? "Will be refused: over your cap"
-                                : "Within your limits"}
+                              : willExceedPerTxCap
+                                ? "Will be refused: over per-payment cap"
+                                : dailyBudgetExhausted
+                                  ? "Will be refused: daily limit reached"
+                                  : willExceedDailyBudget
+                                    ? "Will be refused: exceeds remaining daily budget"
+                                    : "Within your limits"}
                       </span>
                     ) : null}
                   </p>
                 </div>
                 <Button
-                  variant={isRevoked || isExpired || willExceedCap ? "outline" : "primary"}
+                  variant={willBeRefused ? "outline" : "primary"}
                   size="sm"
                   loading={runningSlug === slug}
                   disabled={!hasLocalSessionForSelectedRule || runningSlug !== null}
                   onClick={() => void handlePayX402(slug, ep.path)}
                 >
-                  {isRevoked || isExpired || willExceedCap
+                  {willBeRefused
                     ? `Test refusal (${ep.priceUsd})`
                     : `Pay ${ep.priceUsd}`}
                 </Button>

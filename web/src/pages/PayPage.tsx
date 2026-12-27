@@ -148,12 +148,12 @@ function computeDynamicPayQuote(
   const amountInUsdc = Number(amountInRaw) / 1e7;
   const amountOutEurc = Number(amountOutRaw) / 1e7;
   const effectiveRate = amountInUsdc > 0 ? amountOutEurc / amountInUsdc : 0;
-  const spotRate =
-    parityPool.spotRateEurcPerUsdc > 0
-      ? parityPool.spotRateEurcPerUsdc
-      : Number(reserveOut) / Number(reserveIn);
-  const priceImpactPct =
-    spotRate > 0 ? Math.max(0, ((spotRate - effectiveRate) / spotRate) * 100) : 0;
+  // Exact integer constant-product price impact matching server/indexer.mjs (excluding 0.30% fee)
+  const priceImpactBps =
+    reserveIn > 0n
+      ? Number((amountInWithFee * 10_000n) / (reserveIn * 1000n + amountInWithFee))
+      : 10_000;
+  const priceImpactPct = priceImpactBps / 100;
 
   const usdcPriceRaw = BigInt(oracles.assets.USDC.medianPriceRaw || "0");
   const eurcPriceRaw = BigInt(oracles.assets.EURC.medianPriceRaw || "0");
@@ -601,8 +601,8 @@ export function PayPage() {
         tone: "success",
         title: "Oracle-Guarded USDC -> EURC Swap-and-Pay Settled",
         message: outEurc
-          ? `Delivered ${outEurc} real Circle EURC directly to supplier ${validated.target.slice(0, 8)}... after passing live 3-oracle price protection.`
-          : `Delivered real Circle EURC directly to supplier ${validated.target.slice(0, 8)}... via parity MeridianDeFiRouter.`,
+          ? `Delivered ${outEurc} official Circle Testnet EURC directly to supplier ${validated.target.slice(0, 8)}... after passing live 3-oracle price protection.`
+          : `Delivered official Circle Testnet EURC directly to supplier ${validated.target.slice(0, 8)}... via parity MeridianDeFiRouter.`,
         txHash: res.hash,
         explorerUrl: res.explorerUrl,
       });
@@ -988,8 +988,9 @@ export function PayPage() {
         <div className="min-w-0 space-y-5 lg:col-span-5">
           <Card title="Oracle price guard demo (#7021)">
             <p className="text-[13px] leading-relaxed text-muted">
-              Every swap is checked against three live price feeds. The public Testnet pool (~0.0003)
-              is a deliberate fail-closed <span className="mono-num font-medium text-ink">#7021</span>{" "}
+              Every swap is checked against three live Testnet oracle feeds. The public Testnet pool{" "}
+              {skewedPool ? `(~${skewedPool.spotRateEurcPerUsdc.toFixed(4)})` : "(skewed)"} is a
+              deliberate fail-closed <span className="mono-num font-medium text-ink">#7021</span>{" "}
               guard demo — the contract blocks the bad rate and zero USDC moves.
             </p>
 
@@ -1084,7 +1085,13 @@ export function PayPage() {
                         <AddressPill address={router} explorerUrl={contractExplorerUrl(router)} />
                       </DetailRow>
                     </div>
-                    <p className="mt-1.5 text-xs leading-relaxed text-subtle">{pool.oracleGuardReason}</p>
+                    <p className="mt-1.5 text-xs leading-relaxed text-subtle">
+                      {pool.role === "parity_seeded" && activeQuote
+                        ? activeQuote.passesGuard
+                          ? `Quoted ${typedAmountClean} USDC output (${activeQuote.amountOutFormatted} EURC, ${activeQuote.effectiveDeviationBps} bps vs oracle fair ${formatEurcPrecision(activeQuote.oracleFairOutEurc)}, price impact ${Math.round(activeQuote.priceImpactPct * 100)} bps) meets the ${slippageBps} bps OracleGuard floor (${activeQuote.oracleMinOutFormatted} EURC).`
+                          : `Quoted ${typedAmountClean} USDC output (${activeQuote.amountOutFormatted} EURC, ${activeQuote.effectiveDeviationBps} bps including AMM fee & ${Math.round(activeQuote.priceImpactPct * 100)} bps price impact) is below the ${slippageBps} bps OracleGuard floor (${activeQuote.oracleMinOutFormatted} EURC) — MeridianDeFiRouter will fail closed (#7021).`
+                        : pool.oracleGuardReason}
+                    </p>
                   </div>
                 ))}
                 <div className="divide-y divide-line border-t border-line">

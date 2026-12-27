@@ -196,6 +196,152 @@ export function createFundAccountCooldownMiddleware({ cooldownMs = 10_000 } = {}
   };
 }
 
+const STROOPS_PER_USDC = 10_000_000n;
+const DEFAULT_FAUCET_ACCOUNT_CAP_USDC = (() => {
+  const parsed = Number(process.env.MERIDIAN_FAUCET_ACCOUNT_CAP_USDC ?? 30);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 30;
+})();
+const DEFAULT_FAUCET_ACCOUNT_WINDOW_MS = (() => {
+  const parsed = Number(
+    process.env.MERIDIAN_FAUCET_ACCOUNT_WINDOW_MS ?? 60 * 60 * 1000
+  );
+  return Number.isFinite(parsed) && parsed >= 1000 ? parsed : 60 * 60 * 1000;
+})();
+
+function parseFaucetUsdcStroops(raw) {
+  const str = String(raw ?? "15").trim();
+  if (!/^\d+(\.\d{1,7})?$/.test(str)) return null;
+  const [whole, frac = ""] = str.split(".");
+  const stroops = BigInt(whole) * STROOPS_PER_USDC + BigInt(frac.padEnd(7, "0"));
+  return stroops > 0n ? stroops : null;
+}
+
+function formatUsdcTwoDp(stroops) {
+  const safe = stroops > 0n ? stroops : 0n;
+  return (Number(safe) / 1e7).toFixed(2);
+}
+
+/**
+ * Per-target-account rolling-window cumulative USDC cap for `/api/faucet/fund-account`
+ * (and its `/api/relayer/faucet/fund-account` alias).
+ * Default: 30 USDC per account per 60 minutes — enough for initial 15 USDC + 1 top-up
+ * (50+ full Golden Path tours), while blocking repeated rapid draining (e.g., 3x +15 USDC).
+ * Failed / non-2xx requests automatically roll back their reservation.
+ */
+export function createFundAccountBudgetMiddleware({
+  maxUsdcPerWindow = DEFAULT_FAUCET_ACCOUNT_CAP_USDC,
+  windowMs = DEFAULT_FAUCET_ACCOUNT_WINDOW_MS,
+  nowFn = () => Date.now(),
+} = {}) {
+  const capStroops = BigInt(Math.round(maxUsdcPerWindow * 1e7));
+  const grantsByTarget = new Map();
+
+  const cleanupTimer = setInterval(() => {
+    const now = nowFn();
+    for (const [target, list] of grantsByTarget.entries()) {
+      const fresh = list.filter((entry) => now - entry.ts < windowMs);
+      if (fresh.length > 0) {
+        grantsByTarget.set(target, fresh);
+      } else {
+        grantsByTarget.delete(target);
+      }
+    }
+  }, Math.max(Math.min(windowMs, 300_000), 30_000));
+  if (typeof cleanupTimer.unref === "function") {
+    cleanupTimer.unref();
+  }
+
+  return function fundAccountBudgetMiddleware(req, res, next) {
+    const body = req.body ?? {};
+    const rawTarget = body.smartAccountId ?? body.accountId ?? body.address;
+    const target = typeof rawTarget === "string" ? rawTarget.trim() : "";
+    if (!target) {
+      return next();
+    }
+
+    const rawAmount = body.usdcAmount ?? body.amountUsdc ?? body.amount ?? "15";
+    const reqStroops = parseFaucetUsdcStroops(rawAmount);
+    if (reqStroops === null) {
+      // Let handleFundAccount return HTTP 400 for malformed/non-positive amounts
+      return next();
+    }
+
+    const now = nowFn();
+    const activeEntries = (grantsByTarget.get(target) ?? []).filter(
+      (entry) => now - entry.ts < windowMs
+    );
+    const usedStroops = activeEntries.reduce((sum, entry) => sum + entry.stroops, 0n);
+
+    if (usedStroops + reqStroops > capStroops) {
+      if (activeEntries.length > 0) {
+        grantsByTarget.set(target, activeEntries);
+      } else {
+        grantsByTarget.delete(target);
+      }
+
+      const oldestTs = activeEntries[0]?.ts ?? now;
+      const retryAfterSec = Math.max(1, Math.ceil((oldestTs + windowMs - now) / 1000));
+      const remainingStroops = capStroops > usedStroops ? capStroops - usedStroops : 0n;
+      const usedLabel = formatUsdcTwoDp(usedStroops);
+      const remainingLabel = formatUsdcTwoDp(remainingStroops);
+      const retryLabel =
+        retryAfterSec >= 60
+          ? `${Math.ceil(retryAfterSec / 60)}m`
+          : `${retryAfterSec}s`;
+
+      res.setHeader("Retry-After", String(retryAfterSec));
+      res.setHeader("X-Faucet-Account-Cap-Usdc", String(maxUsdcPerWindow));
+      res.setHeader("X-Faucet-Account-Remaining-Usdc", remainingLabel);
+      return res.status(429).json({
+        success: false,
+        code: "FAUCET_ACCOUNT_CAP_EXCEEDED",
+        errorCode: "FAUCET_ACCOUNT_CAP_EXCEEDED",
+        error: `Per-account Testnet faucet cap reached (${maxUsdcPerWindow} USDC per ${Math.round(windowMs / 60_000)}m)`,
+        message:
+          usedStroops === 0n
+            ? `Requested ${formatUsdcTwoDp(reqStroops)} USDC exceeds the ${maxUsdcPerWindow} USDC per-account faucet cap.`
+            : `This Testnet account reached the ${maxUsdcPerWindow} USDC per-hour faucet cap (${usedLabel}/${maxUsdcPerWindow} USDC used; ${remainingLabel} USDC remaining). Retry in ${retryLabel} or create a new Testnet account.`,
+        data: {
+          code: "FAUCET_ACCOUNT_CAP_EXCEEDED",
+          capUsdc: maxUsdcPerWindow,
+          usedUsdc: usedLabel,
+          remainingUsdc: remainingLabel,
+          retryAfterSec,
+        },
+      });
+    }
+
+    const reservation = { ts: now, stroops: reqStroops };
+    activeEntries.push(reservation);
+    grantsByTarget.set(target, activeEntries);
+
+    const remainingAfter = capStroops - (usedStroops + reqStroops);
+    res.setHeader("X-Faucet-Account-Cap-Usdc", String(maxUsdcPerWindow));
+    res.setHeader("X-Faucet-Account-Remaining-Usdc", formatUsdcTwoDp(remainingAfter));
+
+    let released = false;
+    const rollbackIfFailed = () => {
+      if (released) return;
+      if (res.statusCode >= 400 || !res.writableEnded) {
+        released = true;
+        const curr = grantsByTarget.get(target);
+        if (!curr) return;
+        const nextList = curr.filter((entry) => entry !== reservation);
+        if (nextList.length > 0) {
+          grantsByTarget.set(target, nextList);
+        } else {
+          grantsByTarget.delete(target);
+        }
+      }
+    };
+
+    res.on("finish", rollbackIfFailed);
+    res.on("close", rollbackIfFailed);
+
+    return next();
+  };
+}
+
 export const faucetRateLimiter = createFaucetRateLimiter({
   windowMs: 60_000,
   maxRequests: 12,
@@ -203,6 +349,7 @@ export const faucetRateLimiter = createFaucetRateLimiter({
 export const fundAccountCooldown = createFundAccountCooldownMiddleware({
   cooldownMs: 10_000,
 });
+export const fundAccountBudget = createFundAccountBudgetMiddleware();
 
 function sendErrorResponse(res, err) {
   if (res.headersSent) {
@@ -320,6 +467,8 @@ export function createFaucetRouter({
   rateLimitMax,
   windowMs,
   cooldownMs,
+  accountCapUsdc,
+  accountWindowMs,
 } = {}) {
   const router = Router();
   const hasCustomLimit = rateLimitMax !== undefined || windowMs !== undefined;
@@ -333,10 +482,17 @@ export function createFaucetRouter({
     cooldownMs !== undefined
       ? createFundAccountCooldownMiddleware({ cooldownMs })
       : fundAccountCooldown;
+  const targetBudget =
+    accountCapUsdc !== undefined || accountWindowMs !== undefined
+      ? createFundAccountBudgetMiddleware({
+          maxUsdcPerWindow: accountCapUsdc ?? DEFAULT_FAUCET_ACCOUNT_CAP_USDC,
+          windowMs: accountWindowMs ?? DEFAULT_FAUCET_ACCOUNT_WINDOW_MS,
+        })
+      : fundAccountBudget;
 
   router.use(limiter);
 
-  router.post("/fund-account", targetCooldown, handleFundAccount);
+  router.post("/fund-account", targetCooldown, targetBudget, handleFundAccount);
   router.post("/pay-invoice", handlePayInvoice);
   router.post("/create-supplier", handleCreateSupplier);
 
@@ -356,6 +512,7 @@ export function createRelayerRouter({
   windowMs = 60_000,
   faucetLimiter = faucetRateLimiter,
   faucetFundCooldown = fundAccountCooldown,
+  faucetFundBudget = fundAccountBudget,
 } = {}) {
   const router = Router();
   const rateLimit = createIpRateLimiter({ windowMs, maxRequests: rateLimitMax });
@@ -387,8 +544,15 @@ export function createRelayerRouter({
     }
   });
 
-  // Faucet aliases under /api/relayer/faucet/* share the stricter faucetRateLimiter & per-target cooldown
-  router.post("/faucet/fund-account", faucetLimiter, faucetFundCooldown, handleFundAccount);
+  // Faucet aliases under /api/relayer/faucet/* share the stricter faucetRateLimiter,
+  // per-target cooldown, and per-account cumulative USDC cap
+  router.post(
+    "/faucet/fund-account",
+    faucetLimiter,
+    faucetFundCooldown,
+    faucetFundBudget,
+    handleFundAccount
+  );
   router.post("/faucet/pay-invoice", faucetLimiter, handlePayInvoice);
   router.post("/faucet/create-supplier", faucetLimiter, handleCreateSupplier);
 

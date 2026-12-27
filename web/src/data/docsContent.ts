@@ -361,7 +361,7 @@ export const API_ROUTES: DocApiRoute[] = [
     method: 'POST',
     path: '/api/faucet/fund-account',
     group: 'Zero-CAPTCHA Testnet Faucet',
-    summary: 'Funds a fresh Testnet G-account via Friendbot, swaps XLM -> real official Circle Testnet USDC on live Horizon SDEX (capped at 50 USDC), and transfers USDC to smartAccountId.',
+    summary: 'Transfers official Circle Testnet USDC from the pre-funded Testnet treasury (with Friendbot -> Horizon SDEX fallback) to smartAccountId. Protected by 10s per-account cooldown and a 30 USDC/hour per-account cumulative cap.',
     requestShape: '{ smartAccountId: "C...", usdcAmount?: "15" }',
     responseShape: '{ success: true, smartAccountId, usdcAmount, amountStroops, sdexSwapTx, transferTx, ledger, explorerUrls }',
   },
@@ -1028,7 +1028,7 @@ Example (Invoice #1003 on Smart Account CBXIY7BL...):
               },
               {
                 lead: 'Sponsor Anti-Spoofing, HTTP Security Headers, Rate Limits & Secret Scrubbing:',
-                text: 'Blocks transactions whose source is the server sponsor G-account; sends strict HTTP security headers on all responses (Content-Security-Policy with SHA-256 hashed inline script and no unsafe-inline in script-src, X-Frame-Options: DENY, X-Content-Type-Options: nosniff, Referrer-Policy, Permissions-Policy preserving WebAuthn); derives client IP from req.socket.remoteAddress (only enabling Express trust proxy when MERIDIAN_TRUST_PROXY is explicitly set, never trusting raw x-forwarded-for); enforces 120 req/min on relayer plus a stricter dedicated faucetRateLimiter (12 req/min per IP, 10s per-target-contract cooldown on /api/faucet/fund-account, optional MERIDIAN_FAUCET_TOKEN header gate); binds Vite dev/preview strictly to 127.0.0.1; restricts /api/x402/agent/pay to loopback /api/x402/paid/* with HTTP 400 rejection of raw secret fields; and scrubs TESTNET_DEPLOYER_SECRET / OZ_API_KEY from all logs and error responses.',
+                text: 'Blocks transactions whose source is the server sponsor G-account; sends strict HTTP security headers on all responses (Content-Security-Policy with SHA-256 hashed inline script and no unsafe-inline in script-src, X-Frame-Options: DENY, X-Content-Type-Options: nosniff, Referrer-Policy, Permissions-Policy preserving WebAuthn); derives client IP from req.socket.remoteAddress (only enabling Express trust proxy when MERIDIAN_TRUST_PROXY is explicitly set, never trusting raw x-forwarded-for); enforces 120 req/min on relayer plus a stricter dedicated faucetRateLimiter (12 req/min per IP, 10s per-target-contract cooldown and 30 USDC/hour per-account cumulative cap on /api/faucet/fund-account, optional MERIDIAN_FAUCET_TOKEN header gate); binds Vite dev/preview strictly to 127.0.0.1; restricts /api/x402/agent/pay to loopback /api/x402/paid/* with HTTP 400 rejection of raw secret fields; and scrubs TESTNET_DEPLOYER_SECRET / OZ_API_KEY from all logs and error responses.',
               },
             ],
           },
