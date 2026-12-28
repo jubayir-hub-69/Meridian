@@ -288,7 +288,7 @@ export const VERIFIED_CONTRACTS: DocContractSpec[] = [
 ];
 
 export const API_ROUTES: DocApiRoute[] = [
-  // Indexer & Proof (6)
+  // Indexer & Proof (7)
   {
     method: 'GET',
     path: '/api/health',
@@ -300,8 +300,15 @@ export const API_ROUTES: DocApiRoute[] = [
     method: 'GET',
     path: '/api/account/:contractId/summary',
     group: 'Indexer & Proof',
-    summary: 'Live Circle USDC, Circle EURC, and XLM balances (zero-fee RPC sim), OZ v0.8.0 Smart Account context rules/signers/policies, live XOXNO Lending positions + APY, and recentTransfers (live on-chain USDC/EURC SAC transfer events from Soroban RPC merged into Dashboard Activity).',
-    responseShape: '{ ok: true, data: { address, addressType, balances: { USDC, EURC, XLM }, smartAccount: { isSmartAccount, rules, hasPasskeySigner, hasPqRecoverySigner, hasAgentSessionRule }, yield: { activePosition, totalCollateralUsdc, xoxnoUsdcMarket }, recentTransfers: [{ txHash, direction, assetSymbol, amountFormatted, counterparty, muxedId, ledger, timestamp }] }, fetchedAt, ledger }',
+    summary: 'Live Circle USDC, Circle EURC, and XLM balances (zero-fee RPC sim with explicit available/readError status), OZ v0.8.0 Smart Account context rules/signers/policies (effective rule + policy expiry & sparse rule discovery), live XOXNO Lending positions + APY, and recentTransfers (live on-chain USDC/EURC SAC transfer events from Soroban RPC merged into Dashboard Activity).',
+    responseShape: '{ ok: true, data: { address, addressType, balances: { USDC, EURC, XLM }, smartAccount: { isSmartAccount, rules, rulesComplete, failedRuleReadCount, hasPasskeySigner, hasPqRecoverySigner, hasAgentSessionRule }, yield: { activePosition, totalCollateralUsdc, xoxnoUsdcMarket }, recentTransfers: [{ txHash, direction, assetSymbol, amountFormatted, counterparty, muxedId, ledger, timestamp }] }, fetchedAt, ledger }',
+  },
+  {
+    method: 'GET',
+    path: '/api/account/:contractId/rules/:ruleId',
+    group: 'Indexer & Proof',
+    summary: 'Direct on-chain get_context_rule(ruleId) lookup distinguishing confirmed present rules, confirmed contract not-found absence, and RPC/network uncertainty (used to confirm rule removal without clearing local keys on timeouts).',
+    responseShape: '{ ok: true, data: { status: "present" | "absent" | "unknown", exists: true | false | null, ruleId, rule?, error? }, fetchedAt, ledger }',
   },
   {
     method: 'GET',
@@ -542,7 +549,7 @@ export const DOC_CHAPTERS: DocChapter[] = [
             id: 'architecture-topology',
             title: 'Meridian Full-Stack Protocol 30 Architecture',
             summary:
-              'Interactive 3-tier system topology connecting the React 19 browser signer, 17-route Express backend, canonical OpenZeppelin v0.8.0 Smart Account, and all 5 deployed Stellar Protocol 30 contracts.',
+              'Interactive 3-tier system topology connecting the React 19 browser signer, 18-route Express backend, canonical OpenZeppelin v0.8.0 Smart Account, and all 5 deployed Stellar Protocol 30 contracts.',
           },
         ],
       },
@@ -983,17 +990,17 @@ Example (Invoice #1003 on Smart Account CBXIY7BL...):
     title: 'Backend & Live x402 API Reference',
     shortTitle: 'Backend & x402 API',
     summary:
-      'Complete specification of all 17 core API routes (+ 3 /api/relayer/faucet/* compatibility aliases), the 15-contract allowlisted gasless relayer security model, and the zero-secret browser-signed x402 v2 payment negotiation flow.',
+      'Complete specification of all 18 core API routes (+ 3 /api/relayer/faucet/* compatibility aliases), the 15-contract allowlisted gasless relayer security model, and the zero-secret browser-signed x402 v2 payment negotiation flow.',
     keywords: ['api', 'express', 'routes', 'relayer', 'allowlist', 'x402', '402', 'prepare', 'PAYMENT-SIGNATURE', 'PAYMENT-RESPONSE'],
     subsections: [
       {
         id: 'api-routes-catalog',
-        title: '17 Core API Routes (+ 3 /api/relayer/faucet/* Compatibility Aliases)',
-        keywords: ['health', 'summary', 'invoices', 'oracles', 'agents', 'proof', 'relayer', 'faucet', 'prepare', 'fx-brief', 'yield-brief'],
+        title: '18 Core API Routes (+ 3 /api/relayer/faucet/* Compatibility Aliases)',
+        keywords: ['health', 'summary', 'rules', 'invoices', 'oracles', 'agents', 'proof', 'relayer', 'faucet', 'prepare', 'fx-brief', 'yield-brief'],
         blocks: [
           {
             type: 'paragraph',
-            text: 'The Meridian backend (server/index.mjs, default port 4020 — proxied at /api from Vite on http://localhost:3000 in dev, or serving web/dist + API together on http://localhost:4020 via npm start) exposes 17 core API routes (6 Indexer/Proof + 3 Relayer + 3 Faucet + 5 x402 including POST /api/x402/agent/prepare) plus 3 /api/relayer/faucet/* compatibility aliases (20 total mounted routes). Read endpoints return { ok: true, data, fetchedAt, ledger } on success and sanitized { ok: false, error, code } errors with zero secret leakage.',
+            text: 'The Meridian backend (server/index.mjs, default port 4020 — proxied at /api from Vite on http://localhost:3000 in dev, or serving web/dist + API together on http://localhost:4020 via npm start) exposes 18 core API routes (7 Indexer/Proof including GET /api/account/:contractId/rules/:ruleId + 3 Relayer + 3 Faucet + 5 x402 including POST /api/x402/agent/prepare) plus 3 /api/relayer/faucet/* compatibility aliases (21 total mounted routes). Read endpoints return { ok: true, data, fetchedAt, ledger } on success and sanitized { ok: false, error, code } errors with zero secret leakage.',
           },
           { type: 'apiRoutes' },
         ],
@@ -1190,7 +1197,7 @@ npm run dev
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# Backend JS unit tests (security headers, CSP, WASM verification, relayer & x402 guards)
+# Backend & regression JS unit tests (105 offline tests: security headers, CSP, WASM verification, relayer, x402, indexer & UI state guards)
 npm test
 
 # Phase 1 E2E: ML-DSA-65 PQ transfer + Zero-Event MeridianAgentPolicy + #4019/#4017/#4009 proofs

@@ -41,10 +41,10 @@ Meridian unifies all of this behind **one canonical OpenZeppelin v0.8.0 Smart Ac
 
 | Criterion | Weight | How Meridian Delivers (Verified Live on Testnet) |
 |---|---|---|
-| **Working Product** | **30%** | Live hosted product at [`meridian-stellar.onrender.com`](https://meridian-stellar.onrender.com/) (zero-setup **2-Minute Golden Path at `/tour`** executing all 7 on-chain proofs live): **5** Protocol 30 Soroban contract crates deployed as **6** Testnet instances (published under `unverified/`), Express backend with 17 core API routes (+ 3 `/api/relayer/faucet/*` aliases), dual-mode gasless relayer, live RPC/Horizon/XOXNO indexer, live x402 paid API server, zero-CAPTCHA Friendbot→SDEX Circle USDC faucet, and responsive React 19 UI. |
+| **Working Product** | **30%** | Live hosted product at [`meridian-stellar.onrender.com`](https://meridian-stellar.onrender.com/) (zero-setup **2-Minute Golden Path at `/tour`** executing all 7 on-chain proofs live): **5** Protocol 30 Soroban contract crates deployed as **6** Testnet instances (published under `unverified/`), Express backend with 18 core API routes (+ 3 `/api/relayer/faucet/*` aliases), dual-mode gasless relayer, live RPC/Horizon/XOXNO indexer, live x402 paid API server, zero-CAPTCHA Friendbot→SDEX Circle USDC faucet, and responsive React 19 UI. |
 | **Innovation** | **25%** | Four Protocol 30 engineering breakthroughs: (1) **Zero-event `MeridianAgentPolicy`** solving `@x402/stellar`'s strict single-event facilitator rejection of stock OZ `SpendingLimitPolicy` & CAP-71; (2) **Protocol 30 CAP-84 `MuxedContract` (`W...`)** constructed on-chain via XDR + live RPC `to_muxed_id` reconciliation; (3) **3-Oracle Fail-Closed Guard** (`USDC/XLM`: Reflector CEX + RedStone + Chainlink Proxy; `EURC`: Reflector CEX + Reflector FX + Chainlink Proxy) refusing skewed Testnet AMM pools (`#7021`); (4) **Protocol 30 CAP-87 FIPS-204 ML-DSA-65** Smart Account recovery verifying `3,309-byte` signatures (`5,261-byte` `sigData` incl. `1,952-byte` pubkey) via `32-byte` `sha256(pk)` commitment (`#4100–#4102`). |
 | **Market Fit** | **25%** | Built for real cross-border freelancers and internet-native SMBs billing in Circle USDC and paying suppliers in Circle EURC: zero XLM gas required, instant Gasless Testnet Ed25519 onboarding + optional WebAuthn Passkey Smart Account (non-displacing via Account Switcher), clean 4-verb UX (`Receive / Grow / Pay / Agents`), scannable SEP-7 invoices, and plain-language screens paired with verifiable on-chain proofs. |
-| **Code Quality** | **20%** | Clean **5**-crate Rust workspace on `soroban-sdk 30.0.0` (baseline `89/89` passing in `cargo test --workspace` and `0` warnings in `cargo clippy --workspace --all-targets -- -D warnings`, enforced by GitHub Actions CI alongside JS backend unit tests `npm test`), immutable non-custodial zero-admin routing in `MeridianDeFiRouter`, **15**-contract relayer allowlist (**6** Meridian instances + **9** external Testnet contracts) + OZ WASM verification, strict HTTP security headers & CSP, zero-secret browser x402 signing, SEP-58 reproducible source archive, and comprehensive in-app `/docs`. |
+| **Code Quality** | **20%** | Clean **5**-crate Rust workspace on `soroban-sdk 30.0.0` (baseline `89/89` passing in `cargo test --workspace` and `0` warnings in `cargo clippy --workspace --all-targets -- -D warnings`, enforced by GitHub Actions CI alongside `105/105` offline JS backend/regression unit tests via `npm test`), immutable non-custodial zero-admin routing in `MeridianDeFiRouter`, **15**-contract relayer allowlist (**6** Meridian instances + **9** external Testnet contracts) + OZ WASM verification, strict HTTP security headers & CSP, zero-secret browser x402 signing, SEP-58 reproducible source archive, and comprehensive in-app `/docs`. |
 
 ---
 
@@ -68,7 +68,7 @@ Meridian unifies all of this behind **one canonical OpenZeppelin v0.8.0 Smart Ac
                                           |  zero-secret x402 AuthEntry signing)
                                           v
 +-----------------------------------------------------------------------------------+
-|  Meridian Unified Express Backend (server/index.mjs — 17 core API routes          |
+|  Meridian Unified Express Backend (server/index.mjs — 18 core API routes          |
 |  + 3 /api/relayer/faucet/* compatibility aliases; default port :4020)           |
 |  - Gasless Relayer (/api/relayer*): 15-contract allowlist (6 Meridian + 9 ext.)   |
 |    + OZ Smart Account WASM check | Primary: OZ Channels | Fallback: Server Sponsor|
@@ -171,7 +171,9 @@ npm run verify:wasm
 
 ## Verified Live Stellar Testnet Proofs
 
-Every MVP claim executes **real Stellar Testnet on-chain settlement** verifiable directly on Stellar Expert. Simulated/seeded Testnet counterparties used to make single-user Testnet evaluation frictionless — specifically the remote client invoice payer, treasury faucet, supplier keeper, seeded parity AMM pool, and browser `localStorage` session key — are explicitly disclosed below and throughout the app.
+Every MVP claim executes **real Stellar Testnet on-chain settlement** verifiable directly on Stellar Testnet. Simulated/seeded Testnet counterparties used to make single-user Testnet evaluation frictionless — specifically the remote client invoice payer, treasury faucet, supplier keeper, seeded parity AMM pool, and browser `localStorage` session key — are explicitly disclosed below and throughout the app.
+
+> **Explorer note:** Stellar Expert Testnet occasionally shows a false `"Contract/Transaction not found"` message in browsers when `api.stellar.expert` returns a rate-limit (`429`) response with duplicate CORS headers. Every transaction hash below can also be verified directly against Stellar's official Testnet Horizon API at `https://horizon-testnet.stellar.org/transactions/<TX_HASH>` (for example, the Protocol 30 ML-DSA-65 transfer: [`fdd03545...bd90` on Horizon](https://horizon-testnet.stellar.org/transactions/fdd035459f0987253f935a5fdc2a45b38a97612c828e0803a768b025e40bbd90)), and all 6 contracts can be verified directly against live `soroban-testnet.stellar.org` via `/proof` or `npm run verify:wasm:build`.
 
 ### Phase 1 — Post-Quantum ML-DSA-65 Recovery & Zero-Event Agent Policy
 Baseline OZ v0.8.0 Smart Account: [`CDORIYOAIPZIN5NCKCXQQ7SI7PGKKBYHFLF4KHT2O4YIMBPA62PMSPY6`](https://stellar.expert/explorer/testnet/contract/CDORIYOAIPZIN5NCKCXQQ7SI7PGKKBYHFLF4KHT2O4YIMBPA62PMSPY6)
@@ -296,7 +298,7 @@ Requires **Rust stable** (`wasm32v1-none` + `clippy`) and optionally **`stellar-
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
-# 2. Verify backend JS unit tests, TypeScript types & production bundle (served together on http://localhost:4020)
+# 2. Verify JS backend & regression unit tests (105 passing offline), TypeScript types & production bundle (served together on http://localhost:4020)
 npm test
 npm run web:typecheck
 npm run web:build
@@ -322,7 +324,7 @@ npm run pool:topup
 
 ### Original Work Built for Full Orbit
 - **5 Custom Protocol 30 Soroban Contract Crates (`contracts/`, deployed as 6 Testnet instances):** `MeridianMlDsaVerifier`, `MeridianAgentPolicy`, `InvoiceRouter`, `OracleGuard`, `MeridianDeFiRouter` (deployed twice: Yield/Public Skewed `#7021` Demo Router + Parity Swap Router) + unit/integration test suite (verify with `cargo test --workspace`) + live Testnet deployment & `unverified/` Stellar Registry publication.
-- **Unified Phase 3 Express Backend (`server/`):** 17 core API routes (+ 3 `/api/relayer/faucet/*` compatibility aliases) including dual-mode 15-contract-allowlisted gasless relayer, live Soroban RPC / Horizon / XOXNO indexer with CAP-84 `to_muxed_id` event scanning, live `@x402/express` paid intelligence routes, zero-secret browser-signed x402 settlement flow, and zero-CAPTCHA Friendbot→SDEX Circle USDC Testnet faucet.
+- **Unified Phase 3 Express Backend (`server/`):** 18 core API routes (+ 3 `/api/relayer/faucet/*` compatibility aliases) including dual-mode 15-contract-allowlisted gasless relayer, live Soroban RPC / Horizon / XOXNO indexer with CAP-84 `to_muxed_id` event scanning and direct rule-presence lookup (`GET /api/account/:contractId/rules/:ruleId`), live `@x402/express` paid intelligence routes, zero-secret browser-signed x402 settlement flow, and zero-CAPTCHA Friendbot→SDEX Circle USDC Testnet faucet.
 - **Responsive Fintech Frontend & In-App Docs (`web/`):** 9 routes (`/`, `/tour`, `/invoices`, `/grow`, `/pay`, `/agents`, `/recovery`, `/proof`, `/docs`) with browser-side OZ v0.8.0 `AuthPayload` signing, zero-secret browser x402 AuthEntry signing, multi-account switcher, optional WebAuthn Passkey + default Gasless Testnet Ed25519 Smart Account flows, FIPS-204 ML-DSA-65 keygen/signing, and interactive 7-step live Testnet Tour.
 - **Live Testnet Verification Suites & CI (`scripts/`, `.github/workflows/ci.yml`):** Automated Phase 1/2/3 live Testnet E2E scripts, `JUDGE.md`, and live GitHub Actions CI.
 
@@ -365,7 +367,7 @@ Reviewers can independently verify every code-level claim locally without trusti
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
-# 2. Verify backend JS unit tests, web TypeScript strict build & production bundle
+# 2. Verify JS backend & regression unit tests (105 tests), web TypeScript strict build & production bundle
 npm test
 npm run web:typecheck
 npm run web:build

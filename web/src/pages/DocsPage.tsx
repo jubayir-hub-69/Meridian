@@ -1111,7 +1111,7 @@ export function DocsPage() {
                 Complete specification for all 5 custom Protocol 30 contracts (6 deployed instances,{" "}
                 <code className="mono-num text-xs">unverified/</code> registry), interactive
                 architecture diagrams, contract-scoped error codes (
-                <code className="mono-num text-xs">#4001–#7022</code>), 17 core API routes (+ 3
+                <code className="mono-num text-xs">#4001–#7022</code>), 18 core API routes (+ 3
                 faucet aliases), and honest MVP boundaries.
               </p>
             </div>

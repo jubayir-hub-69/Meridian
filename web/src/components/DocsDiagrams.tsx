@@ -90,14 +90,14 @@ const TOPOLOGY_NODES = {
   web: {
     label: "React 19 Web App (Vite :3000 / Prod :4020)",
     detail:
-      "Default Gasless Testnet Ed25519 Smart Account (localStorage) + Optional WebAuthn Passkey (smart-account-kit@0.11.1) + Browser FIPS-204 ML-DSA-65 + Zero-Secret x402 AuthEntry Signing. Optional Varial extension is detection/read-only.",
+      "Default Gasless Testnet Ed25519 Smart Account (localStorage) + Optional WebAuthn Passkey (smart-account-kit@0.11.1) + Browser FIPS-204 ML-DSA-65 + Zero-Secret x402 AuthEntry Signing.",
     id: "9 Routes · Zero Secrets Sent",
   },
   backend: {
     label: "Unified Express Backend (server/index.mjs · :4020)",
     detail:
-      "17 core API routes (+ 3 /api/relayer/faucet/* aliases): 15-contract allowlisted gasless relayer (OZ Channels + local sponsor fallback), live RPC/Horizon/XOXNO/CAP-84 indexer, @x402/express paid routes, and zero-CAPTCHA Friendbot→SDEX Circle USDC faucet.",
-    id: "17 Core Routes + 3 Aliases",
+      "18 core API routes (+ 3 /api/relayer/faucet/* aliases): 15-contract allowlisted gasless relayer (OZ Channels + local sponsor fallback), live RPC/Horizon/XOXNO/CAP-84 indexer + direct rule lookup, @x402/express paid routes, and zero-CAPTCHA Friendbot→SDEX Circle USDC faucet.",
+    id: "18 Core Routes + 3 Aliases",
   },
   sa: {
     label: "Canonical OpenZeppelin v0.8.0 Smart Account (0 XLM)",
@@ -323,7 +323,7 @@ function ArchitectureTopologyDiagram() {
             />
             <circle cx="116" cy="148" r="5" fill="#10B981" className="meridian-pulse-node" />
             <text x="130" y="152" fontSize="14" fontWeight="700" fill="currentColor">
-              Express Backend · 17 Core API Routes (+ 3 Faucet Aliases)
+              Express Backend · 18 Core API Routes (+ 3 Faucet Aliases)
             </text>
             <text x="130" y="174" fontSize="11.5" fill="currentColor" opacity="0.72">
               15-Contract Allowlist Relayer · Live RPC/XOXNO/CAP-84 Indexer · @x402/express · Zero-CAPTCHA Faucet

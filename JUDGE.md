@@ -30,7 +30,7 @@ Open **[`https://meridian-stellar.onrender.com/tour`](https://meridian-stellar.o
 
 - **[`https://meridian-stellar.onrender.com/proof`](https://meridian-stellar.onrender.com/proof):** Live Soroban RPC contract ledger inspection, SEP-58 archive metadata, Honest Status Matrix, and baseline proofs.
   - **Honest Registry & Docker Note:** Contracts are self-published under `unverified/meridian-*` on Stellar Registry (unaudited). Because the hosted Render Docker image omits `contracts/` and `target/`, live `/proof` honestly displays **`On-chain (manifest matched · local build not compared)`**. Running locally with compiled `.wasm` artifacts (Option B) or in GitHub Actions CI compares local `.wasm` SHA-256 bytes directly against on-chain hashes (**`Matched local build`**).
-- **[`https://meridian-stellar.onrender.com/docs`](https://meridian-stellar.onrender.com/docs):** Standalone 7-chapter engineering docs with interactive architecture diagrams, search, contract-scoped error-code tables (`#4001–#7022`), all 17 core API routes, and honest MVP boundaries.
+- **[`https://meridian-stellar.onrender.com/docs`](https://meridian-stellar.onrender.com/docs):** Standalone 7-chapter engineering docs with interactive architecture diagrams, search, contract-scoped error-code tables (`#4001–#7022`), all 18 core API routes, and honest MVP boundaries.
 
 ### Contract Counts Reconciliation (`5` Crates · `6` Deployed Instances · `15`-Contract Relayer Allowlist)
 
@@ -70,7 +70,7 @@ Requires **Rust stable** (`wasm32v1-none` + `clippy`) and optionally **`stellar-
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# 2. Backend JS unit tests, Web TypeScript typecheck & production Vite bundle
+# 2. Backend & regression JS unit tests (105 passed offline), Web TypeScript typecheck & production Vite bundle
 npm test
 npm run web:typecheck
 npm run web:build
@@ -112,6 +112,7 @@ npm run e2e:phase3   # Full Express server + Relayer 403 check + Live x402 settl
 ### Headline Live Finalized Transactions *(Fixed Phase 1–3 Historical Baseline Runs)*
 
 > *Note:* The amounts below (`1.00 USDC` ML-DSA transfer, `5.45 USDC` XOXNO supply, etc.) are from the fixed Phase 1–3 CLI baseline proofs. Interactive Golden Path runs at `/tour` use smaller Testnet amounts (`0.20` invoice, `0.01` swap, `$0.01` x402, `0.50` ML-DSA).
+> *Explorer note:* Stellar Expert Testnet occasionally shows a false `"Contract/Transaction not found"` error in browsers when `api.stellar.expert` returns a rate-limit (`429`) response with duplicate CORS headers. Every transaction below can also be verified directly on Stellar's official Testnet Horizon API at `https://horizon-testnet.stellar.org/transactions/<TX_HASH>` (e.g., [`fdd03545...bd90` on Horizon](https://horizon-testnet.stellar.org/transactions/fdd035459f0987253f935a5fdc2a45b38a97612c828e0803a768b025e40bbd90)).
 
 | Verification Target | Proof Summary | Stellar Expert Tx |
 |---|---|---|
