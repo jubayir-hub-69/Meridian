@@ -34,6 +34,11 @@ import {
   truncateMiddle,
 } from "../components/UiPrimitives";
 import { ACTIVITY_ICONS } from "../components/activityIcons";
+import {
+  classifyBalanceDisplay,
+  isActiveAccountMatch,
+  isBalanceUnavailable,
+} from "../lib/accountGuards";
 import { accountExplorerUrl, isWebAuthnSupported } from "../lib/stellar";
 
 const PAGE_SIZE = 8;
@@ -236,18 +241,22 @@ export function DashboardPage() {
   };
 
   const handleFundMore = async () => {
+    const targetAccountId = activeAccount?.contractId ?? null;
     setActionError(null);
     setActionSuccess(null);
     try {
       const res = await fundActiveAccount("15");
-      noticeAccountRef.current = activeAccount?.contractId ?? null;
-      setActionSuccess(
-        `Funded +${res.usdcAmount} real Circle Testnet USDC into your Smart Account.`
-      );
+      if (isActiveAccountMatch(noticeAccountRef.current, targetAccountId)) {
+        setActionSuccess(
+          `Funded +${res.usdcAmount} real Circle Testnet USDC into your Smart Account.`
+        );
+      }
     } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : "Failed to fund Circle USDC"
-      );
+      if (isActiveAccountMatch(noticeAccountRef.current, targetAccountId)) {
+        setActionError(
+          err instanceof Error ? err.message : "Failed to fund Circle USDC"
+        );
+      }
     }
   };
 
@@ -339,6 +348,10 @@ export function DashboardPage() {
   const usdc = summary?.balances.USDC;
   const eurc = summary?.balances.EURC;
   const xlm = summary?.balances.XLM;
+  const usdcDisplay = classifyBalanceDisplay(usdc);
+  const usdcUnavailable = isBalanceUnavailable(usdc);
+  const eurcUnavailable = isBalanceUnavailable(eurc);
+  const xlmUnavailable = isBalanceUnavailable(xlm);
   const smartAccount = summary?.smartAccount;
   const yieldInfo = summary?.yield;
   const market = yieldInfo?.xoxnoUsdcMarket;
@@ -471,18 +484,68 @@ export function DashboardPage() {
                     <Skeleton className="h-12 w-52 rounded-xl sm:h-14" />
                     <Skeleton className="h-4 w-28" />
                   </div>
+                ) : usdcUnavailable ? (
+                  <div role="status" className="mt-2 space-y-2">
+                    <p className="text-2xl leading-tight font-semibold tracking-[-0.02em] text-warn sm:text-3xl">
+                      Balance unavailable
+                    </p>
+                    <p className="text-xs leading-relaxed text-subtle">
+                      Couldn&apos;t read live USDC balance from Stellar Testnet RPC
+                      {usdcDisplay.status === "unavailable" && usdcDisplay.readError
+                        ? ` (${usdcDisplay.readError})`
+                        : ""}
+                      . Retry to load your real balance.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        loading={summaryLoading}
+                        icon={<RefreshCw className="h-3.5 w-3.5" />}
+                        onClick={() => void refreshSummary()}
+                      >
+                        Retry balance read
+                      </Button>
+                      <span className="text-xs text-subtle">
+                        {eurcUnavailable ? (
+                          "EURC balance unavailable"
+                        ) : eurc ? (
+                          <>
+                            <AnimatedNumber value={eurc.amount} /> EURC
+                          </>
+                        ) : null}
+                        {!xlmUnavailable && xlm && xlm.amount > 0 ? (
+                          <> · {xlm.amount.toFixed(2)} XLM</>
+                        ) : null}
+                      </span>
+                    </div>
+                  </div>
                 ) : (
                   <>
                     <p className="mt-1 text-[44px] leading-none font-semibold tracking-[-0.04em] text-ink sm:text-[56px]">
                       {usdc ? <AnimatedNumber value={usdc.amount} /> : "—"}
                     </p>
-                    <p className="mt-2 text-sm text-subtle">
-                      {eurc ? (
+                    <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-subtle">
+                      {eurcUnavailable ? (
                         <>
-                          <AnimatedNumber value={eurc.amount} /> EURC
+                          <span className="text-warn">EURC balance unavailable</span>
+                          <button
+                            type="button"
+                            disabled={summaryLoading}
+                            onClick={() => void refreshSummary()}
+                            className="link text-xs"
+                          >
+                            Retry
+                          </button>
                         </>
+                      ) : eurc ? (
+                        <span>
+                          <AnimatedNumber value={eurc.amount} /> EURC
+                        </span>
                       ) : null}
-                      {xlm && xlm.amount > 0 ? <> · {xlm.amount.toFixed(2)} XLM</> : null}
+                      {!xlmUnavailable && xlm && xlm.amount > 0 ? (
+                        <span>· {xlm.amount.toFixed(2)} XLM</span>
+                      ) : null}
                     </p>
                   </>
                 )}

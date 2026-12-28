@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import {
   fetchAgentPolicy,
+  fetchHealth,
   fetchX402Info,
   type AgentPolicyData,
   type X402AgentPayResponse,
@@ -30,10 +31,21 @@ import {
   buildUnrevokeAgentPolicyCall,
   buildUpdateAgentPolicyCall,
   contractExplorerUrl,
+  createRpcServer,
   executeBrowserSignedX402Pay,
   generateAgentSessionKeypair,
   toStroops,
 } from "../lib/stellar";
+import {
+  computeEditExpiryState,
+  evaluateX402EndpointEligibility,
+  extractRuleIdFromReturnValue,
+  findAgentRuleIdBySignerKey,
+  isSameAccount,
+  resolveEditPolicyExpiryLedger,
+  resolveFreshBaseLedger,
+  shouldApplyScopedResponse,
+} from "../lib/pageGuards";
 import { useMeridian } from "../context/MeridianContext";
 import {
   ActionToast,
@@ -56,19 +68,6 @@ import {
   cx,
   type ActionNotice,
 } from "../components/UiPrimitives";
-
-function extractRuleIdFromReturnValue(val: unknown): number | null {
-  if (typeof val === "number" && Number.isInteger(val) && val >= 0) return val;
-  if (typeof val === "bigint" && val >= 0n) return Number(val);
-  if (val && typeof val === "object" && "id" in val) {
-    const rawId = (val as { id: unknown }).id;
-    if (typeof rawId === "number" && Number.isInteger(rawId) && rawId >= 0) {
-      return rawId;
-    }
-    if (typeof rawId === "bigint" && rawId >= 0n) return Number(rawId);
-  }
-  return null;
-}
 
 function formatUnixTimestamp(ts: number): string {
   if (!ts || ts <= 0) return "—";
@@ -98,7 +97,7 @@ export function AgentsPage() {
     summaryLedger,
     accountActionBusy,
     createFreshAccount,
-    updateActiveAccount,
+    updateAccountById,
     getAgentSessionForRule,
     removeAgentSessionForRule,
     executeSmartAccountCall,
@@ -169,6 +168,9 @@ export function AgentsPage() {
   } | null>(null);
 
   const [notice, setNotice] = useState<ActionNotice | null>(null);
+  const activeAccountIdRef = useRef<string | null>(activeAccount?.contractId ?? null);
+  activeAccountIdRef.current = activeAccount?.contractId ?? null;
+  const allReceiptsReqSeqRef = useRef<number>(0);
   const noticeAccountRef = useRef<string | null>(activeAccount?.contractId ?? null);
 
   const loadX402Info = useCallback(async (refresh = false) => {
@@ -196,6 +198,7 @@ export function AgentsPage() {
   // Clear stale policy, notice, receipts, edit forms & selection immediately whenever the active account changes
   useEffect(() => {
     policyReqSeqRef.current += 1;
+    allReceiptsReqSeqRef.current += 1;
     const currId = activeAccount?.contractId ?? null;
     if (noticeAccountRef.current !== currId) {
       setNotice(null);
@@ -204,14 +207,21 @@ export function AgentsPage() {
     setSelectedRuleId(activeAccount?.agentSession?.ruleId ?? null);
     setPolicy(null);
     setPolicyError(null);
+    setPolicyLoading(false);
     setLastX402Result(null);
     setReceiptsScope("selected");
     setAllRulesReceipts([]);
+    setAllReceiptsLoading(false);
     setRecentlyRemovedRuleIds([]);
     setJustCreatedRuleId(null);
     setEditingLimits(false);
     setConfirmRemoveRule(false);
     setRemovePreviousRule(false);
+    setInstalling(false);
+    setUpdatingPolicy(false);
+    setRemovingRule(false);
+    setTogglingRevoke(false);
+    setRunningSlug(null);
   }, [activeAccount?.contractId]);
 
   // Close inline Edit/Remove drawers when switching selected rule
@@ -333,40 +343,68 @@ export function AgentsPage() {
 
   const loadAgentPolicy = useCallback(
     async (contractIdOverride?: string, ruleIdOverride?: number | null) => {
-      const saId = contractIdOverride ?? activeAccount?.contractId;
+      const saId =
+        contractIdOverride ?? activeAccountIdRef.current ?? activeAccount?.contractId;
       const rId =
         ruleIdOverride !== undefined ? ruleIdOverride : selectedRuleId;
       const reqSeq = ++policyReqSeqRef.current;
 
       if (!saId || rId === null) {
-        setPolicy(null);
-        setPolicyError(null);
-        setPolicyLoading(false);
+        if (!saId || isSameAccount(saId, activeAccountIdRef.current)) {
+          setPolicy(null);
+          setPolicyError(null);
+          setPolicyLoading(false);
+        }
         return null;
       }
 
-      setPolicy((prev) => (prev && prev.ruleId === rId ? prev : null));
-      setPolicyLoading(true);
-      setPolicyError(null);
+      if (isSameAccount(saId, activeAccountIdRef.current)) {
+        setPolicy((prev) =>
+          prev && prev.ruleId === rId && prev.smartAccountId === saId ? prev : null
+        );
+        setPolicyLoading(true);
+        setPolicyError(null);
+      }
+
       try {
         const res = await fetchAgentPolicy(saId, rId);
-        if (policyReqSeqRef.current !== reqSeq) {
+        if (
+          !shouldApplyScopedResponse({
+            requestSeq: reqSeq,
+            latestSeq: policyReqSeqRef.current,
+            targetAccountId: saId,
+            activeAccountId: activeAccountIdRef.current,
+          })
+        ) {
           return res.data;
         }
         setPolicy(res.data);
         return res.data;
       } catch (err) {
-        if (policyReqSeqRef.current !== reqSeq) {
-          return null;
+        if (
+          shouldApplyScopedResponse({
+            requestSeq: reqSeq,
+            latestSeq: policyReqSeqRef.current,
+            targetAccountId: saId,
+            activeAccountId: activeAccountIdRef.current,
+          })
+        ) {
+          setPolicyError(
+            err instanceof Error
+              ? err.message
+              : "Failed to read MeridianAgentPolicy telemetry"
+          );
         }
-        setPolicyError(
-          err instanceof Error
-            ? err.message
-            : "Failed to read MeridianAgentPolicy telemetry"
-        );
         return null;
       } finally {
-        if (policyReqSeqRef.current === reqSeq) {
+        if (
+          shouldApplyScopedResponse({
+            requestSeq: reqSeq,
+            latestSeq: policyReqSeqRef.current,
+            targetAccountId: saId,
+            activeAccountId: activeAccountIdRef.current,
+          })
+        ) {
           setPolicyLoading(false);
         }
       }
@@ -381,6 +419,7 @@ export function AgentsPage() {
   // Load merged on-chain receipts across all agent rules when user selects "All Rules"
   const loadAllRulesReceipts = useCallback(async () => {
     const saId = activeAccount?.contractId;
+    const reqSeq = ++allReceiptsReqSeqRef.current;
     if (!saId || availableAgentRules.length === 0) {
       setAllRulesReceipts([]);
       return;
@@ -413,6 +452,17 @@ export function AgentsPage() {
         }
       }
 
+      if (
+        !shouldApplyScopedResponse({
+          requestSeq: reqSeq,
+          latestSeq: allReceiptsReqSeqRef.current,
+          targetAccountId: saId,
+          activeAccountId: activeAccountIdRef.current,
+        })
+      ) {
+        return;
+      }
+
       const merged: Array<{
         ruleId: number;
         seq: number;
@@ -443,7 +493,16 @@ export function AgentsPage() {
       merged.sort((a, b) => b.ledger - a.ledger || b.ruleId - a.ruleId || b.seq - a.seq);
       setAllRulesReceipts(merged);
     } finally {
-      setAllReceiptsLoading(false);
+      if (
+        shouldApplyScopedResponse({
+          requestSeq: reqSeq,
+          latestSeq: allReceiptsReqSeqRef.current,
+          targetAccountId: saId,
+          activeAccountId: activeAccountIdRef.current,
+        })
+      ) {
+        setAllReceiptsLoading(false);
+      }
     }
   }, [activeAccount?.contractId, availableAgentRules, summary?.smartAccount.agentSessionRules]);
 
@@ -521,6 +580,7 @@ export function AgentsPage() {
       return;
     }
 
+    const targetAccountId = activeAccount.contractId;
     const ruleIdToRemoveAfter = removePreviousRule ? previousActiveRuleId : null;
 
     setInstalling(true);
@@ -528,17 +588,17 @@ export function AgentsPage() {
     setLastX402Result(null);
 
     try {
-      const prevMaxRuleId = availableAgentRules.reduce(
-        (max, id) => (id > max ? id : max),
-        -1
-      );
       const sessionKp = generateAgentSessionKeypair();
-      const baseLedger = summaryLedger ?? healthLedger ?? 6_400_000;
+      const baseLedger = await resolveFreshBaseLedger({
+        getLatestLedger: () => createRpcServer(contracts).getLatestLedger(),
+        fetchHealthLedger: () => fetchHealth(),
+        fallbackLedgers: [summaryLedger, healthLedger],
+      });
       const validUntilLedger = baseLedger + lifetime;
 
       const call = buildAddContextRuleTx({
         mode: "agent",
-        smartAccountId: activeAccount.contractId,
+        smartAccountId: targetAccountId,
         agentPublicKey: sessionKp.publicKey,
         allowedMerchants: [targetMerchant],
         maxPerTxStroops,
@@ -560,34 +620,46 @@ export function AgentsPage() {
       });
 
       let assignedRuleId = extractRuleIdFromReturnValue(res.returnValue);
-      let refreshedSummary = await refreshSummary(activeAccount.contractId);
+      let refreshedSummary = await refreshSummary(targetAccountId);
 
-      // If returnValue was unavailable and RPC replica lagged 1 ledger, poll briefly for the new rule ID
-      for (let attempt = 1; attempt <= 3 && assignedRuleId === null; attempt += 1) {
-        const agentRules = refreshedSummary?.smartAccount.agentSessionRules ?? [];
-        const newestRule = agentRules.reduce(
-          (max, r) => (r.id > max ? r.id : max),
-          -1
+      // Match ONLY by exact newly generated Ed25519 signer public key if returnValue was unavailable.
+      // NEVER guess via max(id) or contextRulesCount - 1, which can overwrite an existing rule.
+      if (assignedRuleId === null) {
+        assignedRuleId = findAgentRuleIdBySignerKey(
+          refreshedSummary?.smartAccount.agentSessionRules,
+          sessionKp.publicKey
         );
-        if (newestRule > prevMaxRuleId) {
-          assignedRuleId = newestRule;
-          break;
-        }
+      }
+
+      for (let attempt = 1; attempt <= 4 && assignedRuleId === null; attempt += 1) {
         await new Promise((r) => setTimeout(r, 1200));
-        refreshedSummary = await refreshSummary(activeAccount.contractId);
+        refreshedSummary = await refreshSummary(targetAccountId);
+        assignedRuleId = findAgentRuleIdBySignerKey(
+          refreshedSummary?.smartAccount.agentSessionRules,
+          sessionKp.publicKey
+        );
       }
 
       if (assignedRuleId === null) {
-        const agentRules = refreshedSummary?.smartAccount.agentSessionRules ?? [];
-        if (agentRules.length > 0) {
-          assignedRuleId = agentRules.reduce(
-            (max, r) => (r.id > max ? r.id : max),
-            agentRules[0].id
-          );
-        } else {
-          assignedRuleId =
-            (refreshedSummary?.smartAccount.contextRulesCount ?? 2) - 1;
+        recordSessionTx({
+          hash: res.hash,
+          explorerUrl: res.explorerUrl,
+          label: `Install x402 Agent Policy (max $${maxPerTxUsdc}/tx)`,
+          category: "agent",
+          accountId: targetAccountId,
+          ledger: res.ledger,
+          sponsorMode: res.sponsorMode,
+        });
+        if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+          setNotice({
+            tone: "warning",
+            title: "Agent key submitted — rule ID pending RPC indexing",
+            message: `Transaction confirmed on-chain for key ${sessionKp.publicKey.slice(0, 8)}..., but RPC has not indexed the new rule ID yet. Existing local keys were left untouched so no rule is overwritten — click Refresh once indexed.`,
+            txHash: res.hash,
+            explorerUrl: res.explorerUrl,
+          });
         }
+        return;
       }
 
       recordSessionTx({
@@ -595,13 +667,13 @@ export function AgentsPage() {
         explorerUrl: res.explorerUrl,
         label: `Install x402 Agent Policy Rule #${assignedRuleId} (max $${maxPerTxUsdc}/tx)`,
         category: "agent",
-        accountId: activeAccount.contractId,
+        accountId: targetAccountId,
         ledger: res.ledger,
         sponsorMode: res.sponsorMode,
       });
 
-      // MeridianContext automatically preserves older rules inside `agentSessionsByRule`
-      updateActiveAccount({
+      // Account-scoped update preserves older rules in `agentSessionsByRule` and never mutates a switched account
+      updateAccountById(targetAccountId, {
         agentSession: {
           secret: sessionKp.secret,
           publicKey: sessionKp.publicKey,
@@ -613,10 +685,14 @@ export function AgentsPage() {
         },
       });
 
+      if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        return;
+      }
+
       setJustCreatedRuleId(assignedRuleId);
       setSelectedRuleId(assignedRuleId);
       if (selectedRuleId === assignedRuleId) {
-        void loadAgentPolicy(activeAccount.contractId, assignedRuleId);
+        void loadAgentPolicy(targetAccountId, assignedRuleId);
       }
 
       // Optionally remove the previous active rule cleanly on-chain if user checked the box
@@ -627,7 +703,7 @@ export function AgentsPage() {
       ) {
         try {
           const removeCall = buildRemoveContextRuleCall({
-            smartAccountId: activeAccount.contractId,
+            smartAccountId: targetAccountId,
             contextRuleId: ruleIdToRemoveAfter,
           });
           const removeRes = await executeSmartAccountCall({
@@ -639,27 +715,9 @@ export function AgentsPage() {
             txCategory: "agent",
             skipSummaryRefresh: true,
           });
-          removeAgentSessionForRule(ruleIdToRemoveAfter);
-          setRecentlyRemovedRuleIds((prev) =>
-            prev.includes(ruleIdToRemoveAfter)
-              ? prev
-              : [...prev, ruleIdToRemoveAfter]
-          );
-          void refreshSummaryAfterTx(activeAccount.contractId, removeRes.ledger);
-          setNotice({
-            tone: "success",
-            title: `Agent Rule #${assignedRuleId} Installed · Rule #${ruleIdToRemoveAfter} Removed`,
-            message: `Key ${sessionKp.publicKey.slice(0, 8)}... locked to USDC · max $${maxPerTxUsdc}/tx · $${dailyLimitUsdc}/day. Previous Rule #${ruleIdToRemoveAfter} was deleted on-chain.`,
-            txHash: res.hash,
-            explorerUrl: res.explorerUrl,
-          });
-        } catch (removeErr) {
-          const confirmedRemoved = await verifyRuleRemovedOnChain(
-            ruleIdToRemoveAfter,
-            activeAccount.contractId
-          );
-          if (confirmedRemoved) {
-            removeAgentSessionForRule(ruleIdToRemoveAfter);
+          removeAgentSessionForRule(ruleIdToRemoveAfter, targetAccountId);
+          void refreshSummaryAfterTx(targetAccountId, removeRes.ledger);
+          if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
             setRecentlyRemovedRuleIds((prev) =>
               prev.includes(ruleIdToRemoveAfter)
                 ? prev
@@ -668,21 +726,43 @@ export function AgentsPage() {
             setNotice({
               tone: "success",
               title: `Agent Rule #${assignedRuleId} Installed · Rule #${ruleIdToRemoveAfter} Removed`,
-              message: `Key ${sessionKp.publicKey.slice(0, 8)}... locked to USDC · max $${maxPerTxUsdc}/tx · $${dailyLimitUsdc}/day. Confirmed on-chain that previous Rule #${ruleIdToRemoveAfter} was removed.`,
+              message: `Key ${sessionKp.publicKey.slice(0, 8)}... locked to USDC · max $${maxPerTxUsdc}/tx · $${dailyLimitUsdc}/day. Previous Rule #${ruleIdToRemoveAfter} was deleted on-chain.`,
               txHash: res.hash,
               explorerUrl: res.explorerUrl,
             });
-          } else {
+          }
+        } catch (removeErr) {
+          const confirmedRemoved = await verifyRuleRemovedOnChain(
+            ruleIdToRemoveAfter,
+            targetAccountId
+          );
+          if (confirmedRemoved) {
+            removeAgentSessionForRule(ruleIdToRemoveAfter, targetAccountId);
+            if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+              setRecentlyRemovedRuleIds((prev) =>
+                prev.includes(ruleIdToRemoveAfter)
+                  ? prev
+                  : [...prev, ruleIdToRemoveAfter]
+              );
+              setNotice({
+                tone: "success",
+                title: `Agent Rule #${assignedRuleId} Installed · Rule #${ruleIdToRemoveAfter} Removed`,
+                message: `Key ${sessionKp.publicKey.slice(0, 8)}... locked to USDC · max $${maxPerTxUsdc}/tx · $${dailyLimitUsdc}/day. Confirmed on-chain that previous Rule #${ruleIdToRemoveAfter} was removed.`,
+                txHash: res.hash,
+                explorerUrl: res.explorerUrl,
+              });
+            }
+          } else if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
             setNotice({
               tone: "warning",
               title: `Agent Rule #${assignedRuleId} Installed (Previous Rule #${ruleIdToRemoveAfter} Still Active)`,
-              message: `New rule is active, but removing Rule #${ruleIdToRemoveAfter} failed: ${removeErr instanceof Error ? removeErr.message : "unknown error"}. You can remove it manually from the Agent key card.`,
+              message: `New rule is active, but removing Rule #${ruleIdToRemoveAfter} failed: ${removeErr instanceof Error ? removeErr.message : "unknown error"}. Local session key for Rule #${ruleIdToRemoveAfter} was preserved — you can remove it manually from the Agent key card.`,
               txHash: res.hash,
               explorerUrl: res.explorerUrl,
             });
           }
         }
-      } else {
+      } else if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
         setNotice({
           tone: "success",
           title: `Agent Session Rule #${assignedRuleId} Installed`,
@@ -692,16 +772,20 @@ export function AgentsPage() {
         });
       }
     } catch (err) {
-      setNotice({
-        tone: "error",
-        title: "Failed to install agent policy",
-        message:
-          err instanceof Error
-            ? err.message
-            : "Could not attach MeridianAgentPolicy to Smart Account.",
-      });
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "error",
+          title: "Failed to install agent policy",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Could not attach MeridianAgentPolicy to Smart Account.",
+        });
+      }
     } finally {
-      setInstalling(false);
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setInstalling(false);
+      }
     }
   };
 
@@ -714,13 +798,9 @@ export function AgentsPage() {
     setConfirmRemoveRule(false);
     setEditMaxPerTx(trimUsdcDecimals(policy.maxPerTxFormatted, "0.015"));
     setEditDailyLimit(trimUsdcDecimals(policy.dailyLimitFormatted, "0.05"));
-    const policyExpiryRemaining =
-      policy.expiryLedger && policy.expiryLedger > 0
-        ? Math.max(0, policy.expiryLedger - policy.currentLedger)
-        : 0;
-    setEditExpiryLedgers(
-      policyExpiryRemaining > 0 ? String(policyExpiryRemaining) : ""
-    );
+    // Leave blank by default so cap-only edits preserve existing `policy.expiryLedger`
+    // and never pre-fill a <10 ledger value that blocks Save limits near rule expiry.
+    setEditExpiryLedgers("");
     setEditingLimits(true);
   };
 
@@ -729,6 +809,9 @@ export function AgentsPage() {
     if (!activeAccount || !canSign || selectedRuleId === null || !policy?.installed) {
       return;
     }
+
+    const targetAccountId = activeAccount.contractId;
+    const targetRuleId = selectedRuleId;
 
     let maxPerTxStroops: bigint;
     let dailyLimitStroops: bigint;
@@ -743,29 +826,15 @@ export function AgentsPage() {
         );
       }
 
-      const rawExpiry = editExpiryLedgers.trim();
-      if (rawExpiry === "" || rawExpiry === "0") {
-        nextExpiryLedger = 0;
-      } else {
-        const ledgersFromNow = Number.parseInt(rawExpiry, 10);
-        if (!Number.isInteger(ledgersFromNow) || ledgersFromNow < 10) {
-          throw new Error(
-            "Expiry must be at least 10 ledgers from now (or leave blank / 0 to keep the rule cap)."
-          );
-        }
-        const baseLedger =
-          policy.currentLedger || summaryLedger || healthLedger || 6_400_000;
-        const maxRemaining =
-          policy.ruleValidUntil && policy.ruleValidUntil > 0
-            ? Math.max(0, policy.ruleValidUntil - baseLedger)
-            : null;
-        if (maxRemaining !== null && ledgersFromNow > maxRemaining) {
-          throw new Error(
-            `Cannot extend expiry beyond Rule #${selectedRuleId}'s immutable on-chain cap (${maxRemaining.toLocaleString()} ledgers left, ledger ${policy.ruleValidUntil!.toLocaleString()}). Enter a smaller value to shorten it, or create a new agent key for a longer lifetime.`
-          );
-        }
-        nextExpiryLedger = baseLedger + ledgersFromNow;
-      }
+      const baseLedger =
+        policy.currentLedger || summaryLedger || healthLedger || 6_400_000;
+      nextExpiryLedger = resolveEditPolicyExpiryLedger({
+        editExpiryLedgers,
+        existingExpiryLedger: policy.expiryLedger ?? 0,
+        currentLedger: baseLedger,
+        ruleValidUntil: policy.ruleValidUntil ?? null,
+        ruleId: targetRuleId,
+      });
     } catch (err) {
       setNotice({
         tone: "error",
@@ -795,8 +864,8 @@ export function AgentsPage() {
 
     try {
       const call = buildUpdateAgentPolicyCall({
-        smartAccountId: activeAccount.contractId,
-        ruleId: selectedRuleId,
+        smartAccountId: targetAccountId,
+        ruleId: targetRuleId,
         allowedMerchants,
         maxPerTxStroops,
         dailyLimitStroops,
@@ -809,12 +878,12 @@ export function AgentsPage() {
         method: call.method,
         args: call.args,
         ruleId: 0, // Owner Rule #0 updates policy in place
-        txLabel: `Update Agent Policy Rule #${selectedRuleId} (max $${editMaxPerTx}/tx, $${editDailyLimit}/day)`,
+        txLabel: `Update Agent Policy Rule #${targetRuleId} (max $${editMaxPerTx}/tx, $${editDailyLimit}/day)`,
         txCategory: "agent",
       });
 
-      // Keep local session metadata synced without touching other rules in agentSessionsByRule
-      const existingLocal = getAgentSessionForRule(selectedRuleId);
+      // Keep local session metadata synced strictly on targetAccountId
+      const existingLocal = getAgentSessionForRule(targetRuleId, targetAccountId);
       if (existingLocal) {
         const updatedSession = {
           ...existingLocal,
@@ -822,40 +891,50 @@ export function AgentsPage() {
           dailyLimitUsdc: editDailyLimit.trim(),
           ...(nextExpiryLedger > 0 ? { validUntilLedger: nextExpiryLedger } : {}),
         };
-        updateActiveAccount((prev) => ({
+        updateAccountById(targetAccountId, (prev) => ({
           ...prev,
           agentSession:
-            prev.agentSession?.ruleId === selectedRuleId
+            prev.agentSession?.ruleId === targetRuleId
               ? updatedSession
               : prev.agentSession,
           agentSessionsByRule: {
             ...(prev.agentSessionsByRule ?? {}),
-            [selectedRuleId]: updatedSession,
+            [targetRuleId]: updatedSession,
           },
         }));
       }
 
-      setEditingLimits(false);
-      await loadAgentPolicy(activeAccount.contractId, selectedRuleId);
+      if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        return;
+      }
 
-      setNotice({
-        tone: "success",
-        title: `Rule #${selectedRuleId} limits updated in place`,
-        message: `Updated on-chain via MeridianAgentPolicy.update_policy to max $${editMaxPerTx}/tx and $${editDailyLimit}/day without creating a new rule.`,
-        txHash: res.hash,
-        explorerUrl: res.explorerUrl,
-      });
+      setEditingLimits(false);
+      await loadAgentPolicy(targetAccountId, targetRuleId);
+
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "success",
+          title: `Rule #${targetRuleId} limits updated in place`,
+          message: `Updated on-chain via MeridianAgentPolicy.update_policy to max $${editMaxPerTx}/tx and $${editDailyLimit}/day without creating a new rule.`,
+          txHash: res.hash,
+          explorerUrl: res.explorerUrl,
+        });
+      }
     } catch (err) {
-      setNotice({
-        tone: "error",
-        title: "Failed to update policy limits",
-        message:
-          err instanceof Error
-            ? err.message
-            : "MeridianAgentPolicy.update_policy failed on-chain.",
-      });
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "error",
+          title: "Failed to update policy limits",
+          message:
+            err instanceof Error
+              ? err.message
+              : "MeridianAgentPolicy.update_policy failed on-chain.",
+        });
+      }
     } finally {
-      setUpdatingPolicy(false);
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setUpdatingPolicy(false);
+      }
     }
   };
 
@@ -864,12 +943,16 @@ export function AgentsPage() {
       return;
     }
 
+    const targetAccountId = activeAccount.contractId;
     const ruleIdToDelete = selectedRuleId;
     setRemovingRule(true);
     setNotice(null);
 
     const applyRemovedRuleLocally = () => {
-      removeAgentSessionForRule(ruleIdToDelete);
+      removeAgentSessionForRule(ruleIdToDelete, targetAccountId);
+      if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        return;
+      }
       setRecentlyRemovedRuleIds((prev) =>
         prev.includes(ruleIdToDelete) ? prev : [...prev, ruleIdToDelete]
       );
@@ -886,7 +969,7 @@ export function AgentsPage() {
 
     try {
       const call = buildRemoveContextRuleCall({
-        smartAccountId: activeAccount.contractId,
+        smartAccountId: targetAccountId,
         contextRuleId: ruleIdToDelete,
       });
 
@@ -901,30 +984,34 @@ export function AgentsPage() {
       });
 
       applyRemovedRuleLocally();
-      await refreshSummaryAfterTx(activeAccount.contractId, res.ledger);
+      await refreshSummaryAfterTx(targetAccountId, res.ledger);
 
-      setNotice({
-        tone: "success",
-        title: `Agent Rule #${ruleIdToDelete} removed on-chain`,
-        message: `Deleted Rule #${ruleIdToDelete} from your smart account via Rule #0 and cleared its local session key.`,
-        txHash: res.hash,
-        explorerUrl: res.explorerUrl,
-      });
-    } catch (err) {
-      // If a transient relayer retry hit an already-removed rule (e.g. tx landed before 502),
-      // re-fetch live on-chain rules and confirm removal cleanly instead of showing a misleading error.
-      const confirmedGone = await verifyRuleRemovedOnChain(
-        ruleIdToDelete,
-        activeAccount.contractId
-      );
-      if (confirmedGone) {
-        applyRemovedRuleLocally();
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
         setNotice({
           tone: "success",
           title: `Agent Rule #${ruleIdToDelete} removed on-chain`,
-          message: `Verified on-chain that Rule #${ruleIdToDelete} has been removed from your smart account and cleared its local session key.`,
+          message: `Deleted Rule #${ruleIdToDelete} from your smart account via Rule #0 and cleared its local session key.`,
+          txHash: res.hash,
+          explorerUrl: res.explorerUrl,
         });
-      } else {
+      }
+    } catch (err) {
+      // Definitive on-chain check: returns true ONLY when GET /api/account/:id/rules/:ruleId confirms "absent".
+      // Preserves local session key on "present", "unknown", or timeout/RPC errors.
+      const confirmedGone = await verifyRuleRemovedOnChain(
+        ruleIdToDelete,
+        targetAccountId
+      );
+      if (confirmedGone) {
+        applyRemovedRuleLocally();
+        if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+          setNotice({
+            tone: "success",
+            title: `Agent Rule #${ruleIdToDelete} removed on-chain`,
+            message: `Verified on-chain that Rule #${ruleIdToDelete} has been removed from your smart account and cleared its local session key.`,
+          });
+        }
+      } else if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
         setNotice({
           tone: "error",
           title: `Failed to remove Rule #${ruleIdToDelete}`,
@@ -935,7 +1022,9 @@ export function AgentsPage() {
         });
       }
     } finally {
-      setRemovingRule(false);
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setRemovingRule(false);
+      }
     }
   };
 
@@ -944,6 +1033,8 @@ export function AgentsPage() {
       return;
     }
 
+    const targetAccountId = activeAccount.contractId;
+    const targetRuleId = selectedRuleId;
     const willUnrevoke = Boolean(policy.revoked);
     setTogglingRevoke(true);
     setNotice(null);
@@ -951,13 +1042,13 @@ export function AgentsPage() {
     try {
       const call = willUnrevoke
         ? buildUnrevokeAgentPolicyCall({
-            smartAccountId: activeAccount.contractId,
-            ruleId: selectedRuleId,
+            smartAccountId: targetAccountId,
+            ruleId: targetRuleId,
             contracts,
           })
         : buildRevokeAgentPolicyCall({
-            smartAccountId: activeAccount.contractId,
-            ruleId: selectedRuleId,
+            smartAccountId: targetAccountId,
+            ruleId: targetRuleId,
             contracts,
           });
 
@@ -967,44 +1058,49 @@ export function AgentsPage() {
         args: call.args,
         ruleId: 0, // Owner rule executes kill-switch
         txLabel: willUnrevoke
-          ? `Unrevoke Agent Policy Rule #${selectedRuleId}`
-          : `Instant Kill-Switch: Revoke Agent Policy Rule #${selectedRuleId}`,
+          ? `Unrevoke Agent Policy Rule #${targetRuleId}`
+          : `Instant Kill-Switch: Revoke Agent Policy Rule #${targetRuleId}`,
         txCategory: "agent",
       });
 
-      await loadAgentPolicy(activeAccount.contractId, selectedRuleId);
+      if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        return;
+      }
 
-      setNotice({
-        tone: willUnrevoke ? "success" : "warning",
-        title: willUnrevoke
-          ? `Agent Policy Rule #${selectedRuleId} Restored (Unrevoked)`
-          : `Instant Kill-Switch Triggered — Rule #${selectedRuleId} Revoked`,
-        message: willUnrevoke
-          ? "The session key is active again within its remaining rolling daily budget."
-          : "Any further x402 payment attempt by this session key will now fail closed on-chain with #4009 PolicyRevoked.",
-        txHash: res.hash,
-        explorerUrl: res.explorerUrl,
-      });
+      await loadAgentPolicy(targetAccountId, targetRuleId);
+
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: willUnrevoke ? "success" : "warning",
+          title: willUnrevoke
+            ? `Agent Policy Rule #${targetRuleId} Restored (Unrevoked)`
+            : `Instant Kill-Switch Triggered — Rule #${targetRuleId} Revoked`,
+          message: willUnrevoke
+            ? "The session key is active again within its remaining rolling daily budget."
+            : "Any further x402 payment attempt by this session key will now fail closed on-chain with #4009 PolicyRevoked.",
+          txHash: res.hash,
+          explorerUrl: res.explorerUrl,
+        });
+      }
     } catch (err) {
-      const freshPolicy = await loadAgentPolicy(
-        activeAccount.contractId,
-        selectedRuleId
-      );
+      const freshPolicy = await loadAgentPolicy(targetAccountId, targetRuleId);
       const alreadyInTargetState =
         Boolean(freshPolicy?.installed) &&
         Boolean(freshPolicy?.revoked) === !willUnrevoke;
       if (alreadyInTargetState) {
-        await refreshSummary(activeAccount.contractId);
-        setNotice({
-          tone: willUnrevoke ? "success" : "warning",
-          title: willUnrevoke
-            ? `Agent Policy Rule #${selectedRuleId} Restored (Unrevoked)`
-            : `Instant Kill-Switch Confirmed — Rule #${selectedRuleId} Revoked`,
-          message: willUnrevoke
-            ? "Verified on-chain that the session key is active again."
-            : "Verified on-chain that this session key is revoked and will fail closed with #4009 PolicyRevoked.",
-        });
-      } else {
+        await refreshSummary(targetAccountId);
+        if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+          setNotice({
+            tone: willUnrevoke ? "success" : "warning",
+            title: willUnrevoke
+              ? `Agent Policy Rule #${targetRuleId} Restored (Unrevoked)`
+              : `Instant Kill-Switch Confirmed — Rule #${targetRuleId} Revoked`,
+            message: willUnrevoke
+              ? "Verified on-chain that the session key is active again."
+              : "Verified on-chain that this session key is revoked and will fail closed with #4009 PolicyRevoked.",
+          });
+        }
+      } else if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
         setNotice({
           tone: "error",
           title: willUnrevoke ? "Unrevoke failed" : "Kill-switch revoke failed",
@@ -1015,7 +1111,9 @@ export function AgentsPage() {
         });
       }
     } finally {
-      setTogglingRevoke(false);
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setTogglingRevoke(false);
+      }
     }
   };
 
@@ -1059,8 +1157,9 @@ export function AgentsPage() {
       return;
     }
 
+    const targetAccountId = activeAccount.contractId;
     const ruleIdToUse = selectedRuleId ?? sessionToUse.ruleId;
-    const matchedSession = getAgentSessionForRule(ruleIdToUse);
+    const matchedSession = getAgentSessionForRule(ruleIdToUse, targetAccountId);
     if (!matchedSession) {
       const localRuleIds = Object.keys(activeAccount.agentSessionsByRule ?? {})
         .map(Number)
@@ -1084,13 +1183,11 @@ export function AgentsPage() {
     try {
       const response = await executeBrowserSignedX402Pay({
         endpoint: slug,
-        smartAccountId: activeAccount.contractId,
+        smartAccountId: targetAccountId,
         contextRuleId: ruleIdToUse,
         agentSecret: matchedSession.secret,
         contracts,
       });
-
-      setLastX402Result({ slug, endpointPath: path, response });
 
       if (response.ok && response.txHash) {
         recordSessionTx({
@@ -1098,28 +1195,47 @@ export function AgentsPage() {
           explorerUrl: response.explorerUrl,
           label: `x402 Paid API (${slug} · ${response.amountUsdc ?? ""} USDC · Rule #${ruleIdToUse})`,
           category: "x402",
+          accountId: targetAccountId,
         });
+      }
+
+      if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        if (response.ok && response.txHash) {
+          void refreshSummaryAfterTx(targetAccountId);
+        }
+        return;
+      }
+
+      setLastX402Result({ slug, endpointPath: path, response });
+
+      if (response.ok && response.txHash) {
         await Promise.all([
-          loadAgentPolicy(activeAccount.contractId, ruleIdToUse),
-          refreshSummaryAfterTx(activeAccount.contractId),
+          loadAgentPolicy(targetAccountId, ruleIdToUse),
+          refreshSummaryAfterTx(targetAccountId),
         ]);
         window.setTimeout(() => {
-          void loadAgentPolicy(activeAccount.contractId, ruleIdToUse);
+          if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+            void loadAgentPolicy(targetAccountId, ruleIdToUse);
+          }
         }, 2500);
       } else {
-        await loadAgentPolicy(activeAccount.contractId, ruleIdToUse);
+        await loadAgentPolicy(targetAccountId, ruleIdToUse);
       }
     } catch (err) {
-      setNotice({
-        tone: "error",
-        title: `x402 call to ${path} failed`,
-        message:
-          err instanceof Error
-            ? err.message
-            : "Browser-signed x402 payment failed.",
-      });
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "error",
+          title: `x402 call to ${path} failed`,
+          message:
+            err instanceof Error
+              ? err.message
+              : "Browser-signed x402 payment failed.",
+        });
+      }
     } finally {
-      setRunningSlug(null);
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setRunningSlug(null);
+      }
     }
   };
 
@@ -1205,29 +1321,22 @@ export function AgentsPage() {
 
   const ruleBusy = togglingRevoke || updatingPolicy || removingRule;
 
-  const maxRuleRemainingLedgers =
-    policy?.installed &&
-    policy.ruleValidUntil &&
-    policy.ruleValidUntil > 0
-      ? Math.max(0, policy.ruleValidUntil - policy.currentLedger)
-      : null;
-  const parsedEditExpiry =
-    editExpiryLedgers.trim() === "" || editExpiryLedgers.trim() === "0"
-      ? null
-      : Number.parseInt(editExpiryLedgers.trim(), 10);
-  const editExpiryExceedsRuleCap = Boolean(
-    maxRuleRemainingLedgers !== null &&
-      parsedEditExpiry !== null &&
-      Number.isInteger(parsedEditExpiry) &&
-      parsedEditExpiry > maxRuleRemainingLedgers
-  );
-  const editExpiryTooShort = Boolean(
-    parsedEditExpiry !== null &&
-      (!Number.isInteger(parsedEditExpiry) || parsedEditExpiry < 10)
-  );
-  const editExpiryDisabled = Boolean(
-    maxRuleRemainingLedgers !== null && maxRuleRemainingLedgers < 10
-  );
+  const {
+    maxRuleRemainingLedgers,
+    editExpiryDisabled,
+    editExpiryExceedsRuleCap,
+    editExpiryTooShort,
+  } = computeEditExpiryState({
+    editExpiryLedgers,
+    currentLedger: policy?.currentLedger ?? 0,
+    ruleValidUntil: policy?.installed ? (policy.ruleValidUntil ?? null) : null,
+  });
+
+  useEffect(() => {
+    if (editExpiryDisabled && editExpiryLedgers !== "") {
+      setEditExpiryLedgers("");
+    }
+  }, [editExpiryDisabled, editExpiryLedgers]);
 
   return (
     <div className="space-y-5">
@@ -1521,10 +1630,10 @@ export function AgentsPage() {
                         Enter at least 10 ledgers from now, or leave blank to keep the current cap.
                       </p>
                     ) : (
-                      <p className="mt-1 text-[11px] leading-relaxed text-subtle">
+                    <p className="mt-1 text-[11px] leading-relaxed text-subtle">
                         {policy.ruleValidUntil
-                          ? `Outer Rule #${policy.ruleId} expiry (ledger ${policy.ruleValidUntil.toLocaleString()}, ~${maxRuleRemainingLedgers?.toLocaleString() ?? 0} ledgers left) is immutable on-chain — you can only shorten it here; create a new key to extend.`
-                          : "Enter ledgers from now (min 10), or leave blank / 0 for no policy-level expiry."}
+                          ? `Outer Rule #${policy.ruleId} expiry (ledger ${policy.ruleValidUntil.toLocaleString()}, ~${maxRuleRemainingLedgers?.toLocaleString() ?? 0} ledgers left) is immutable on-chain — leave blank to keep current expiry${policy.expiryLedger && policy.expiryLedger > 0 ? ` (policy expiry ledger ${policy.expiryLedger.toLocaleString()})` : ""}, enter a smaller value to shorten, or create a new key to extend.`
+                          : "Enter ledgers from now (min 10), leave blank to keep current expiry, or enter 0 to clear policy-level expiry."}
                       </p>
                     )}
                   </div>
@@ -1691,50 +1800,11 @@ export function AgentsPage() {
         <ul className="divide-y divide-line">
           {paidEndpoints.map((ep) => {
             const slug = ep.slug === "yield-brief" ? "yield-brief" : "fx-brief";
-            let priceStroops: bigint | null = null;
-            try {
-              if (ep.amountStroops) {
-                priceStroops = BigInt(ep.amountStroops);
-              }
-            } catch {
-              priceStroops = null;
-            }
-            const maxPerTxStroops =
-              policy?.installed && policy.maxPerTxRaw !== undefined
-                ? BigInt(policy.maxPerTxRaw)
-                : null;
-            const remainingDailyStroops =
-              policy?.installed && policy.remainingDailyBudgetRaw !== undefined
-                ? BigInt(policy.remainingDailyBudgetRaw)
-                : null;
-            const perTxCap = policy?.installed ? (policy.maxPerTx ?? 0) : null;
-            const remainingDaily = policy?.installed
-              ? (policy.remainingDailyBudget ?? 0)
-              : null;
-
-            const willExceedPerTxCap =
-              !isPolicyInactive &&
-              (priceStroops !== null && maxPerTxStroops !== null
-                ? priceStroops > maxPerTxStroops
-                : perTxCap !== null && Number(ep.priceUsdc) > perTxCap);
-
-            const willExceedDailyBudget =
-              !isPolicyInactive &&
-              (priceStroops !== null && remainingDailyStroops !== null
-                ? remainingDailyStroops <= 0n || priceStroops > remainingDailyStroops
-                : remainingDaily !== null &&
-                  (remainingDaily <= 0 || Number(ep.priceUsdc) > remainingDaily));
-
-            const dailyBudgetExhausted =
-              !isPolicyInactive &&
-              (remainingDailyStroops !== null
-                ? remainingDailyStroops <= 0n
-                : remainingDaily !== null && remainingDaily <= 0);
-
-            const isRevoked = isPolicyRevoked;
-            const isExpired = isPolicyExpired;
-            const willBeRefused =
-              isRevoked || isExpired || willExceedPerTxCap || willExceedDailyBudget;
+            const eligibility = evaluateX402EndpointEligibility({
+              policy,
+              endpoint: ep,
+              serverPayTo: x402Info?.payTo ?? null,
+            });
             const Icon = slug === "fx-brief" ? Coins : TrendingUp;
 
             return (
@@ -1752,36 +1822,22 @@ export function AgentsPage() {
                       <span
                         className={cx(
                           "ml-2",
-                          willBeRefused ? "text-bad" : "text-ok"
+                          eligibility.willBeRefused ? "text-bad" : "text-ok"
                         )}
                       >
-                        {isRevoked && isExpired
-                          ? "Will be refused: revoked & expired"
-                          : isRevoked
-                            ? "Will be refused: revoked"
-                            : isExpired
-                              ? "Will be refused: expired"
-                              : willExceedPerTxCap
-                                ? "Will be refused: over per-payment cap"
-                                : dailyBudgetExhausted
-                                  ? "Will be refused: daily limit reached"
-                                  : willExceedDailyBudget
-                                    ? "Will be refused: exceeds remaining daily budget"
-                                    : "Within your limits"}
+                        {eligibility.statusLabel}
                       </span>
                     ) : null}
                   </p>
                 </div>
                 <Button
-                  variant={willBeRefused ? "outline" : "primary"}
+                  variant={eligibility.willBeRefused ? "outline" : "primary"}
                   size="sm"
                   loading={runningSlug === slug}
                   disabled={!hasLocalSessionForSelectedRule || runningSlug !== null}
                   onClick={() => void handlePayX402(slug, ep.path)}
                 >
-                  {willBeRefused
-                    ? `Test refusal (${ep.priceUsd})`
-                    : `Pay ${ep.priceUsd}`}
+                  {eligibility.buttonLabel}
                 </Button>
               </li>
             );

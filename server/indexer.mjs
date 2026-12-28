@@ -322,6 +322,79 @@ function extractContractErrorCode(errorText) {
   return match ? Number.parseInt(match[1], 10) : null;
 }
 
+const TRANSPORT_OR_RPC_ERROR_RE =
+  /\b(timeout|timed\s*out|etimedout|econnreset|econnrefused|enotfound|eai_again|ehostunreach|enetunreach|abort|aborted|fetch\s+failed|network|socket\s+hang\s+up|(?:http|status|rpc)\s*[:=]?\s*(?:5\d\d|429|408)|50[0234]\s+(?:internal|bad|service|gateway)|bad\s+gateway|service\s+unavailable|gateway\s+timeout|too\s+many\s+requests|rate\s*limit)\b/i;
+
+/**
+ * Classifies whether an error from `get_context_rule(ruleId)` is an explicit
+ * on-chain Soroban contract "rule not found" error vs a transport/RPC/timeout failure.
+ */
+export function isRuleNotFoundContractError(err) {
+  if (!err) return false;
+  const errName = String(err?.name ?? "");
+  if (errName === "AbortError" || errName === "TimeoutError") {
+    return false;
+  }
+  const errCode = String(err?.code ?? "");
+  if (
+    /^(ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_|ABORT_ERR)/i.test(
+      errCode
+    )
+  ) {
+    return false;
+  }
+  const status = Number(err?.status ?? err?.statusCode ?? 0);
+  if (status >= 500 || status === 429 || status === 408) {
+    return false;
+  }
+
+  const text = [
+    err?.simulationError,
+    err?.message,
+    typeof err === "string" ? err : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  if (TRANSPORT_OR_RPC_ERROR_RE.test(text)) {
+    return false;
+  }
+
+  if (Number.isInteger(err?.contractErrorCode) && err.contractErrorCode > 0) {
+    return true;
+  }
+  if (/Error\(Contract,\s*#\d+\)/i.test(text)) {
+    return true;
+  }
+  if (/\b(ContextRuleNotFound|RuleNotFound|ContractError)\b/i.test(text)) {
+    return true;
+  }
+  if (/context\s*rule.*not\s*found/i.test(text)) {
+    return true;
+  }
+  return false;
+}
+
+function parseRuleIdInput(ruleIdInput) {
+  const raw = String(ruleIdInput ?? "").trim();
+  const ruleId = Number.parseInt(raw, 10);
+  if (
+    !/^\d+$/.test(raw) ||
+    !Number.isInteger(ruleId) ||
+    ruleId < 0 ||
+    ruleId > 0xffffffff ||
+    String(ruleId) !== raw
+  ) {
+    const err = new Error(
+      `Invalid ruleId "${ruleIdInput}": expected non-negative integer`
+    );
+    err.statusCode = 400;
+    err.code = "INVALID_RULE_ID";
+    throw err;
+  }
+  return ruleId;
+}
+
 function toHexString(bytesLike) {
   if (!bytesLike) return "";
   if (typeof bytesLike === "string") return bytesLike;
@@ -550,11 +623,15 @@ export async function getHealthState() {
 //    (`GET /api/account/:contractId/summary`)
 // ============================================================================
 
-async function readSacBalance(sacId, holder) {
+export async function readSacBalance(
+  sacId,
+  holder,
+  { readView = readContractView } = {}
+) {
   const meta = assetMetaFromSac(sacId);
   try {
     const raw = BigInt(
-      await readContractView(sacId, "balance", [
+      await readView(sacId, "balance", [
         Address.fromString(holder).toScVal(),
       ])
     );
@@ -567,6 +644,7 @@ async function readSacBalance(sacId, holder) {
       raw: raw.toString(),
       formatted: formatUnits(raw, meta.decimals),
       amount: Number(raw) / 10 ** meta.decimals,
+      available: true,
     };
   } catch (err) {
     return {
@@ -578,6 +656,7 @@ async function readSacBalance(sacId, holder) {
       raw: "0",
       formatted: formatUnits(0n, meta.decimals),
       amount: 0,
+      available: false,
       readError: err instanceof Error ? err.message : String(err),
     };
   }
@@ -701,68 +780,233 @@ function classifyRuleCategory(contextType, signers, policies) {
   return "scoped_rule";
 }
 
-async function introspectSmartAccountRules(contractId, latestLedger) {
+function decodeSmartAccountRuleBasic(rawRule, latestLedger = null) {
+  const id = Number(rawRule.id);
+  const contextType = decodeContextType(rawRule.context_type);
+  const signerIds = Array.isArray(rawRule.signer_ids)
+    ? rawRule.signer_ids.map(Number)
+    : [];
+  const policyIds = Array.isArray(rawRule.policy_ids)
+    ? rawRule.policy_ids.map(Number)
+    : [];
+
+  const signers = (rawRule.signers ?? []).map((s, idx) =>
+    decodeSignerEntry(s, signerIds[idx] ?? null)
+  );
+  const policies = (rawRule.policies ?? []).map((p, idx) =>
+    decodePolicyAddress(String(p), policyIds[idx] ?? null)
+  );
+
+  const validUntil =
+    rawRule.valid_until != null ? Number(rawRule.valid_until) : null;
+  const ruleExpired =
+    validUntil != null && latestLedger != null
+      ? latestLedger > validUntil
+      : false;
+  const category = classifyRuleCategory(contextType, signers, policies);
+
+  return {
+    id,
+    name: String(rawRule.name ?? ""),
+    category,
+    contextType,
+    validUntil,
+    ...(latestLedger != null ? { expired: ruleExpired, ruleExpired } : {}),
+    signers,
+    policies,
+  };
+}
+
+/**
+ * Definitive direct read for a single OZ v0.8.0 Smart Account context rule.
+ * Distinguishes:
+ * - "present" (`exists: true`) when `get_context_rule(ruleId)` returns the rule
+ * - "absent" (`exists: false`) ONLY on explicit contract rule-not-found errors (or empty retval)
+ * - "unknown" (`exists: null`) on any RPC/network/timeout/transport error
+ */
+export async function getSmartAccountRulePresence(
+  contractId,
+  ruleIdInput,
+  deps = {}
+) {
+  if (!isValidContractId(contractId)) {
+    const err = new Error(
+      `Invalid contractId "${contractId}": expected C... contract ID`
+    );
+    err.statusCode = 400;
+    err.code = "INVALID_CONTRACT_ID";
+    throw err;
+  }
+
+  const ruleId = parseRuleIdInput(ruleIdInput);
+  const readView = deps.readView ?? readContractView;
+  const shouldFetchNetwork =
+    typeof deps.getNetworkState === "function" ||
+    (!deps.readView && deps.latestLedger === undefined);
+  const getNetworkState = deps.getNetworkState ?? getLatestNetworkState;
+
+  const [ruleResult, networkResult] = await Promise.all([
+    readView(contractId, "get_context_rule", [xdr.ScVal.scvU32(ruleId)])
+      .then((value) => ({ ok: true, value }))
+      .catch((error) => ({ ok: false, error })),
+    shouldFetchNetwork
+      ? getNetworkState().catch(() => null)
+      : Promise.resolve(
+          deps.latestLedger != null ? { sequence: Number(deps.latestLedger) } : null
+        ),
+  ]);
+
+  const latestLedger =
+    networkResult?.sequence != null ? Number(networkResult.sequence) : null;
+
+  if (ruleResult.ok) {
+    if (ruleResult.value) {
+      return {
+        ledger: latestLedger,
+        data: {
+          status: "present",
+          exists: true,
+          ruleId,
+          rule: decodeSmartAccountRuleBasic(ruleResult.value, latestLedger),
+        },
+      };
+    }
+    return {
+      ledger: latestLedger,
+      data: {
+        status: "absent",
+        exists: false,
+        ruleId,
+      },
+    };
+  }
+
+  if (isRuleNotFoundContractError(ruleResult.error)) {
+    return {
+      ledger: latestLedger,
+      data: {
+        status: "absent",
+        exists: false,
+        ruleId,
+      },
+    };
+  }
+
+  return {
+    ledger: latestLedger,
+    data: {
+      status: "unknown",
+      exists: null,
+      ruleId,
+      error:
+        ruleResult.error instanceof Error
+          ? ruleResult.error.message
+          : String(ruleResult.error),
+    },
+  };
+}
+
+export async function introspectSmartAccountRules(
+  contractId,
+  latestLedger,
+  { readView = readContractView, readAgentPolicy } = {}
+) {
   let rulesCount;
   try {
-    rulesCount = Number(
-      await readContractView(contractId, "get_context_rules_count")
-    );
+    rulesCount = Number(await readView(contractId, "get_context_rules_count"));
   } catch (err) {
     return {
       isSmartAccount: false,
       contextRulesCount: 0,
+      activeContextRulesCount: 0,
       rules: [],
+      rulesComplete: false,
+      failedRuleReadCount: 0,
+      failedRuleIds: [],
       hasPasskeySigner: false,
       hasPqRecoverySigner: false,
       hasAgentSessionRule: false,
+      hasActiveAgentSessionRule: false,
+      agentPolicyStatus: "none",
       error: err instanceof Error ? err.message : String(err),
     };
   }
 
   const foundRules = [];
+  const failedRuleReads = [];
   if (rulesCount > 0) {
-    // Fast path: probe contiguous IDs 0..rulesCount-1 in parallel first
+    // Fast path: probe contiguous IDs 0..min(rulesCount, 25)-1 in parallel first
     const initialIds = Array.from(
       { length: Math.min(rulesCount, 25) },
       (_, i) => i
     );
     const initialResults = await Promise.allSettled(
       initialIds.map((id) =>
-        readContractView(contractId, "get_context_rule", [
-          xdr.ScVal.scvU32(id),
-        ])
+        readView(contractId, "get_context_rule", [xdr.ScVal.scvU32(id)])
       )
     );
-    for (const res of initialResults) {
-      if (res.status === "fulfilled" && res.value) {
-        foundRules.push(res.value);
+    for (let idx = 0; idx < initialResults.length; idx += 1) {
+      const res = initialResults[idx];
+      const ruleId = initialIds[idx];
+      if (res.status === "fulfilled") {
+        if (res.value) {
+          foundRules.push(res.value);
+        }
+      } else if (!isRuleNotFoundContractError(res.reason)) {
+        failedRuleReads.push(ruleId);
       }
     }
 
-    // Sparse-ID fallback: if some earlier rule IDs were deleted, probe onward
-    // until we collect `rulesCount` active rules or hit 5 consecutive misses
+    // Sparse-ID fallback: probe all the way to maxProbeId without stopping after 5
+    // absent misses when earlier rule IDs were deleted (e.g., rules at IDs 0 and 7).
     let nextId = initialIds.length;
-    let consecutiveMisses = 0;
-    const maxProbeId = Math.min(rulesCount + 25, 64);
+    const maxProbeId = Math.min(Math.max(rulesCount + 32, 64), 128);
+    const SPARSE_BATCH_SIZE = 8;
+    const MAX_CONSECUTIVE_TRANSPORT_FAILURES = 16;
+    let consecutiveTransportFailures = 0;
+
     while (
       foundRules.length < rulesCount &&
       nextId < maxProbeId &&
-      consecutiveMisses < 5
+      consecutiveTransportFailures < MAX_CONSECUTIVE_TRANSPORT_FAILURES
     ) {
-      try {
-        const rule = await readContractView(contractId, "get_context_rule", [
-          xdr.ScVal.scvU32(nextId),
-        ]);
-        if (rule) {
-          foundRules.push(rule);
-          consecutiveMisses = 0;
-        } else {
-          consecutiveMisses += 1;
-        }
-      } catch {
-        consecutiveMisses += 1;
+      const batchIds = [];
+      for (
+        let id = nextId;
+        id < maxProbeId && batchIds.length < SPARSE_BATCH_SIZE;
+        id += 1
+      ) {
+        batchIds.push(id);
       }
-      nextId += 1;
+      nextId += batchIds.length;
+
+      const batchResults = await Promise.allSettled(
+        batchIds.map((id) =>
+          readView(contractId, "get_context_rule", [xdr.ScVal.scvU32(id)])
+        )
+      );
+
+      for (let idx = 0; idx < batchResults.length; idx += 1) {
+        if (foundRules.length >= rulesCount) {
+          break;
+        }
+        const res = batchResults[idx];
+        const ruleId = batchIds[idx];
+        if (res.status === "fulfilled") {
+          consecutiveTransportFailures = 0;
+          if (res.value) {
+            foundRules.push(res.value);
+          }
+        } else if (isRuleNotFoundContractError(res.reason)) {
+          consecutiveTransportFailures = 0;
+        } else {
+          failedRuleReads.push(ruleId);
+          consecutiveTransportFailures += 1;
+          if (consecutiveTransportFailures >= MAX_CONSECUTIVE_TRANSPORT_FAILURES) {
+            break;
+          }
+        }
+      }
     }
   }
 
@@ -788,7 +1032,7 @@ async function introspectSmartAccountRules(contractId, latestLedger) {
 
       const validUntil =
         rawRule.valid_until != null ? Number(rawRule.valid_until) : null;
-      const expired = validUntil != null ? latestLedger > validUntil : false;
+      const ruleExpired = validUntil != null ? latestLedger > validUntil : false;
       const category = classifyRuleCategory(contextType, signers, policies);
 
       let agentPolicy = null;
@@ -796,12 +1040,15 @@ async function introspectSmartAccountRules(contractId, latestLedger) {
       let policyReadError = null;
       if (policies.some((p) => p.kind === "meridian_agent_policy")) {
         try {
-          const policyState = await readAgentPolicyLive(
-            contractId,
-            id,
-            latestLedger,
-            validUntil
-          );
+          const policyState = readAgentPolicy
+            ? await readAgentPolicy(contractId, id, latestLedger, validUntil)
+            : await readAgentPolicyLive(
+                contractId,
+                id,
+                latestLedger,
+                validUntil,
+                { readView }
+              );
           agentPolicy = policyState;
         } catch (err) {
           // Fail-safe: never mark an agent policy rule Active when live on-chain status cannot be read
@@ -812,14 +1059,24 @@ async function introspectSmartAccountRules(contractId, latestLedger) {
         }
       }
 
+      const policyExpired = Boolean(agentPolicy?.policyExpired);
+      const effectiveExpired =
+        ruleExpired || policyExpired || Boolean(agentPolicy?.expired);
+      const active =
+        !effectiveExpired &&
+        !policyStatusUnknown &&
+        !(agentPolicy?.revoked ?? false);
+
       return {
         id,
         name: String(rawRule.name ?? ""),
         category,
         contextType,
         validUntil,
-        expired,
-        active: !expired && !policyStatusUnknown && !(agentPolicy?.revoked ?? false),
+        expired: effectiveExpired,
+        ruleExpired,
+        policyExpired,
+        active,
         policyStatusUnknown,
         ...(policyReadError ? { policyReadError } : {}),
         signers,
@@ -843,13 +1100,17 @@ async function introspectSmartAccountRules(contractId, latestLedger) {
     (r) => r.category === "agent_session"
   );
   const activeAgentSessionRules = agentSessionRules.filter(
-    (r) => r.active && !r.policyStatusUnknown && !(r.agentPolicy?.revoked ?? false)
+    (r) =>
+      r.active &&
+      !r.expired &&
+      !r.policyStatusUnknown &&
+      !(r.agentPolicy?.revoked ?? false)
   );
-  const unknownAgentSessionRules = agentSessionRules.filter(
-    (r) => Boolean(r.policyStatusUnknown)
+  const unknownAgentSessionRules = agentSessionRules.filter((r) =>
+    Boolean(r.policyStatusUnknown)
   );
-  const revokedAgentSessionRules = agentSessionRules.filter(
-    (r) => Boolean(r.agentPolicy?.revoked)
+  const revokedAgentSessionRules = agentSessionRules.filter((r) =>
+    Boolean(r.agentPolicy?.revoked)
   );
   const agentPolicyStatus =
     agentSessionRules.length === 0
@@ -863,11 +1124,16 @@ async function introspectSmartAccountRules(contractId, latestLedger) {
             : "expired";
 
   const activeContextRulesCount = decodedRules.filter((r) => r.active).length;
+  const rulesComplete =
+    foundRules.length >= rulesCount && failedRuleReads.length === 0;
 
   return {
     isSmartAccount: true,
     contextRulesCount: rulesCount,
     activeContextRulesCount,
+    rulesComplete,
+    failedRuleReadCount: failedRuleReads.length,
+    failedRuleIds: failedRuleReads,
     rules: decodedRules,
     hasPasskeySigner: passkeySigners.length > 0,
     hasPqRecoverySigner: pqRecoverySigners.length > 0,
@@ -1169,10 +1435,16 @@ export async function getAccountSummary(contractId) {
       : Promise.resolve({
           isSmartAccount: false,
           contextRulesCount: 0,
+          activeContextRulesCount: 0,
+          rulesComplete: true,
+          failedRuleReadCount: 0,
+          failedRuleIds: [],
           rules: [],
           hasPasskeySigner: false,
           hasPqRecoverySigner: false,
           hasAgentSessionRule: false,
+          hasActiveAgentSessionRule: false,
+          agentPolicyStatus: "none",
         }),
     readYieldPositionFromRouter(
       config.defiRouterId,
@@ -1439,7 +1711,82 @@ export function computeInvoiceScanStartLedger({
   );
 }
 
-export async function getInvoicesWithLiveMuxedEvents(owner) {
+/**
+ * Filters and selects CAP-84 muxed transfer events for a single invoice.
+ * Enforces strict same-asset matching and post-creation ledger filtering, and
+ * anchors `qualifyingMuxedEvent`, `latestMuxedEvent`, and `paymentLedger` to
+ * the SAME validated settlement transfer once satisfied.
+ */
+export function matchInvoiceMuxedEvents(inv, allEventsForMuxedId = []) {
+  const expectedAsset = String(inv?.asset ?? "");
+  const expectedAmountRaw = BigInt(
+    inv?.expectedAmountRaw ?? inv?.expected_amount ?? 0
+  );
+  const createdLedger = Number(inv?.createdLedger ?? inv?.created_ledger ?? 0);
+  const status = normalizeEnumTag(inv?.status);
+
+  const matchingEvents = (
+    Array.isArray(allEventsForMuxedId) ? allEventsForMuxedId : []
+  ).filter((ev) => {
+    if (!ev) return false;
+    if (String(ev.contractId ?? "") !== expectedAsset) return false;
+    const evLedger = Number(ev.ledger ?? 0);
+    if (createdLedger > 0 && (!Number.isFinite(evLedger) || evLedger < createdLedger)) {
+      return false;
+    }
+    return true;
+  });
+
+  const matchingSufficientEvent =
+    matchingEvents.find((ev) => BigInt(ev.amountRaw ?? 0) >= expectedAmountRaw) ??
+    null;
+
+  const qualifyingMuxedEvent = matchingSufficientEvent;
+  const latestMuxedEvent =
+    qualifyingMuxedEvent ??
+    (matchingEvents.length > 0
+      ? matchingEvents[matchingEvents.length - 1]
+      : null);
+  const paymentLedger =
+    (qualifyingMuxedEvent ?? latestMuxedEvent)?.ledger ?? null;
+
+  const reconciledOnChain = status === "Paid";
+  const detectedOnChain = matchingEvents.length > 0;
+  const readyForReconciliation =
+    status === "Open" && Boolean(qualifyingMuxedEvent);
+
+  let reconciliationState = "awaiting_payment";
+  if (reconciledOnChain) {
+    reconciliationState = "reconciled";
+  } else if (status === "Cancelled") {
+    reconciliationState = "cancelled";
+  } else if (readyForReconciliation) {
+    reconciliationState = "ready_to_reconcile";
+  } else if (detectedOnChain) {
+    reconciliationState = "underpaid_detected";
+  }
+
+  return {
+    matchingEvents,
+    matchingSufficientEvent,
+    qualifyingMuxedEvent,
+    latestMuxedEvent,
+    paymentLedger,
+    reconciledOnChain,
+    detectedOnChain,
+    readyForReconciliation,
+    reconciliationState,
+  };
+}
+
+export async function getInvoicesWithLiveMuxedEvents(
+  owner,
+  {
+    getNetworkState = getLatestNetworkState,
+    readView = readContractView,
+    scanEvents = scanLiveMuxedTransferEvents,
+  } = {}
+) {
   if (!isValidStellarAddress(owner)) {
     const err = new Error(
       `Invalid invoice owner address "${owner}": expected C... or G...`
@@ -1449,11 +1796,11 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
     throw err;
   }
 
-  const network = await getLatestNetworkState();
+  const network = await getNetworkState();
 
   // Step 1: Read owner's invoice IDs and full on-chain records first so we know
   // the exact earliest open invoice created_ledger across the full RPC retention window.
-  const invoiceIdsRaw = await readContractView(
+  const invoiceIdsRaw = await readView(
     config.invoiceRouterId,
     "list_owner_invoices",
     [Address.fromString(owner).toScVal()]
@@ -1463,23 +1810,25 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
     (id) => BigInt(id)
   );
 
-  const rawInvoiceRows = (
-    await Promise.all(
-      invoiceIds.map(async (invoiceId) => {
-        const idScVal = xdr.ScVal.scvU64(
-          xdr.Uint64.fromString(invoiceId.toString())
-        );
+  const invoiceFetchResults = await Promise.all(
+    invoiceIds.map(async (invoiceId) => {
+      const idStr = invoiceId.toString();
+      const idScVal = xdr.ScVal.scvU64(xdr.Uint64.fromString(idStr));
 
-        const [invRes, receiptRes, muxedRes] = await Promise.allSettled([
-          readContractView(config.invoiceRouterId, "get_invoice", [idScVal]),
-          readContractView(config.invoiceRouterId, "get_receipt", [idScVal]),
-          readContractView(config.invoiceRouterId, "get_muxed_strkey", [idScVal]),
-        ]);
+      const [invRes, receiptRes, muxedRes] = await Promise.allSettled([
+        readView(config.invoiceRouterId, "get_invoice", [idScVal]),
+        readView(config.invoiceRouterId, "get_receipt", [idScVal]),
+        readView(config.invoiceRouterId, "get_muxed_strkey", [idScVal]),
+      ]);
 
-        const inv = invRes.status === "fulfilled" ? invRes.value : null;
-        if (!inv) return null;
+      const inv = invRes.status === "fulfilled" ? invRes.value : null;
+      if (!inv) {
+        return { ok: false, invoiceIdStr: idStr };
+      }
 
-        return {
+      return {
+        ok: true,
+        row: {
           invoiceId,
           inv,
           status: normalizeEnumTag(inv.status),
@@ -1487,10 +1836,20 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
           receiptRaw: receiptRes.status === "fulfilled" ? receiptRes.value : null,
           muxedStrkey:
             muxedRes.status === "fulfilled" ? String(muxedRes.value ?? "") : "",
-        };
-      })
-    )
-  ).filter(Boolean);
+        },
+      };
+    })
+  );
+
+  const failedInvoiceIds = [];
+  const rawInvoiceRows = [];
+  for (const res of invoiceFetchResults) {
+    if (res.ok) {
+      rawInvoiceRows.push(res.row);
+    } else {
+      failedInvoiceIds.push(res.invoiceIdStr);
+    }
+  }
 
   const openCreatedLedgers = rawInvoiceRows
     .filter((row) => row.status === "Open" && row.createdLedger > 0)
@@ -1516,7 +1875,7 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
   });
 
   // Step 2: Scan live SAC CAP-84 muxed transfer events across the full needed window
-  const eventScan = await scanLiveMuxedTransferEvents(owner, network, {
+  const eventScan = await scanEvents(owner, network, {
     startLedger: scanStartLedger,
   });
 
@@ -1538,32 +1897,25 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
       const paidAmountRaw = BigInt(inv.paid_amount ?? 0);
       const idStr = invoiceId.toString();
 
-      const matchingEvents = eventsByMuxedId.get(idStr) ?? [];
-      const matchingSufficientEvent = matchingEvents.find(
-        (ev) =>
-          ev.contractId === String(inv.asset) &&
-          BigInt(ev.amountRaw) >= expectedAmountRaw
+      const {
+        matchingEvents,
+        matchingSufficientEvent,
+        qualifyingMuxedEvent,
+        latestMuxedEvent,
+        paymentLedger,
+        reconciledOnChain,
+        detectedOnChain,
+        readyForReconciliation,
+        reconciliationState,
+      } = matchInvoiceMuxedEvents(
+        {
+          asset: inv.asset,
+          expectedAmountRaw,
+          createdLedger,
+          status,
+        },
+        eventsByMuxedId.get(idStr) ?? []
       );
-      const latestMuxedEvent =
-        matchingEvents.length > 0
-          ? matchingEvents[matchingEvents.length - 1]
-          : null;
-
-      const reconciledOnChain = status === "Paid";
-      const detectedOnChain = matchingEvents.length > 0;
-      const readyForReconciliation =
-        status === "Open" && Boolean(matchingSufficientEvent);
-
-      let reconciliationState = "awaiting_payment";
-      if (reconciledOnChain) {
-        reconciliationState = "reconciled";
-      } else if (status === "Cancelled") {
-        reconciliationState = "cancelled";
-      } else if (readyForReconciliation) {
-        reconciliationState = "ready_to_reconcile";
-      } else if (detectedOnChain) {
-        reconciliationState = "underpaid_detected";
-      }
 
       const receipt = receiptRaw
         ? {
@@ -1613,7 +1965,7 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
         expiresAt: Number(inv.expires_at ?? 0),
         payer: inv.payer ? String(inv.payer) : null,
         paidLedger: inv.paid_ledger != null ? Number(inv.paid_ledger) : null,
-        paymentLedger: latestMuxedEvent?.ledger ?? null,
+        paymentLedger,
         reconciledLedger:
           receipt?.ledger ??
           (status === "Paid" && inv.paid_ledger != null
@@ -1635,6 +1987,7 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
         reconciliationState,
         olderThanScanWindow,
         detectedMuxedEvents: matchingEvents,
+        qualifyingMuxedEvent,
         latestMuxedEvent,
         reconcileSuggestion: readyForReconciliation
           ? {
@@ -1661,7 +2014,16 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
     (inv) => inv.status === "Open" && inv.olderThanScanWindow
   );
   const coversAllOpenInvoices =
-    !eventScan.scanWindow.scanError && !hasOpenInvoiceOlderThanScanWindow;
+    !eventScan.scanWindow.scanError &&
+    !eventScan.scanWindow.truncated &&
+    !hasOpenInvoiceOlderThanScanWindow;
+  const incompleteReason = eventScan.scanWindow.scanError
+    ? "scan_error"
+    : eventScan.scanWindow.truncated
+      ? "truncated"
+      : hasOpenInvoiceOlderThanScanWindow
+        ? "older_than_retention"
+        : null;
 
   // Strictly mutually exclusive status buckets that ALWAYS sum to totalInvoices:
   // awaitingPaymentCount + readyToReconcileCount + paidCount + cancelledCount === totalInvoices
@@ -1683,6 +2045,10 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
       invoiceRouterId: config.invoiceRouterId,
       invoiceRouterExplorerUrl: contractExplorerUrl(config.invoiceRouterId),
       totalInvoices: validInvoices.length,
+      totalOnChainInvoiceIds: invoiceIds.length,
+      failedInvoiceIds,
+      failedInvoiceReadsCount: failedInvoiceIds.length,
+      partialInvoiceRead: failedInvoiceIds.length > 0,
       openCount: awaitingPaymentCount,
       awaitingPaymentCount,
       paidCount,
@@ -1695,6 +2061,7 @@ export async function getInvoicesWithLiveMuxedEvents(owner) {
         ...eventScan.scanWindow,
         earliestOpenInvoiceCreatedLedger,
         coversAllOpenInvoices,
+        incompleteReason,
       },
     },
   };
@@ -2273,14 +2640,15 @@ async function readAgentPolicyLive(
   smartAccountId,
   ruleId,
   currentLedger,
-  knownRuleValidUntil = undefined
+  knownRuleValidUntil = undefined,
+  { readView = readContractView } = {}
 ) {
   const ruleScVal = xdr.ScVal.scvU32(ruleId);
   const saScVal = Address.fromString(smartAccountId).toScVal();
 
   let policy;
   try {
-    policy = await readContractView(config.agentPolicyId, "get_policy", [
+    policy = await readView(config.agentPolicyId, "get_policy", [
       ruleScVal,
       saScVal,
     ]);
@@ -2300,18 +2668,18 @@ async function readAgentPolicyLive(
   }
 
   const [spentRawVal, receiptsRawVal, ruleValidUntil] = await Promise.all([
-    readContractView(config.agentPolicyId, "get_spent_in_period", [
+    readView(config.agentPolicyId, "get_spent_in_period", [
       ruleScVal,
       saScVal,
     ]),
-    readContractView(config.agentPolicyId, "get_receipts", [
+    readView(config.agentPolicyId, "get_receipts", [
       ruleScVal,
       saScVal,
     ]),
     knownRuleValidUntil !== undefined
       ? Promise.resolve(knownRuleValidUntil)
       : StrKey.isValidContract(smartAccountId)
-        ? readContractView(smartAccountId, "get_context_rule", [ruleScVal])
+        ? readView(smartAccountId, "get_context_rule", [ruleScVal])
             .then((r) => (r?.valid_until != null ? Number(r.valid_until) : null))
             .catch(() => null)
         : Promise.resolve(null),
@@ -2403,7 +2771,11 @@ async function readAgentPolicyLive(
   };
 }
 
-export async function getAgentPolicyState(smartAccountId, ruleIdInput) {
+export async function getAgentPolicyState(
+  smartAccountId,
+  ruleIdInput,
+  { readView = readContractView, getNetworkState = getLatestNetworkState } = {}
+) {
   if (!isValidStellarAddress(smartAccountId)) {
     const err = new Error(
       `Invalid smartAccountId "${smartAccountId}": expected C... or G...`
@@ -2413,21 +2785,15 @@ export async function getAgentPolicyState(smartAccountId, ruleIdInput) {
     throw err;
   }
 
-  const ruleId = Number.parseInt(String(ruleIdInput), 10);
-  if (!Number.isInteger(ruleId) || ruleId < 0 || String(ruleId) !== String(ruleIdInput).trim()) {
-    const err = new Error(
-      `Invalid ruleId "${ruleIdInput}": expected non-negative integer`
-    );
-    err.statusCode = 400;
-    err.code = "INVALID_RULE_ID";
-    throw err;
-  }
+  const ruleId = parseRuleIdInput(ruleIdInput);
 
-  const network = await getLatestNetworkState();
+  const network = await getNetworkState();
   const data = await readAgentPolicyLive(
     smartAccountId,
     ruleId,
-    network.sequence
+    network.sequence,
+    undefined,
+    { readView }
   );
 
   return {

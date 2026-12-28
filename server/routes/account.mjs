@@ -4,6 +4,7 @@
  * Mounted at `/api` in `server/index.mjs`:
  * - GET /api/health
  * - GET /api/account/:contractId/summary
+ * - GET /api/account/:contractId/rules/:ruleId
  * - GET /api/invoices/:owner
  * - GET /api/oracles
  * - GET /api/agents/:smartAccountId/:ruleId
@@ -22,6 +23,7 @@ import {
   getInvoicesWithLiveMuxedEvents,
   getOracleAndPoolState,
   getProofManifest,
+  getSmartAccountRulePresence,
 } from "../indexer.mjs";
 
 function sendSuccess(res, result) {
@@ -47,12 +49,22 @@ function sendError(res, err, fallbackCode = "INDEXER_ERROR") {
   });
 }
 
-export function createAccountRouter() {
+export function createAccountRouter(deps = {}) {
+  const handlers = {
+    getHealthState,
+    getAccountSummary,
+    getSmartAccountRulePresence,
+    getInvoicesWithLiveMuxedEvents,
+    getOracleAndPoolState,
+    getAgentPolicyState,
+    getProofManifest,
+    ...deps,
+  };
   const router = Router();
 
   router.get("/health", async (_req, res) => {
     try {
-      const result = await getHealthState();
+      const result = await handlers.getHealthState();
       return sendSuccess(res, result);
     } catch (err) {
       return sendError(res, err, "HEALTH_CHECK_FAILED");
@@ -61,16 +73,28 @@ export function createAccountRouter() {
 
   router.get("/account/:contractId/summary", async (req, res) => {
     try {
-      const result = await getAccountSummary(req.params.contractId);
+      const result = await handlers.getAccountSummary(req.params.contractId);
       return sendSuccess(res, result);
     } catch (err) {
       return sendError(res, err, "ACCOUNT_SUMMARY_FAILED");
     }
   });
 
+  router.get("/account/:contractId/rules/:ruleId", async (req, res) => {
+    try {
+      const result = await handlers.getSmartAccountRulePresence(
+        req.params.contractId,
+        req.params.ruleId
+      );
+      return sendSuccess(res, result);
+    } catch (err) {
+      return sendError(res, err, "RULE_PRESENCE_FAILED");
+    }
+  });
+
   router.get("/invoices/:owner", async (req, res) => {
     try {
-      const result = await getInvoicesWithLiveMuxedEvents(req.params.owner);
+      const result = await handlers.getInvoicesWithLiveMuxedEvents(req.params.owner);
       return sendSuccess(res, result);
     } catch (err) {
       return sendError(res, err, "INVOICES_SCAN_FAILED");
@@ -87,7 +111,7 @@ export function createAccountRouter() {
         typeof req.query?.slippageBps === "string"
           ? req.query.slippageBps.trim()
           : undefined;
-      const result = await getOracleAndPoolState({
+      const result = await handlers.getOracleAndPoolState({
         ...(amountUsdc !== undefined && amountUsdc !== "" ? { amountUsdc } : {}),
         ...(slippageBps !== undefined && slippageBps !== ""
           ? { slippageBps }
@@ -101,7 +125,7 @@ export function createAccountRouter() {
 
   router.get("/agents/:smartAccountId/:ruleId", async (req, res) => {
     try {
-      const result = await getAgentPolicyState(
+      const result = await handlers.getAgentPolicyState(
         req.params.smartAccountId,
         req.params.ruleId
       );
@@ -113,7 +137,7 @@ export function createAccountRouter() {
 
   router.get("/proof", async (_req, res) => {
     try {
-      const result = await getProofManifest();
+      const result = await handlers.getProofManifest();
       return sendSuccess(res, result);
     } catch (err) {
       return sendError(res, err, "PROOF_MANIFEST_FAILED");

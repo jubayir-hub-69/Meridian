@@ -52,6 +52,26 @@ import {
   type MlDsaKeypairHex,
 } from "../lib/stellar";
 import {
+  canRunTourStep,
+  createTourContextForAccount,
+  executeTourStep1,
+  executeTourStep5,
+  extractInvoiceReconciliationTarget,
+  extractRuleIdFromReturnValue,
+  findAgentRuleIdByPublicKey,
+  findInvoiceByExactMemo,
+  findPqRuleIdByKeyHash,
+  getTourAccountIdentityKey,
+  hasSigningTourAccount,
+  isSacBalanceAvailable,
+  reconcileTourContextOnAccountChange,
+  resolveActiveTourAccountId,
+  resolveStep2InvoiceCreation,
+  resolveTourAgentCredentials,
+  type InvoiceReconciliationTarget,
+  type TourRunContext,
+} from "../lib/tourGuards";
+import {
   AddressPill,
   AlertBanner,
   Button,
@@ -149,19 +169,6 @@ function emptySteps(): Record<number, StepState> {
   return out;
 }
 
-interface Step2Checkpoint {
-  accountId: string;
-  runNonce: string;
-  idempotencyKey: string;
-  invoiceId?: string;
-  createTxHash?: string;
-  createExplorerUrl?: string;
-  muxedW?: string;
-  payTxHash?: string;
-  payExplorerUrl?: string;
-  payClient?: string;
-}
-
 interface TourAccounting {
   startUsdc: number | null;
   invoiceUsdc: number;
@@ -182,20 +189,6 @@ function emptyAccounting(): TourAccounting {
     mldsaUsdc: 0,
     endUsdc: null,
   };
-}
-
-interface TourRunContext {
-  smartAccountId?: string;
-  ownerSecret?: string;
-  ownerPublicKey?: string;
-  supplierPublicKey?: string;
-  agentRuleId?: number;
-  agentSecret?: string;
-  agentPublicKey?: string;
-  x402PayTo?: string;
-  mldsaKeypair?: MlDsaKeypairHex;
-  mldsaRuleId?: number;
-  step2?: Step2Checkpoint;
 }
 
 function isDeterministicContractError(msg: string): boolean {
@@ -274,19 +267,6 @@ function formatFriendlyTourError(err: unknown): string {
   return raw.length > 240 ? `${raw.slice(0, 240)}…` : raw;
 }
 
-function extractRuleIdFromReturnValue(val: unknown): number | null {
-  if (typeof val === "number" && Number.isInteger(val) && val >= 0) return val;
-  if (typeof val === "bigint" && val >= 0n) return Number(val);
-  if (val && typeof val === "object" && "id" in val) {
-    const rawId = (val as { id: unknown }).id;
-    if (typeof rawId === "number" && Number.isInteger(rawId) && rawId >= 0) {
-      return rawId;
-    }
-    if (typeof rawId === "bigint" && rawId >= 0n) return Number(rawId);
-  }
-  return null;
-}
-
 export function TourPage() {
   const {
     contracts,
@@ -294,7 +274,7 @@ export function TourPage() {
     activeAccount,
     summary,
     setActiveAccount,
-    updateActiveAccount,
+    updateAccountById,
     recordSessionTx,
     refreshSummary,
     refreshSummaryAfterTx,
@@ -318,46 +298,35 @@ export function TourPage() {
   const [activeStepId, setActiveStepId] = useState<number | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [deployFreshForRun, setDeployFreshForRun] = useState<boolean>(false);
+  const [, setTourCtxVersion] = useState<number>(0);
 
-  const hasActiveEd25519 = Boolean(
-    activeAccount?.mode === "ed25519" &&
-      activeAccount.contractId &&
-      activeAccount.ownerSecret
-  );
+  const hasActiveEd25519 = hasSigningTourAccount(activeAccount);
 
   // Ref holds live mutable state across sequential steps in "Run Full Golden Path"
-  const runCtxRef = useRef<TourRunContext>({
-    smartAccountId:
-      activeAccount?.mode === "ed25519" ? activeAccount.contractId : undefined,
-    ownerSecret:
-      activeAccount?.mode === "ed25519" ? activeAccount.ownerSecret : undefined,
-    ownerPublicKey:
-      activeAccount?.mode === "ed25519"
-        ? activeAccount.ownerPublicKey
-        : undefined,
-    agentRuleId: activeAccount?.agentSession?.ruleId,
-    agentSecret: activeAccount?.agentSession?.secret,
-    agentPublicKey: activeAccount?.agentSession?.publicKey,
-    mldsaKeypair: activeAccount?.mldsaKeypair,
-    mldsaRuleId: activeAccount?.mldsaRuleId,
-  });
+  const runCtxRef = useRef<TourRunContext>(
+    createTourContextForAccount(activeAccount)
+  );
+  const lastAccountKeyRef = useRef<string>(
+    getTourAccountIdentityKey(activeAccount)
+  );
 
-  // Sync runCtxRef when the user switches accounts outside an active run
+  // Sync runCtxRef and reset tour state whenever activeAccount disconnects or switches outside an active run
   useEffect(() => {
     if (runningAll || activeStepId !== null) return;
-    if (activeAccount?.mode === "ed25519" && activeAccount.ownerSecret) {
-      if (runCtxRef.current.smartAccountId !== activeAccount.contractId) {
-        runCtxRef.current = {
-          smartAccountId: activeAccount.contractId,
-          ownerSecret: activeAccount.ownerSecret,
-          ownerPublicKey: activeAccount.ownerPublicKey,
-          agentRuleId: activeAccount.agentSession?.ruleId,
-          agentSecret: activeAccount.agentSession?.secret,
-          agentPublicKey: activeAccount.agentSession?.publicKey,
-          mldsaKeypair: activeAccount.mldsaKeypair,
-          mldsaRuleId: activeAccount.mldsaRuleId,
-        };
-      }
+    const synced = reconcileTourContextOnAccountChange(
+      runCtxRef.current,
+      activeAccount,
+      lastAccountKeyRef.current
+    );
+    lastAccountKeyRef.current = synced.nextAccountKey;
+    runCtxRef.current = synced.nextCtx;
+    if (synced.shouldResetProgress) {
+      setSteps(emptySteps());
+      updateTourAccounting(emptyAccounting());
+      setBannerError(null);
+    }
+    if (synced.changed || synced.shouldResetProgress) {
+      setTourCtxVersion((v) => v + 1);
     }
   }, [activeAccount, activeStepId, runningAll]);
 
@@ -368,19 +337,25 @@ export function TourPage() {
     }));
   };
 
-  const ensureAccountReady = () => {
+  const ensureAccountReady = (fromFullRun = false) => {
     const ctx = runCtxRef.current;
-    if (ctx.smartAccountId && ctx.ownerSecret) {
-      return {
-        smartAccountId: ctx.smartAccountId,
-        ownerSecret: ctx.ownerSecret,
-      };
-    }
-    if (
-      activeAccount?.mode === "ed25519" &&
-      activeAccount.contractId &&
-      activeAccount.ownerSecret
-    ) {
+    if (fromFullRun) {
+      if (ctx.smartAccountId && ctx.ownerSecret) {
+        return {
+          smartAccountId: ctx.smartAccountId,
+          ownerSecret: ctx.ownerSecret,
+        };
+      }
+    } else if (hasSigningTourAccount(activeAccount)) {
+      if (
+        ctx.smartAccountId === activeAccount.contractId &&
+        ctx.ownerSecret
+      ) {
+        return {
+          smartAccountId: ctx.smartAccountId,
+          ownerSecret: ctx.ownerSecret,
+        };
+      }
       ctx.smartAccountId = activeAccount.contractId;
       ctx.ownerSecret = activeAccount.ownerSecret;
       ctx.ownerPublicKey = activeAccount.ownerPublicKey;
@@ -394,7 +369,11 @@ export function TourPage() {
     );
   };
 
-  const runStep = async (stepId: number): Promise<boolean> => {
+  const runStep = async (
+    stepId: number,
+    options?: { fromFullRun?: boolean }
+  ): Promise<boolean> => {
+    const fromFullRun = Boolean(options?.fromFullRun);
     setBannerError(null);
     setActiveStepId(stepId);
     patchStep(stepId, {
@@ -411,83 +390,79 @@ export function TourPage() {
       // STEP 1: Reuse Active Funded Account (default) OR Deploy Brand-New
       // ------------------------------------------------------------------
       if (stepId === 1) {
-        const canReuseActive = Boolean(
-          !deployFreshForRun &&
-            activeAccount?.mode === "ed25519" &&
-            activeAccount.contractId &&
-            activeAccount.ownerSecret
-        );
+        const step1Result = await executeTourStep1({
+          runCtx: runCtxRef.current,
+          activeAccount,
+          deployFreshForRun,
+          fetchAccountSummary: (contractId) =>
+            withTransientRetry(
+              () => fetchAccountSummary(contractId),
+              "reading active Smart Account balance"
+            ),
+          deploySmartAccount: () =>
+            withTransientRetry(
+              () => deploySmartAccountGasless(contracts),
+              "deploying gasless Smart Account"
+            ),
+          fundAccount: (contractId, amountStr) =>
+            withTransientRetry(
+              () => fundAccountFaucet(contractId, amountStr),
+              "funding Smart Account with Circle Testnet USDC"
+            ),
+          persistAccount: (acct) => {
+            setActiveAccount(acct);
+          },
+          onDeployTx: (deployed) => {
+            recordSessionTx({
+              hash: deployed.txHash,
+              explorerUrl: deployed.explorerUrl,
+              label: "Tour Step 1: Deploy Gasless Testnet Smart Account",
+              category: "account",
+              accountId: deployed.contractId,
+              step: "Step 1",
+              ledger: deployed.ledger,
+              sponsorMode: deployed.sponsorMode,
+            });
+          },
+          onFundTx: (funded, contractId, meta) => {
+            recordSessionTx({
+              hash: funded.transferTx,
+              explorerUrl: funded.explorerUrls.transfer,
+              label: meta.isTopUp
+                ? `Tour Step 1: Top up Active Account (+${funded.usdcAmount} Circle USDC)`
+                : `Tour Step 1: Fund ${funded.usdcAmount} Circle Testnet USDC`,
+              category: "faucet",
+              accountId: contractId,
+              step: "Step 1",
+              ledger: funded.ledger,
+            });
+          },
+          onSubstatus: (substatus) => {
+            patchStep(1, { substatus });
+          },
+        });
 
-        if (canReuseActive && activeAccount?.ownerSecret) {
-          patchStep(1, {
-            substatus: `Checking live Circle USDC balance on active Smart Account (${activeAccount.contractId.slice(0, 8)}...)...`,
-          });
-
-          const liveSum = await withTransientRetry(
-            () => fetchAccountSummary(activeAccount.contractId),
-            "reading active Smart Account balance"
-          );
-          const liveUsdc = liveSum.data.balances.USDC.amount;
-
-          // Keep account active and update runCtxRef (clear step2 only if switching accounts)
-          if (runCtxRef.current.smartAccountId !== activeAccount.contractId) {
-            runCtxRef.current = {
-              smartAccountId: activeAccount.contractId,
-              ownerSecret: activeAccount.ownerSecret,
-              ownerPublicKey: activeAccount.ownerPublicKey,
-              agentRuleId: activeAccount.agentSession?.ruleId,
-              agentSecret: activeAccount.agentSession?.secret,
-              agentPublicKey: activeAccount.agentSession?.publicKey,
-              mldsaKeypair: activeAccount.mldsaKeypair,
-              mldsaRuleId: activeAccount.mldsaRuleId,
-            };
-          } else {
-            runCtxRef.current.smartAccountId = activeAccount.contractId;
-            runCtxRef.current.ownerSecret = activeAccount.ownerSecret;
-            runCtxRef.current.ownerPublicKey = activeAccount.ownerPublicKey;
-          }
-
-          let finalUsdcStr = liveUsdc.toFixed(4);
+        if (step1Result.mode === "reused_active") {
+          const { contractId, liveUsdc, toppedUpAmount, funded } = step1Result;
+          const finalUsdcStr = funded
+            ? funded.balanceUsdc ||
+              (liveUsdc + Number(funded.usdcAmount)).toFixed(4)
+            : liveUsdc.toFixed(4);
           const step1Txs: StepTxProof[] = [];
-          if (activeAccount.deployTxHash) {
+          if (activeAccount?.deployTxHash) {
             step1Txs.push({
               label: "Active Account Deploy",
               hash: activeAccount.deployTxHash,
             });
           }
-
-          let toppedUpAmount: string | null = null;
-          let topUpLedger: number | undefined;
-          if (liveUsdc < 12) {
-            const topUpNeeded = Math.max(5, Math.ceil(15.5 - liveUsdc));
-            const topUpStr = String(topUpNeeded);
-            patchStep(1, {
-              substatus: `Active account holds ${liveUsdc.toFixed(2)} USDC (< 12 USDC) — topping up +${topUpStr} real Circle Testnet USDC...`,
+          if (funded?.sdexSwapTx) {
+            step1Txs.push({
+              label: "Horizon SDEX Swap",
+              hash: funded.sdexSwapTx,
+              explorerUrl: funded.explorerUrls.sdexSwap ?? undefined,
             });
-            const funded = await withTransientRetry(
-              () => fundAccountFaucet(activeAccount.contractId, topUpStr),
-              "topping up active Smart Account with Circle Testnet USDC"
-            );
-            toppedUpAmount = funded.usdcAmount;
-            topUpLedger = funded.ledger;
-            finalUsdcStr =
-              funded.balanceUsdc || (liveUsdc + Number(funded.usdcAmount)).toFixed(4);
-            recordSessionTx({
-              hash: funded.transferTx,
-              explorerUrl: funded.explorerUrls.transfer,
-              label: `Tour Step 1: Top up Active Account (+${funded.usdcAmount} Circle USDC)`,
-              category: "faucet",
-              accountId: activeAccount.contractId,
-              step: "Step 1",
-              ledger: funded.ledger,
-            });
-            if (funded.sdexSwapTx) {
-              step1Txs.push({
-                label: "Horizon SDEX Swap",
-                hash: funded.sdexSwapTx,
-                explorerUrl: funded.explorerUrls.sdexSwap ?? undefined,
-              });
-            }
+          }
+          if (funded) {
             step1Txs.push({
               label: `+${funded.usdcAmount} USDC Top-Up`,
               hash: funded.transferTx,
@@ -495,11 +470,13 @@ export function TourPage() {
             });
           }
 
-          const step1Sum = topUpLedger
-            ? await refreshSummaryAfterTx(activeAccount.contractId, topUpLedger)
-            : await refreshSummary(activeAccount.contractId);
+          const step1Sum = funded?.ledger
+            ? await refreshSummaryAfterTx(contractId, funded.ledger)
+            : await refreshSummary(contractId);
           const recordedStart =
-            step1Sum?.balances.USDC.amount ?? Number(finalUsdcStr);
+            step1Sum && isSacBalanceAvailable(step1Sum.balances.USDC)
+              ? step1Sum.balances.USDC.amount
+              : Number(finalUsdcStr);
           updateTourAccounting({
             startUsdc: Number.isFinite(recordedStart) ? recordedStart : null,
             invoiceUsdc: 0,
@@ -514,14 +491,14 @@ export function TourPage() {
             status: "passed",
             substatus: "",
             summary: toppedUpAmount
-              ? `Using Active Smart Account (${activeAccount.contractId.slice(0, 8)}...) — topped up +${toppedUpAmount} USDC to ${finalUsdcStr} real Circle Testnet USDC without displacing your account.`
-              : `Using Active Smart Account (${activeAccount.contractId.slice(0, 8)}...) with ${finalUsdcStr} real Circle Testnet USDC already available — zero account displacement.`,
+              ? `Using Active Smart Account (${contractId.slice(0, 8)}...) — topped up +${toppedUpAmount} USDC to ${finalUsdcStr} real Circle Testnet USDC without displacing your account.`
+              : `Using Active Smart Account (${contractId.slice(0, 8)}...) with ${finalUsdcStr} real Circle Testnet USDC already available — zero account displacement.`,
             txs: step1Txs,
             addresses: [
               {
                 label: "Verified Account",
-                address: activeAccount.contractId,
-                explorerUrl: accountExplorerUrl(activeAccount.contractId),
+                address: contractId,
+                explorerUrl: accountExplorerUrl(contractId),
               },
             ],
             badges: [
@@ -535,67 +512,21 @@ export function TourPage() {
           return true;
         }
 
-        // Explicit brand-new Smart Account deployment (either toggled on OR no Ed25519 account active)
-        patchStep(1, {
-          substatus: "Deploying brand-new 0-XLM Smart Account gaslessly via /api/relayer...",
-        });
-        const deployed = await withTransientRetry(
-          () => deploySmartAccountGasless(contracts),
-          "deploying gasless Smart Account"
-        );
-        recordSessionTx({
-          hash: deployed.txHash,
-          explorerUrl: deployed.explorerUrl,
-          label: "Tour Step 1: Deploy Gasless Testnet Smart Account",
-          category: "account",
-          accountId: deployed.contractId,
-          step: "Step 1",
-          ledger: deployed.ledger,
-          sponsorMode: deployed.sponsorMode,
-        });
-
-        patchStep(1, {
-          substatus:
-            "Funding brand-new Smart Account with 15 official Circle Testnet USDC...",
-        });
-        const funded = await withTransientRetry(
-          () => fundAccountFaucet(deployed.contractId, "15"),
-          "funding new Smart Account with Circle Testnet USDC"
-        );
-        recordSessionTx({
-          hash: funded.transferTx,
-          explorerUrl: funded.explorerUrls.transfer,
-          label: "Tour Step 1: Fund 15 Circle Testnet USDC",
-          category: "faucet",
-          accountId: deployed.contractId,
-          step: "Step 1",
-          ledger: funded.ledger,
-        });
-
-        // Fresh account starts a clean runCtxRef (clears any previous account's step2 checkpoint)
-        runCtxRef.current = {
-          smartAccountId: deployed.contractId,
-          ownerSecret: deployed.ownerSecret,
-          ownerPublicKey: deployed.ownerPublicKey,
-        };
-
-        // Appends/upserts into savedAccounts so any previously funded account stays 1-click restorable!
-        setActiveAccount({
-          contractId: deployed.contractId,
-          mode: "ed25519",
-          label: `Live Tour Account (${deployed.contractId.slice(0, 6)})`,
-          ownerSecret: deployed.ownerSecret,
-          ownerPublicKey: deployed.ownerPublicKey,
-          createdAt: new Date().toISOString(),
-          deployTxHash: deployed.txHash,
-        });
+        const {
+          contractId,
+          deployTxHash,
+          deployExplorerUrl,
+          sponsorMode,
+          funded,
+        } = step1Result;
         const step1FreshSum = await refreshSummaryAfterTx(
-          deployed.contractId,
+          contractId,
           funded.ledger
         );
         const recordedFreshStart =
-          step1FreshSum?.balances.USDC.amount ??
-          Number(funded.balanceUsdc || funded.usdcAmount);
+          step1FreshSum && isSacBalanceAvailable(step1FreshSum.balances.USDC)
+            ? step1FreshSum.balances.USDC.amount
+            : Number(funded.balanceUsdc || funded.usdcAmount);
         updateTourAccounting({
           startUsdc: Number.isFinite(recordedFreshStart)
             ? recordedFreshStart
@@ -611,12 +542,12 @@ export function TourPage() {
         patchStep(1, {
           status: "passed",
           substatus: "",
-          summary: `Brand-new Smart Account deployed gaslessly (${deployed.sponsorMode}) with 0 XLM and funded with ${funded.balanceUsdc || funded.usdcAmount} official Circle Testnet USDC (any previous accounts remain saved in Account Switcher).`,
+          summary: `Brand-new Smart Account deployed gaslessly (${sponsorMode}) with 0 XLM and funded with ${funded.balanceUsdc || funded.usdcAmount} official Circle Testnet USDC (any previous accounts remain saved in Account Switcher).`,
           txs: [
             {
               label: "Deploy Smart Account",
-              hash: deployed.txHash,
-              explorerUrl: deployed.explorerUrl,
+              hash: deployTxHash,
+              explorerUrl: deployExplorerUrl,
             },
             ...(funded.sdexSwapTx
               ? [
@@ -628,7 +559,7 @@ export function TourPage() {
                 ]
               : []),
             {
-              label: "15 USDC SAC Transfer",
+              label: `${funded.usdcAmount || "15"} USDC SAC Transfer`,
               hash: funded.transferTx,
               explorerUrl: funded.explorerUrls.transfer,
             },
@@ -636,13 +567,16 @@ export function TourPage() {
           addresses: [
             {
               label: "Verified Account",
-              address: deployed.contractId,
-              explorerUrl: accountExplorerUrl(deployed.contractId),
+              address: contractId,
+              explorerUrl: accountExplorerUrl(contractId),
             },
           ],
           badges: [
             { label: "0 XLM Required", variant: "emerald" },
-            { label: `${funded.balanceUsdc || funded.usdcAmount} USDC Live`, variant: "indigo" },
+            {
+              label: `${funded.balanceUsdc || funded.usdcAmount} USDC Live`,
+              variant: "indigo",
+            },
           ],
         });
         return true;
@@ -652,7 +586,7 @@ export function TourPage() {
       // STEP 2: CAP-84 W... Invoice + Idempotent Payment + RPC Reconcile
       // ------------------------------------------------------------------
       if (stepId === 2) {
-        const { smartAccountId, ownerSecret } = ensureAccountReady();
+        const { smartAccountId, ownerSecret } = ensureAccountReady(fromFullRun);
 
         if (
           !runCtxRef.current.step2 ||
@@ -664,13 +598,16 @@ export function TourPage() {
           runCtxRef.current.step2 = {
             accountId: smartAccountId,
             runNonce,
+            tourMemoNote: `Protocol 30 CAP-84 Live Tour [${runNonce}]`,
             idempotencyKey: `tour-step2-${smartAccountId}-${runNonce}`,
           };
         }
         const cp = runCtxRef.current.step2;
-        const tourMemoNote = `Protocol 30 CAP-84 Live Tour [${cp.runNonce}]`;
+        const tourMemoNote =
+          cp.tourMemoNote || `Protocol 30 CAP-84 Live Tour [${cp.runNonce}]`;
+        cp.tourMemoNote = tourMemoNote;
 
-        // Sub-stage A: Check checkpoint AND live invoices BEFORE creating a new invoice
+        // Sub-stage A: Check checkpoint & live invoices strictly by memoNote before creating
         patchStep(2, {
           substatus: "Checking live invoices for an active Tour invoice checkpoint...",
         });
@@ -678,117 +615,106 @@ export function TourPage() {
           () => fetchInvoices(smartAccountId),
           "checking existing invoices on Stellar Testnet"
         );
-        let existingInv =
-          (cp.invoiceId
-            ? initialInvList.data.invoices.find((i) => i.id === cp.invoiceId)
-            : undefined) ??
-          initialInvList.data.invoices.find(
-            (i) =>
-              i.label === "Meridian Tour Invoice" &&
-              i.status === "Open" &&
-              (i.memoNote === tourMemoNote || i.readyForReconciliation)
-          );
 
-        if (existingInv) {
-          cp.invoiceId = existingInv.id;
-          cp.muxedW =
-            existingInv.muxedAddress ||
-            deriveMuxedContractAddress(smartAccountId, existingInv.id);
-          cp.idempotencyKey = `tour-step2-${smartAccountId}-${existingInv.id}`;
-          if (existingInv.readyForReconciliation && existingInv.latestMuxedEvent) {
-            cp.payTxHash = cp.payTxHash || existingInv.latestMuxedEvent.txHash;
-            cp.payExplorerUrl =
-              cp.payExplorerUrl || existingInv.latestMuxedEvent.explorerUrl;
-            cp.payClient = cp.payClient || existingInv.latestMuxedEvent.from;
-          }
-        } else if (!cp.invoiceId) {
-          patchStep(2, {
-            substatus: "Creating CAP-84 invoice (0.20 Circle USDC) via gasless relayer...",
-          });
-          const createSpec = buildInvoiceCreateCall({
-            owner: smartAccountId,
-            label: "Meridian Tour Invoice",
-            expectedAmountStroops: 2_000_000n, // 0.20 USDC
-            memoNote: tourMemoNote,
-            contracts,
-          });
-
-          const createOutcome = await withTransientRetry(async (attempt) => {
-            // If retrying after a network drop, check whether the prior submit already landed on-chain
-            if (attempt > 1) {
-              const retryList = await fetchInvoices(smartAccountId);
-              const landed = retryList.data.invoices.find(
-                (i) =>
-                  i.label === "Meridian Tour Invoice" &&
-                  i.memoNote === tourMemoNote
-              );
-              if (landed) {
-                return { existingId: landed.id, createRes: null };
-              }
-            }
-            const res = await invokeFromSmartAccount({
-              smartAccountId,
-              ownerSecret,
-              ...createSpec,
+        const created = await resolveStep2InvoiceCreation({
+          cp,
+          smartAccountId,
+          initialInvoices: initialInvList.data.invoices,
+          fetchInvoices: (owner) => fetchInvoices(owner),
+          maxPollAttempts: 5,
+          pollDelayMs: 1200,
+          createInvoice: async (memoNote) => {
+            patchStep(2, {
+              substatus:
+                "Creating CAP-84 invoice (0.20 Circle USDC) via gasless relayer...",
+            });
+            const createSpec = buildInvoiceCreateCall({
+              owner: smartAccountId,
+              label: "Meridian Tour Invoice",
+              expectedAmountStroops: 2_000_000n, // 0.20 USDC
+              memoNote,
               contracts,
             });
-            return { existingId: null, createRes: res };
-          }, "creating CAP-84 invoice");
-
-          let resolvedInvoiceId = createOutcome.existingId ?? "";
-          if (!resolvedInvoiceId && createOutcome.createRes) {
-            const createRes = createOutcome.createRes;
-            cp.createTxHash = createRes.hash;
-            cp.createExplorerUrl = createRes.explorerUrl;
-            resolvedInvoiceId =
-              createRes.returnValue !== null &&
-              createRes.returnValue !== undefined
-                ? BigInt(String(createRes.returnValue)).toString()
-                : "";
-            if (!resolvedInvoiceId) {
-              const fallbackList = await withTransientRetry(
-                () => fetchInvoices(smartAccountId),
-                "resolving created invoice ID"
-              );
-              const matched =
-                fallbackList.data.invoices.find(
-                  (i) => i.memoNote === tourMemoNote
-                ) ??
-                fallbackList.data.invoices[
-                  fallbackList.data.invoices.length - 1
-                ];
-              if (!matched) {
-                throw new Error(
-                  "Invoice created on-chain but could not resolve invoice ID from RPC."
+            return withTransientRetry(async (attempt) => {
+              // If retrying after a network drop, check whether the prior submit already landed on-chain
+              if (attempt > 1) {
+                const retryList = await fetchInvoices(smartAccountId);
+                const landed = findInvoiceByExactMemo(
+                  retryList.data.invoices,
+                  memoNote
                 );
+                if (landed) {
+                  return {
+                    existingId: landed.id,
+                    existingInv: landed,
+                    createRes: null,
+                  };
+                }
               }
-              resolvedInvoiceId = matched.id;
-            }
-            recordSessionTx({
-              hash: createRes.hash,
-              explorerUrl: createRes.explorerUrl,
-              label: `Tour Step 2: Create CAP-84 Invoice #${resolvedInvoiceId} (0.20 USDC)`,
-              category: "invoice",
-              accountId: smartAccountId,
-              step: "Step 2",
-              ledger: createRes.ledger,
-              sponsorMode: createRes.sponsorMode,
+              const res = await invokeFromSmartAccount({
+                smartAccountId,
+                ownerSecret,
+                ...createSpec,
+                contracts,
+              });
+              return { existingId: null, createRes: res };
+            }, "creating CAP-84 invoice");
+          },
+          onCreateSubmitted: () => {
+            patchStep(2, {
+              substatus:
+                "Invoice tx submitted — confirming invoice ID by exact memo on Stellar Testnet RPC...",
             });
-          }
+          },
+        });
 
-          cp.invoiceId = resolvedInvoiceId;
-          cp.muxedW = deriveMuxedContractAddress(
-            smartAccountId,
-            resolvedInvoiceId
-          );
-          cp.idempotencyKey = `tour-step2-${smartAccountId}-${resolvedInvoiceId}`;
+        const invoiceId = created.invoiceId;
+        let existingInv = created.existingInv ?? undefined;
+
+        if (created.createRes) {
+          recordSessionTx({
+            hash: created.createRes.hash,
+            explorerUrl: created.createRes.explorerUrl,
+            label: `Tour Step 2: Create CAP-84 Invoice #${invoiceId} (0.20 USDC)`,
+            category: "invoice",
+            accountId: smartAccountId,
+            step: "Step 2",
+            ledger: created.createRes.ledger,
+            sponsorMode: created.createRes.sponsorMode,
+          });
+        } else if (created.resolvedFromPendingCreate && cp.createTxHash) {
+          recordSessionTx({
+            hash: cp.createTxHash,
+            explorerUrl: cp.createExplorerUrl,
+            label: `Tour Step 2: Create CAP-84 Invoice #${invoiceId} (0.20 USDC)`,
+            category: "invoice",
+            accountId: smartAccountId,
+            step: "Step 2",
+            ledger: cp.createLedger,
+            sponsorMode: cp.createSponsorMode,
+          });
         }
 
-        const invoiceId = cp.invoiceId!;
         const muxedW =
-          cp.muxedW || deriveMuxedContractAddress(smartAccountId, invoiceId);
+          existingInv?.muxedAddress ||
+          cp.muxedW ||
+          deriveMuxedContractAddress(smartAccountId, invoiceId);
         cp.muxedW = muxedW;
         cp.idempotencyKey = `tour-step2-${smartAccountId}-${invoiceId}`;
+
+        // Hydrate validated payment details if already ready for reconciliation (NEVER latestMuxedEvent)
+        if (existingInv?.readyForReconciliation) {
+          const validatedExisting =
+            extractInvoiceReconciliationTarget(existingInv);
+          if (validatedExisting) {
+            cp.payTxHash = cp.payTxHash || validatedExisting.txHashHex;
+            cp.payExplorerUrl =
+              cp.payExplorerUrl || validatedExisting.explorerUrl;
+            cp.payClient = cp.payClient || validatedExisting.payer;
+            cp.payAmountStroops =
+              cp.payAmountStroops || validatedExisting.paidAmountStroops;
+          }
+        }
 
         // Sub-stage B: Idempotent Remote Client Payment to W... (skip if already paid or readyForReconciliation!)
         const alreadyReconciled = Boolean(
@@ -803,13 +729,15 @@ export function TourPage() {
               existingInv = prePayList.data.invoices.find(
                 (i) => i.id === invoiceId
               );
-              if (
-                existingInv?.readyForReconciliation &&
-                existingInv.latestMuxedEvent
-              ) {
-                cp.payTxHash = existingInv.latestMuxedEvent.txHash;
-                cp.payExplorerUrl = existingInv.latestMuxedEvent.explorerUrl;
-                cp.payClient = existingInv.latestMuxedEvent.from;
+              if (existingInv?.readyForReconciliation) {
+                const validatedPrePay =
+                  extractInvoiceReconciliationTarget(existingInv);
+                if (validatedPrePay) {
+                  cp.payTxHash = validatedPrePay.txHashHex;
+                  cp.payExplorerUrl = validatedPrePay.explorerUrl;
+                  cp.payClient = validatedPrePay.payer;
+                  cp.payAmountStroops = validatedPrePay.paidAmountStroops;
+                }
               }
             } catch {
               // Proceed to idempotent faucet endpoint below
@@ -827,6 +755,8 @@ export function TourPage() {
             cp.payTxHash = remotePay.transferTxHash;
             cp.payExplorerUrl = remotePay.explorerUrl;
             cp.payClient = remotePay.clientPublicKey;
+            cp.payAmountStroops = BigInt(remotePay.amountStroops || "2000000");
+            cp.selfPaid = true;
             const paidNum = Number(remotePay.amountUsdc || "0.20");
             if (Number.isFinite(paidNum) && paidNum > 0) {
               updateTourAccounting((prev) => ({ ...prev, invoiceUsdc: paidNum }));
@@ -847,8 +777,8 @@ export function TourPage() {
         patchStep(2, {
           substatus: `Scanning Stellar Testnet RPC getEvents for to_muxed_id=${invoiceId}...`,
         });
-        let detectedHash = cp.payTxHash || "";
-        let detectedPayer = cp.payClient || "";
+        let detectedTarget: InvoiceReconciliationTarget | null = null;
+        let lastMatchedInvoice = existingInv;
         let rpcMatched = false;
         let isAlreadyPaid = alreadyReconciled;
 
@@ -856,24 +786,26 @@ export function TourPage() {
           try {
             const invList = await fetchInvoices(smartAccountId);
             const match = invList.data.invoices.find((i) => i.id === invoiceId);
+            if (match) {
+              lastMatchedInvoice = match;
+            }
             if (match?.reconciledOnChain || match?.status === "Paid") {
               isAlreadyPaid = true;
               rpcMatched = true;
-              if (match.latestMuxedEvent) {
-                detectedHash = match.latestMuxedEvent.txHash;
-                detectedPayer = match.latestMuxedEvent.from;
-              }
+              detectedTarget = extractInvoiceReconciliationTarget(match);
               break;
             }
-            if (match?.readyForReconciliation && match.latestMuxedEvent) {
-              detectedHash = match.latestMuxedEvent.txHash;
-              detectedPayer = match.latestMuxedEvent.from;
-              cp.payTxHash = cp.payTxHash || detectedHash;
-              cp.payExplorerUrl =
-                cp.payExplorerUrl || match.latestMuxedEvent.explorerUrl;
-              cp.payClient = cp.payClient || detectedPayer;
-              rpcMatched = true;
-              break;
+            if (match?.readyForReconciliation) {
+              const target = extractInvoiceReconciliationTarget(match);
+              if (target) {
+                detectedTarget = target;
+                cp.payTxHash = target.txHashHex;
+                cp.payExplorerUrl = target.explorerUrl || cp.payExplorerUrl;
+                cp.payClient = target.payer;
+                cp.payAmountStroops = target.paidAmountStroops;
+                rpcMatched = true;
+                break;
+              }
             }
           } catch {
             // Absorb transient RPC/network blips during polling loop
@@ -887,6 +819,15 @@ export function TourPage() {
         let reconcileExplorerUrl: string | undefined;
 
         if (!isAlreadyPaid) {
+          const reconcileTarget =
+            detectedTarget ??
+            extractInvoiceReconciliationTarget(lastMatchedInvoice, cp);
+          if (!reconcileTarget) {
+            throw new Error(
+              `No validated qualifying transfer found yet for invoice #${invoiceId}. Click Retry to re-scan Testnet events before reconciling.`
+            );
+          }
+
           patchStep(2, {
             substatus:
               "Reconciling CAP-84 payment on-chain via InvoiceRouter.record_muxed_settlement...",
@@ -894,9 +835,9 @@ export function TourPage() {
           const reconcileSpec = buildInvoiceReconcileCall({
             owner: smartAccountId,
             invoiceId,
-            payer: detectedPayer,
-            paidAmountStroops: 2_000_000n,
-            txHashHex: detectedHash,
+            payer: reconcileTarget.payer,
+            paidAmountStroops: reconcileTarget.paidAmountStroops,
+            txHashHex: reconcileTarget.txHashHex,
             contracts,
           });
           const reconcileOutcome = await withTransientRetry(async (attempt) => {
@@ -931,13 +872,18 @@ export function TourPage() {
               sponsorMode: reconcileOutcome.sponsorMode,
             });
           }
-        }
 
-        if (existingInv?.readyForReconciliation || existingInv?.reconciledOnChain) {
-          const detectedAmt = Number(existingInv.expectedAmountFormatted || "0.20");
-          if (Number.isFinite(detectedAmt) && detectedAmt > 0) {
+          const reconciledUsdc = Number(reconcileTarget.paidAmountStroops) / 1e7;
+          if (Number.isFinite(reconciledUsdc) && reconciledUsdc > 0) {
             updateTourAccounting((prev) =>
-              prev.invoiceUsdc > 0 ? prev : { ...prev, invoiceUsdc: detectedAmt }
+              prev.invoiceUsdc > 0 ? prev : { ...prev, invoiceUsdc: reconciledUsdc }
+            );
+          }
+        } else if (detectedTarget) {
+          const paidUsdc = Number(detectedTarget.paidAmountStroops) / 1e7;
+          if (Number.isFinite(paidUsdc) && paidUsdc > 0) {
+            updateTourAccounting((prev) =>
+              prev.invoiceUsdc > 0 ? prev : { ...prev, invoiceUsdc: paidUsdc }
             );
           }
         }
@@ -985,9 +931,12 @@ export function TourPage() {
       // STEP 3: Live 3-Oracle Guard + XOXNO Supply & Full Withdraw
       // ------------------------------------------------------------------
       if (stepId === 3) {
-        const { smartAccountId, ownerSecret } = ensureAccountReady();
+        const { smartAccountId, ownerSecret } = ensureAccountReady(fromFullRun);
         const preStep3Sum = await refreshSummary(smartAccountId);
-        const beforeStep3Liquid = preStep3Sum?.balances.USDC.amount ?? null;
+        const beforeStep3Liquid =
+          preStep3Sum && isSacBalanceAvailable(preStep3Sum.balances.USDC)
+            ? preStep3Sum.balances.USDC.amount
+            : null;
 
         patchStep(3, {
           substatus: "Inspecting live 3-Oracle consensus on Stellar Testnet...",
@@ -1087,7 +1036,10 @@ export function TourPage() {
           sponsorMode: wdRes.sponsorMode,
         });
         const afterStep3Sum = await refreshSummaryAfterTx(smartAccountId, wdRes.ledger);
-        const afterStep3Liquid = afterStep3Sum?.balances.USDC.amount ?? null;
+        const afterStep3Liquid =
+          afterStep3Sum && isSacBalanceAvailable(afterStep3Sum.balances.USDC)
+            ? afterStep3Sum.balances.USDC.amount
+            : null;
         if (beforeStep3Liquid !== null && afterStep3Liquid !== null) {
           const step3NetDelta = afterStep3Liquid - beforeStep3Liquid;
           if (Math.abs(step3NetDelta) >= 0.005) {
@@ -1119,7 +1071,7 @@ export function TourPage() {
       // STEP 4: Fail-Closed Skewed Pool (#7021) + Parity USDC -> EURC Swap-and-Pay
       // ------------------------------------------------------------------
       if (stepId === 4) {
-        const { smartAccountId, ownerSecret } = ensureAccountReady();
+        const { smartAccountId, ownerSecret } = ensureAccountReady(fromFullRun);
 
         patchStep(4, {
           substatus: "Creating a real Testnet European Supplier G-account (USDC + EURC trustlines)...",
@@ -1227,7 +1179,7 @@ export function TourPage() {
       // STEP 5: MeridianAgentPolicy + Browser-Signed x402 $0.01 + $0.02 #4019
       // ------------------------------------------------------------------
       if (stepId === 5) {
-        const { smartAccountId, ownerSecret } = ensureAccountReady();
+        const { smartAccountId, ownerSecret } = ensureAccountReady(fromFullRun);
 
         patchStep(5, {
           substatus: "Fetching live x402 merchant payTo & facilitator status...",
@@ -1244,159 +1196,140 @@ export function TourPage() {
         const payTo = x402InfoRes.data.payTo;
         runCtxRef.current.x402PayTo = payTo;
 
-        patchStep(5, {
-          substatus:
-            "Installing expiring Agent Session + MeridianAgentPolicy ($0.015/tx cap, $0.05/day)...",
-        });
-        const agentKeys = generateAgentSessionKeypair();
-        const latestLedger = await createRpcServer(contracts)
-          .getLatestLedger()
-          .then((l) => Number(l.sequence))
-          .catch(() => healthLedger ?? 1_500_000);
-        // Match /agents default 1,000-ledger (~83m) session expiry for consistent telemetry
-        const validUntilLedger = latestLedger + 1_000;
-        const addRuleSpec = buildAddContextRuleTx({
-          mode: "agent",
+        const step5Result = await executeTourStep5({
+          runCtx: runCtxRef.current,
           smartAccountId,
-          agentPublicKey: agentKeys.publicKey,
-          allowedMerchants: [payTo],
-          maxPerTxStroops: 150_000n, // $0.015 USDC
-          dailyLimitStroops: 500_000n, // $0.050 USDC
-          validUntilLedger,
-          periodLedgers: 17_280,
-          contracts,
-        });
-        const addRuleRes = await withTransientRetry(
-          () =>
-            invokeFromSmartAccount({
-              smartAccountId,
-              ownerSecret,
-              ...addRuleSpec,
-              contracts,
-            }),
-          "installing x402 Agent Policy rule"
-        );
-
-        let agentRuleId = extractRuleIdFromReturnValue(addRuleRes.returnValue);
-        if (agentRuleId === null) {
-          const sumRes = await withTransientRetry(
-            () => fetchAccountSummary(smartAccountId),
-            "resolving installed Agent Policy rule ID"
-          );
-          const agentRules = sumRes.data.smartAccount.rules.filter(
-            (r) => r.category === "agent_session"
-          );
-          agentRuleId =
-            agentRules.length > 0
-              ? agentRules.reduce((max, r) => (r.id > max ? r.id : max), agentRules[0].id)
-              : 1;
-        }
-        runCtxRef.current.agentRuleId = agentRuleId;
-        runCtxRef.current.agentSecret = agentKeys.secret;
-        runCtxRef.current.agentPublicKey = agentKeys.publicKey;
-
-        updateActiveAccount({
-          agentSession: {
-            secret: agentKeys.secret,
-            publicKey: agentKeys.publicKey,
-            ruleId: agentRuleId,
-            merchantAddress: payTo,
-            maxPerTxUsdc: "0.015",
-            dailyLimitUsdc: "0.050",
-            validUntilLedger,
+          payTo,
+          generateAgentKeys: () => generateAgentSessionKeypair(),
+          getValidUntilLedger: async () => {
+            const latestLedger = await createRpcServer(contracts)
+              .getLatestLedger()
+              .then((l) => Number(l.sequence))
+              .catch(() => healthLedger ?? 1_500_000);
+            // Match /agents default 1,000-ledger (~83m) session expiry for consistent telemetry
+            return latestLedger + 1_000;
           },
-        });
-
-        recordSessionTx({
-          hash: addRuleRes.hash,
-          explorerUrl: addRuleRes.explorerUrl,
-          label: `Tour Step 5: Install x402 Agent Policy (Rule #${agentRuleId})`,
-          category: "agent",
-          accountId: smartAccountId,
-          step: "Step 5",
-          ledger: addRuleRes.ledger,
-          sponsorMode: addRuleRes.sponsorMode,
-        });
-
-        patchStep(5, {
-          substatus:
-            "Signing x402 AuthEntry in-browser & settling live $0.01 fx-brief via facilitator...",
-        });
-        const fxPay = await withTransientRetry(
-          async (attempt) => {
-            if (attempt > 1) {
-              patchStep(5, {
-                substatus: `Retrying browser-signed $0.01 fx-brief settlement after transient facilitator channel error (attempt ${attempt}/3)...`,
-              });
-            }
-            const res = await executeBrowserSignedX402Pay({
-              endpoint: "fx-brief",
+          installAgentRule: async ({ agentKeys, validUntilLedger }) => {
+            const addRuleSpec = buildAddContextRuleTx({
+              mode: "agent",
               smartAccountId,
-              contextRuleId: agentRuleId,
-              agentSecret: agentKeys.secret,
+              agentPublicKey: agentKeys.publicKey,
+              allowedMerchants: [payTo],
+              maxPerTxStroops: 150_000n, // $0.015 USDC
+              dailyLimitStroops: 500_000n, // $0.050 USDC
+              validUntilLedger,
+              periodLedgers: 17_280,
               contracts,
             });
-            if (isTransientX402FacilitatorFailure(res)) {
-              throw new Error(
-                `Transient x402 facilitator failure (${res.errorName || res.stage || "channel_service"}): ${res.message || "channel service temporarily unavailable"}`
-              );
-            }
-            return res;
+            return withTransientRetry(async (attempt) => {
+              if (attempt > 1) {
+                const retrySum = await fetchAccountSummary(smartAccountId);
+                const landedRuleId = findAgentRuleIdByPublicKey(
+                  retrySum.data.smartAccount.rules,
+                  agentKeys.publicKey
+                );
+                if (landedRuleId !== null) {
+                  return { existingRuleId: landedRuleId, addRuleRes: null };
+                }
+              }
+              const addRuleRes = await invokeFromSmartAccount({
+                smartAccountId,
+                ownerSecret,
+                ...addRuleSpec,
+                contracts,
+              });
+              return { existingRuleId: null, addRuleRes };
+            }, "installing x402 Agent Policy rule");
           },
-          "settling browser-signed $0.01 x402 fx-brief",
-          2,
-          2000
-        );
-        if (!fxPay.ok || !fxPay.txHash) {
-          throw new Error(
-            fxPay.message ||
-              `Expected live $0.01 x402 settlement to pass, got stage=${fxPay.stage}`
-          );
-        }
-        recordSessionTx({
-          hash: fxPay.txHash,
-          explorerUrl: fxPay.explorerUrl,
-          label: `Tour Step 5: Live x402 $0.01 fx-brief (${fxPay.facilitatorMode || "facilitator"})`,
-          category: "x402",
-          accountId: smartAccountId,
-          step: "Step 5",
-          sponsorMode: fxPay.facilitatorMode,
+          fetchAccountSummary: (contractId) => fetchAccountSummary(contractId),
+          persistAgentSession: (contractId, agentSession) => {
+            updateAccountById(contractId, { agentSession });
+          },
+          recordInstallTx: ({ ruleId, hash, explorerUrl, ledger, sponsorMode }) => {
+            recordSessionTx({
+              hash,
+              explorerUrl,
+              label: `Tour Step 5: Install x402 Agent Policy (Rule #${ruleId})`,
+              category: "agent",
+              accountId: smartAccountId,
+              step: "Step 5",
+              ledger,
+              sponsorMode,
+            });
+          },
+          payFxBrief: ({ agentRuleId, agentSecret }) =>
+            withTransientRetry(
+              async (attempt) => {
+                if (attempt > 1) {
+                  patchStep(5, {
+                    substatus: `Retrying browser-signed $0.01 fx-brief settlement after transient facilitator channel error (attempt ${attempt}/3)...`,
+                  });
+                }
+                const res = await executeBrowserSignedX402Pay({
+                  endpoint: "fx-brief",
+                  smartAccountId,
+                  contextRuleId: agentRuleId,
+                  agentSecret,
+                  contracts,
+                });
+                if (isTransientX402FacilitatorFailure(res)) {
+                  throw new Error(
+                    `Transient x402 facilitator failure (${res.errorName || res.stage || "channel_service"}): ${res.message || "channel service temporarily unavailable"}`
+                  );
+                }
+                return res;
+              },
+              "settling browser-signed $0.01 x402 fx-brief",
+              2,
+              2000
+            ),
+          recordFxTx: ({ hash, explorerUrl, facilitatorMode }) => {
+            recordSessionTx({
+              hash,
+              explorerUrl,
+              label: `Tour Step 5: Live x402 $0.01 fx-brief (${facilitatorMode || "facilitator"})`,
+              category: "x402",
+              accountId: smartAccountId,
+              step: "Step 5",
+              sponsorMode: facilitatorMode,
+            });
+          },
+          recordAccountingX402: (amountUsdc) => {
+            updateTourAccounting((prev) => ({ ...prev, x402Usdc: amountUsdc }));
+          },
+          checkOverCapRefusal: ({ agentRuleId, agentSecret }) =>
+            withTransientRetry(
+              async () => {
+                const res = await executeBrowserSignedX402Pay({
+                  endpoint: "yield-brief",
+                  smartAccountId,
+                  contextRuleId: agentRuleId,
+                  agentSecret,
+                  contracts,
+                });
+                if (isTransientX402FacilitatorFailure(res)) {
+                  throw new Error(
+                    `Transient x402 facilitator failure while checking #4019 (${res.errorName || res.stage || "channel_service"}): ${res.message || "temporarily unavailable"}`
+                  );
+                }
+                return res;
+              },
+              "verifying over-cap #4019 refusal"
+            ),
+          maxRulePollAttempts: 5,
+          rulePollDelayMs: 1200,
+          onSubstatus: (substatus) => {
+            patchStep(5, { substatus });
+          },
         });
-        const x402PaidNum = Number(fxPay.amountUsdc || "0.01");
-        if (Number.isFinite(x402PaidNum) && x402PaidNum > 0) {
-          updateTourAccounting((prev) => ({ ...prev, x402Usdc: x402PaidNum }));
-        }
 
-        patchStep(5, {
-          substatus:
-            "Proving over-cap refusal: signing $0.02 yield-brief in-browser (> $0.015 max_per_tx)...",
-        });
-        const overCapPay = await withTransientRetry(
-          () =>
-            executeBrowserSignedX402Pay({
-              endpoint: "yield-brief",
-              smartAccountId,
-              contextRuleId: agentRuleId,
-              agentSecret: agentKeys.secret,
-              contracts,
-            }),
-          "verifying over-cap #4019 refusal"
-        );
-        if (overCapPay.ok || overCapPay.errorCode !== 4019) {
-          throw new Error(
-            `Expected #4019 PerTxCapExceeded refusal for $0.02 request, got ok=${overCapPay.ok} code=${overCapPay.errorCode}`
-          );
-        }
         await refreshSummaryAfterTx(smartAccountId);
 
         patchStep(5, {
           status: "passed",
           substatus: "",
-          summary: `Agent Rule #${agentRuleId} signed in-browser (zero secret transmitted) to settle live $0.01 x402 fx-brief via ${fxPay.facilitatorMode || "x402 facilitator"} and failed closed on $0.02 yield-brief (#4019 PerTxCapExceeded).`,
-          txs: [
-            { label: `Install Agent Rule #${agentRuleId}`, hash: addRuleRes.hash, explorerUrl: addRuleRes.explorerUrl },
-            { label: "Live x402 $0.01 Settle", hash: fxPay.txHash, explorerUrl: fxPay.explorerUrl },
-          ],
+          summary: `Agent Rule #${step5Result.agentRuleId} signed in-browser (zero secret transmitted) to settle live $0.01 x402 fx-brief via ${step5Result.fxFacilitatorMode} and failed closed on $0.02 yield-brief (#4019 PerTxCapExceeded).`,
+          txs: step5Result.txs,
           badges: [
             { label: "x402 $0.01 Settled (200 OK)", variant: "emerald" },
             { label: "$0.02 Refused #4019", variant: "rose" },
@@ -1409,16 +1342,18 @@ export function TourPage() {
       // STEP 6: Instant Kill-Switch revoke() + Post-Revoke Refusal (#4009)
       // ------------------------------------------------------------------
       if (stepId === 6) {
-        const { smartAccountId, ownerSecret } = ensureAccountReady();
-        const agentRuleId =
-          runCtxRef.current.agentRuleId ?? activeAccount?.agentSession?.ruleId;
-        const agentSecret =
-          runCtxRef.current.agentSecret ?? activeAccount?.agentSession?.secret;
-        if (agentRuleId === undefined || !agentSecret) {
+        const { smartAccountId, ownerSecret } = ensureAccountReady(fromFullRun);
+        const agentCreds = resolveTourAgentCredentials(
+          runCtxRef.current,
+          activeAccount,
+          smartAccountId
+        );
+        if (!agentCreds) {
           throw new Error(
             "Run Step 5 first to install the x402 Agent Policy before revoking it."
           );
         }
+        const { agentRuleId, agentSecret } = agentCreds;
 
         patchStep(6, {
           substatus: `Owner invoking MeridianAgentPolicy.revoke(rule #${agentRuleId}) gaslessly...`,
@@ -1491,12 +1426,17 @@ export function TourPage() {
       // STEP 7: Protocol 30 ML-DSA-65 PQ Recovery + Live ML-DSA-65 Transfer
       // ------------------------------------------------------------------
       if (stepId === 7) {
-        const { smartAccountId, ownerSecret } = ensureAccountReady();
+        const { smartAccountId, ownerSecret } = ensureAccountReady(fromFullRun);
 
         // Reuse an already-registered on-chain ML-DSA-65 PQ rule if this active account
         // holds the matching local keypair (prevents stacking duplicate permanent PQ rules).
+        const matchingAccountMldsa =
+          hasSigningTourAccount(activeAccount) &&
+          activeAccount.contractId === smartAccountId
+            ? activeAccount.mldsaKeypair
+            : undefined;
         let mldsaKeypair: MlDsaKeypairHex | undefined =
-          runCtxRef.current.mldsaKeypair ?? activeAccount?.mldsaKeypair;
+          runCtxRef.current.mldsaKeypair ?? matchingAccountMldsa;
         let mldsaRuleId: number | null = null;
         let addPqTx: { hash: string; explorerUrl?: string } | null = null;
 
@@ -1558,32 +1498,29 @@ export function TourPage() {
 
           mldsaRuleId = extractRuleIdFromReturnValue(addPqRes.returnValue);
           if (mldsaRuleId === null) {
-            const sumRes = await withTransientRetry(
-              () => fetchAccountSummary(smartAccountId),
-              "resolving ML-DSA-65 rule ID"
-            );
-            const expectedHash = mldsaKeypair.keyHashHex.toLowerCase();
-            const matchedRule = sumRes.data.smartAccount.rules.find((r) =>
-              r.signers.some(
-                (s) =>
-                  s.role === "pq_recovery" &&
-                  s.keyDataHex?.toLowerCase() === expectedHash
-              )
-            );
-            if (matchedRule) {
-              mldsaRuleId = matchedRule.id;
-            } else {
-              const pqRules = sumRes.data.smartAccount.rules.filter(
-                (r) => r.category === "pq_recovery"
-              );
-              mldsaRuleId =
-                pqRules.length > 0
-                  ? pqRules.reduce(
-                      (max, r) => (r.id > max ? r.id : max),
-                      pqRules[0].id
-                    )
-                  : 2;
+            for (let attempt = 1; attempt <= 5; attempt += 1) {
+              try {
+                const sumRes = await fetchAccountSummary(smartAccountId);
+                const foundId = findPqRuleIdByKeyHash(
+                  sumRes.data.smartAccount.rules,
+                  mldsaKeypair.keyHashHex
+                );
+                if (foundId !== null) {
+                  mldsaRuleId = foundId;
+                  break;
+                }
+              } catch {
+                // Absorb transient RPC blips while polling
+              }
+              if (attempt < 5) {
+                await new Promise((r) => setTimeout(r, 1200));
+              }
             }
+          }
+          if (mldsaRuleId === null) {
+            throw new Error(
+              "ML-DSA-65 rule was submitted on-chain, but the matching signer commitment has not appeared on Stellar Testnet RPC yet. Click Retry."
+            );
           }
 
           recordSessionTx({
@@ -1600,7 +1537,7 @@ export function TourPage() {
 
         runCtxRef.current.mldsaKeypair = mldsaKeypair;
         runCtxRef.current.mldsaRuleId = mldsaRuleId;
-        updateActiveAccount({ mldsaKeypair, mldsaRuleId });
+        updateAccountById(smartAccountId, { mldsaKeypair, mldsaRuleId });
 
         let recipient = runCtxRef.current.supplierPublicKey;
         if (!recipient) {
@@ -1666,16 +1603,21 @@ export function TourPage() {
         if (
           expectedAfterStep7 !== null &&
           finalSum &&
+          isSacBalanceAvailable(finalSum.balances.USDC) &&
           Math.abs(finalSum.balances.USDC.amount - expectedAfterStep7) >= 0.005
         ) {
           await new Promise((r) => setTimeout(r, 2000));
           const retrySum = await refreshSummary(smartAccountId);
           if (retrySum) finalSum = retrySum;
         }
+        const finalEndUsdc =
+          finalSum && isSacBalanceAvailable(finalSum.balances.USDC)
+            ? finalSum.balances.USDC.amount
+            : null;
         updateTourAccounting((prev) => ({
           ...prev,
           mldsaUsdc: 0.5,
-          endUsdc: finalSum?.balances.USDC.amount ?? prev.endUsdc,
+          endUsdc: finalEndUsdc ?? prev.endUsdc,
         }));
 
         patchStep(7, {
@@ -1718,6 +1660,7 @@ export function TourPage() {
       return false;
     } finally {
       setActiveStepId(null);
+      setTourCtxVersion((v) => v + 1);
     }
   };
 
@@ -1736,7 +1679,7 @@ export function TourPage() {
     try {
       for (const def of TOUR_STEPS) {
         if (steps[def.id].status === "passed") continue;
-        const ok = await runStep(def.id);
+        const ok = await runStep(def.id, { fromFullRun: true });
         if (!ok) break;
       }
     } finally {
@@ -1749,32 +1692,39 @@ export function TourPage() {
     setSteps(emptySteps());
     updateTourAccounting(emptyAccounting());
     setBannerError(null);
-    // Clear Step 2 checkpoints and run context so the next run creates a fresh invoice cleanly
-    runCtxRef.current =
-      activeAccount?.mode === "ed25519" && activeAccount.ownerSecret
-        ? {
-            smartAccountId: activeAccount.contractId,
-            ownerSecret: activeAccount.ownerSecret,
-            ownerPublicKey: activeAccount.ownerPublicKey,
-          }
-        : {};
+    // Clear Step 1 pending-funding, Step 2, Step 5 checkpoints & session refs cleanly
+    runCtxRef.current = createTourContextForAccount(activeAccount, {
+      clearSessions: true,
+    });
+    setTourCtxVersion((v) => v + 1);
   };
 
   const passedCount = TOUR_STEPS.filter((s) => steps[s.id].status === "passed").length;
   const progressPct = Math.round((passedCount / TOUR_STEPS.length) * 100);
   const isBusy = runningAll || activeStepId !== null;
 
-  const activeTourAccountId =
-    runCtxRef.current.smartAccountId ||
-    (activeAccount?.mode === "ed25519" ? activeAccount.contractId : undefined);
+  const activeTourAccountId = resolveActiveTourAccountId(
+    runCtxRef.current,
+    activeAccount,
+    isBusy
+  );
   const activeUsdcBalance =
-    summary && activeTourAccountId && summary.address === activeTourAccountId
+    summary &&
+    activeTourAccountId &&
+    summary.address === activeTourAccountId &&
+    isSacBalanceAvailable(summary.balances.USDC)
       ? summary.balances.USDC.amount
       : null;
 
+  const hasPendingStep1Funding = Boolean(runCtxRef.current.step1PendingFunding);
   const showAccount =
     activeTourAccountId &&
-    !(hasActiveEd25519 && deployFreshForRun && steps[1].status !== "passed");
+    !(
+      hasActiveEd25519 &&
+      deployFreshForRun &&
+      steps[1].status !== "passed" &&
+      !hasPendingStep1Funding
+    );
   const allPassed = passedCount === TOUR_STEPS.length;
 
   const expectedReconciledUsdc =
@@ -1877,7 +1827,12 @@ export function TourPage() {
             <input
               type="checkbox"
               checked={hasActiveEd25519 ? deployFreshForRun : true}
-              disabled={!hasActiveEd25519 || isBusy || steps[1].status === "passed"}
+              disabled={
+                !hasActiveEd25519 ||
+                isBusy ||
+                steps[1].status === "passed" ||
+                hasPendingStep1Funding
+              }
               onChange={(e) => setDeployFreshForRun(e.target.checked)}
               className="mt-0.5 h-4 w-4 shrink-0 rounded"
             />
@@ -1953,12 +1908,12 @@ export function TourPage() {
           {TOUR_STEPS.map((def, index) => {
             const st = steps[def.id];
             const running = st.status === "running";
-            const canRunIndividual =
-              !isBusy &&
-              (def.id === 1 ||
-                (def.id === 6
-                  ? Boolean(runCtxRef.current.agentSecret || activeAccount?.agentSession?.secret)
-                  : Boolean(activeTourAccountId)));
+            const canRunIndividual = canRunTourStep({
+              stepId: def.id,
+              isBusy,
+              runCtx: runCtxRef.current,
+              activeAccount,
+            });
             const last = index === TOUR_STEPS.length - 1;
 
             return (
@@ -2005,6 +1960,8 @@ export function TourPage() {
                         {def.id === 1
                           ? running || st.status === "passed"
                             ? "A fee-free account holding test USDC."
+                            : hasPendingStep1Funding
+                            ? "Account deployed and saved — click Retry to complete 15 USDC funding on the same account."
                             : hasActiveEd25519 && !deployFreshForRun
                             ? "Reuse the connected account and check its live USDC balance."
                             : "Create a fee-free account and fund it with 15 test USDC."

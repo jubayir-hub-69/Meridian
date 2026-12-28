@@ -24,6 +24,13 @@ import {
   toStroops,
 } from "../lib/stellar";
 import {
+  canShowPriorBufferRestore,
+  evaluatePreSupplyLiveBalance,
+  extractYieldActionAmountStroops,
+  isSameAccount,
+  shouldPersistPriorBufferAfterStep1,
+} from "../lib/pageGuards";
+import {
   useMeridian,
   VERIFIED_BASELINE_ACCOUNTS,
 } from "../context/MeridianContext";
@@ -49,6 +56,23 @@ import {
 const BUFFER_PRESETS = ["2.00", "5.00", "10.00"] as const;
 const SUPPLY_PRESETS = ["1.00", "2.00", "5.00"] as const;
 const PRIOR_BUFFER_STORAGE_KEY = "meridian_grow_prior_buffer_v1";
+
+interface PendingSupplyConfirmation {
+  targetAccountId: string;
+  intendedSupplyStroops: bigint;
+  nextBufferStroops: bigint;
+  originalBufferStroops: bigint;
+  liveBalanceStroops: bigint | null;
+  liveExcessStroops: bigint | null;
+  reason:
+    | "balance_unavailable"
+    | "balance_changed"
+    | "no_excess_remaining"
+    | "ready_to_supply";
+  readError: string | null;
+  step1TxHash?: string;
+  step1ExplorerUrl?: string;
+}
 
 function readPriorBufferStroops(contractId: string | undefined): bigint | null {
   if (!contractId || typeof window === "undefined") return null;
@@ -170,6 +194,7 @@ export function GrowPage() {
     accountActionBusy,
     createFreshAccount,
     executeSmartAccountCall,
+    recordSessionTx,
     refreshSummary,
   } = useMeridian();
 
@@ -189,11 +214,21 @@ export function GrowPage() {
     readPriorBufferStroops(activeAccount?.contractId)
   );
   const [restoreBufferOnExit, setRestoreBufferOnExit] = useState<boolean>(true);
+  const [pendingSupplyConfirmation, setPendingSupplyConfirmation] =
+    useState<PendingSupplyConfirmation | null>(null);
   const [busyAction, setBusyAction] = useState<
-    "buffer" | "supply" | "withdraw_partial" | "withdraw_all" | "renew" | null
+    | "buffer"
+    | "restore_buffer"
+    | "supply"
+    | "withdraw_partial"
+    | "withdraw_all"
+    | "renew"
+    | null
   >(null);
   const [notice, setNotice] = useState<ActionNotice | null>(null);
   const [tab, setTab] = useState<"supply" | "withdraw" | "buffer">("supply");
+  const activeAccountIdRef = useRef<string | null>(activeAccount?.contractId ?? null);
+  activeAccountIdRef.current = activeAccount?.contractId ?? null;
   const noticeAccountRef = useRef<string | null>(activeAccount?.contractId ?? null);
 
   useEffect(() => {
@@ -203,6 +238,8 @@ export function GrowPage() {
       setSupplyInput("");
       setWithdrawInput("");
       setSupplyProgress(null);
+      setPendingSupplyConfirmation(null);
+      setBusyAction(null);
       setPriorBufferRaw(readPriorBufferStroops(currId ?? undefined));
       setRestoreBufferOnExit(true);
       noticeAccountRef.current = currId;
@@ -341,11 +378,12 @@ export function GrowPage() {
       return;
     }
 
+    const targetAccountId = activeAccount.contractId;
     setBusyAction("buffer");
     setNotice(null);
     try {
       const call = buildSetBufferCall({
-        smartAccountId: activeAccount.contractId,
+        smartAccountId: targetAccountId,
         bufferStroops: stroops,
         contracts,
       });
@@ -358,8 +396,12 @@ export function GrowPage() {
       });
 
       // Explicit user-chosen reserve target supersedes any earlier auto-saved prior buffer
-      writePriorBufferStroops(activeAccount.contractId, null);
+      writePriorBufferStroops(targetAccountId, null);
+      if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        return;
+      }
       setPriorBufferRaw(null);
+      setPendingSupplyConfirmation(null);
 
       setNotice({
         tone: "success",
@@ -370,17 +412,135 @@ export function GrowPage() {
         explorerUrl: res.explorerUrl,
       });
     } catch (err) {
-      setNotice({
-        tone: "error",
-        title: "Failed to update liquid buffer",
-        message:
-          err instanceof Error
-            ? err.message
-            : "MeridianDeFiRouter.set_buffer rejected the call.",
-      });
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "error",
+          title: "Failed to update liquid buffer",
+          message:
+            err instanceof Error
+              ? err.message
+              : "MeridianDeFiRouter.set_buffer rejected the call.",
+        });
+      }
     } finally {
-      setBusyAction(null);
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setBusyAction(null);
+      }
     }
+  };
+
+  const handleRestorePriorBuffer = async (targetStroops: bigint) => {
+    if (!activeAccount || !canSign) return;
+    const targetAccountId = activeAccount.contractId;
+    const targetLabel = formatStroopsShort(targetStroops);
+    setBusyAction("restore_buffer");
+    setNotice(null);
+
+    try {
+      const call = buildSetBufferCall({
+        smartAccountId: targetAccountId,
+        bufferStroops: targetStroops,
+        contracts,
+      });
+      const res = await executeSmartAccountCall({
+        contractId: call.contractId,
+        method: call.method,
+        args: call.args,
+        txLabel: `Restore Reserve Target to ${targetLabel} USDC`,
+        txCategory: "yield",
+      });
+
+      writePriorBufferStroops(targetAccountId, null);
+      if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        return;
+      }
+      setPriorBufferRaw(null);
+      setPendingSupplyConfirmation(null);
+      setNotice({
+        tone: "success",
+        title: `Reserve target restored to ${targetLabel} USDC`,
+        message:
+          "Restored your previous operating reserve target on-chain without moving any USDC.",
+        txHash: res.hash,
+        explorerUrl: res.explorerUrl,
+      });
+    } catch (err) {
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "error",
+          title: "Failed to restore reserve target",
+          message:
+            err instanceof Error
+              ? err.message
+              : "MeridianDeFiRouter.set_buffer failed on-chain.",
+        });
+      }
+    } finally {
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setBusyAction(null);
+      }
+    }
+  };
+
+  const executeSupplyExcessStep = async ({
+    targetAccountId,
+    expectedStroops,
+    requiresBufferStep,
+    nextBufferStroops,
+  }: {
+    targetAccountId: string;
+    expectedStroops: bigint;
+    requiresBufferStep: boolean;
+    nextBufferStroops: bigint;
+  }) => {
+    const supplyCall = buildSupplyExcessCall({
+      smartAccountId: targetAccountId,
+      hubId: 1,
+      spokeId: 1,
+      contracts,
+    });
+    const res = await executeSmartAccountCall({
+      contractId: supplyCall.contractId,
+      method: supplyCall.method,
+      args: supplyCall.args,
+      cpuLeeway: 2_000_000,
+      txLabel: `Supply ${formatStroopsShort(expectedStroops)} Circle USDC to Live XOXNO Lending`,
+      txCategory: "yield",
+      skipRecordTx: true,
+    });
+
+    const confirmedStroops = extractYieldActionAmountStroops(res.returnValue);
+    const confirmedDisplay =
+      confirmedStroops !== null
+        ? formatStroopsShort(confirmedStroops)
+        : formatStroopsShort(expectedStroops);
+
+    recordSessionTx({
+      hash: res.hash,
+      explorerUrl: res.explorerUrl,
+      label: `Supply ${confirmedDisplay} Circle USDC to Live XOXNO Lending`,
+      category: "yield",
+      accountId: targetAccountId,
+      ledger: res.ledger,
+      sponsorMode: res.sponsorMode,
+    });
+
+    if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+      return;
+    }
+
+    setSupplyInput("");
+    setWithdrawInput("");
+    setPendingSupplyConfirmation(null);
+    setNotice({
+      tone: "success",
+      title: `Supplied ${confirmedDisplay} Circle USDC to Live XOXNO Lending`,
+      message: requiresBufferStep
+        ? `Completed 2 on-chain steps: updated liquid buffer to ${formatStroopsShort(nextBufferStroops)} USDC via set_buffer, then verified live 3-oracle USDC consensus and supplied ${confirmedDisplay} USDC into XOXNO Core Hub 1.`
+        : `OracleGuard verified live 3-oracle USDC consensus before MeridianDeFiRouter supplied ${confirmedDisplay} USDC into XOXNO Core Hub 1.`,
+      txHash: res.hash,
+      explorerUrl: res.explorerUrl,
+    });
   };
 
   const handleSupply = async () => {
@@ -411,12 +571,16 @@ export function GrowPage() {
       return;
     }
 
+    const targetAccountId = activeAccount.contractId;
+    const initialBufferRaw = bufferRaw;
+    const initialPriorBufferRaw = priorBufferRaw;
     const amountDisplay = formatStroopsShort(effectiveSupplyStroops);
     const requiresBufferStep = effectiveSupplyStroops !== excessRaw;
     const nextBufferStroops = usdcBalanceRaw - effectiveSupplyStroops;
 
     setBusyAction("supply");
     setNotice(null);
+    setPendingSupplyConfirmation(null);
     let step1TxHash: string | undefined;
     let step1ExplorerUrl: string | undefined;
 
@@ -426,7 +590,7 @@ export function GrowPage() {
           `Step 1/2: Setting reserve target to ${formatStroopsShort(nextBufferStroops)} USDC…`
         );
         const bufferCall = buildSetBufferCall({
-          smartAccountId: activeAccount.contractId,
+          smartAccountId: targetAccountId,
           bufferStroops: nextBufferStroops,
           contracts,
         });
@@ -440,74 +604,369 @@ export function GrowPage() {
         });
         step1TxHash = bufferRes.hash;
         step1ExplorerUrl = bufferRes.explorerUrl;
+
+        // #16: Persist prior reserve target IMMEDIATELY after Step 1 confirms on-chain
+        // (BEFORE Step 2 runs) so an interrupted Step 2 never loses the original reserve target.
+        const priorToPersist = shouldPersistPriorBufferAfterStep1({
+          requiresBufferStep: true,
+          existingPriorBufferStroops: initialPriorBufferRaw,
+          previousBufferStroops: initialBufferRaw,
+          nextBufferStroops,
+        });
+        if (priorToPersist !== null) {
+          writePriorBufferStroops(targetAccountId, priorToPersist);
+          if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+            setPriorBufferRaw(priorToPersist);
+            setRestoreBufferOnExit(true);
+          }
+        }
+
+        if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+          void refreshSummary(targetAccountId);
+          return;
+        }
+
+        // #7: Re-fetch fresh live balance right before Step 2 (`supply_excess`)
+        setSupplyProgress("Step 1/2 confirmed — verifying live USDC balance…");
+        let freshSummary = null;
+        let fetchError: string | null = null;
+        try {
+          const freshRes = await fetchAccountSummary(targetAccountId);
+          freshSummary = freshRes.data;
+        } catch (freshErr) {
+          fetchError =
+            freshErr instanceof Error
+              ? freshErr.message
+              : "Failed to verify live USDC balance";
+        }
+
+        if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+          return;
+        }
+
+        const balanceCheck = evaluatePreSupplyLiveBalance({
+          freshSummary,
+          nextBufferStroops,
+          intendedSupplyStroops: effectiveSupplyStroops,
+          fetchError,
+        });
+
+        if (!balanceCheck.ok && balanceCheck.reason !== "matched") {
+          const originalBuffer =
+            priorToPersist ?? initialPriorBufferRaw ?? initialBufferRaw;
+          void refreshSummary(targetAccountId);
+          setPendingSupplyConfirmation({
+            targetAccountId,
+            intendedSupplyStroops: effectiveSupplyStroops,
+            nextBufferStroops,
+            originalBufferStroops: originalBuffer,
+            liveBalanceStroops: balanceCheck.liveBalanceStroops,
+            liveExcessStroops: balanceCheck.liveExcessStroops,
+            reason: balanceCheck.reason,
+            readError: balanceCheck.readError,
+            step1TxHash,
+            step1ExplorerUrl,
+          });
+          setNotice({
+            tone: "warning",
+            title:
+              balanceCheck.reason === "balance_unavailable"
+                ? "Step 1 confirmed — could not verify live USDC balance"
+                : "Balance changed during Step 1 — confirm before supplying",
+            message:
+              balanceCheck.reason === "balance_unavailable"
+                ? `Paused before Step 2 because live USDC balance could not be verified (${balanceCheck.readError ?? "RPC error"}). Choose an option below before supplying.`
+                : balanceCheck.reason === "no_excess_remaining"
+                  ? `Reserve target updated to ${formatStroopsShort(nextBufferStroops)} USDC, but your live balance (${formatStroopsShort(balanceCheck.liveBalanceStroops ?? 0n)} USDC) leaves 0 USDC above buffer. Re-adjust or restore your original ${formatStroopsShort(originalBuffer)} USDC reserve target below.`
+                  : `Balance changed during Step 1 — supplying now would move ${formatStroopsShort(balanceCheck.liveExcessStroops ?? 0n)} USDC instead of ${amountDisplay} USDC. Confirm the new amount, re-adjust your reserve, or restore your original ${formatStroopsShort(originalBuffer)} USDC reserve target below.`,
+            txHash: step1TxHash,
+            explorerUrl: step1ExplorerUrl,
+          });
+          return;
+        }
+
         setSupplyProgress(`Step 2/2: Supplying ${amountDisplay} USDC to XOXNO…`);
       } else {
         setSupplyProgress(`Supplying ${amountDisplay} USDC to XOXNO…`);
       }
 
-      const supplyCall = buildSupplyExcessCall({
-        smartAccountId: activeAccount.contractId,
-        hubId: 1,
-        spokeId: 1,
-        contracts,
-      });
-      const res = await executeSmartAccountCall({
-        contractId: supplyCall.contractId,
-        method: supplyCall.method,
-        args: supplyCall.args,
-        cpuLeeway: 2_000_000,
-        txLabel: `Supply ${amountDisplay} Circle USDC to Live XOXNO Lending`,
-        txCategory: "yield",
-      });
-
-      // Remember the user's pre-supply reserve target so full exit can restore it automatically
-      if (requiresBufferStep && priorBufferRaw === null && bufferRaw !== nextBufferStroops) {
-        writePriorBufferStroops(activeAccount.contractId, bufferRaw);
-        setPriorBufferRaw(bufferRaw);
-        setRestoreBufferOnExit(true);
-      }
-
-      setSupplyInput("");
-      setWithdrawInput("");
-      setNotice({
-        tone: "success",
-        title: `Supplied ${amountDisplay} Circle USDC to Live XOXNO Lending`,
-        message: requiresBufferStep
-          ? `Completed 2 on-chain steps: updated liquid buffer to ${formatStroopsShort(nextBufferStroops)} USDC via set_buffer, then verified live 3-oracle USDC consensus and supplied ${amountDisplay} USDC into XOXNO Core Hub 1.`
-          : "OracleGuard verified live 3-oracle USDC consensus before MeridianDeFiRouter supplied your idle surplus into XOXNO Core Hub 1.",
-        txHash: res.hash,
-        explorerUrl: res.explorerUrl,
+      await executeSupplyExcessStep({
+        targetAccountId,
+        expectedStroops: effectiveSupplyStroops,
+        requiresBufferStep,
+        nextBufferStroops,
       });
     } catch (err) {
       if (step1TxHash) {
-        void refreshSummary(activeAccount.contractId);
+        void refreshSummary(targetAccountId);
       }
-      setNotice({
-        tone: "error",
-        title: step1TxHash
-          ? "Step 1 (set_buffer) confirmed, Step 2 (supply_excess) failed"
-          : "Supply to XOXNO failed",
-        message:
-          err instanceof Error
-            ? err.message
-            : "MeridianDeFiRouter.supply_excess failed.",
-        txHash: step1TxHash,
-        explorerUrl: step1ExplorerUrl,
-      });
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "error",
+          title: step1TxHash
+            ? "Step 1 (set_buffer) confirmed, Step 2 (supply_excess) failed"
+            : "Supply to XOXNO failed",
+          message:
+            err instanceof Error
+              ? err.message
+              : "MeridianDeFiRouter.supply_excess failed.",
+          txHash: step1TxHash,
+          explorerUrl: step1ExplorerUrl,
+        });
+      }
     } finally {
-      setBusyAction(null);
-      setSupplyProgress(null);
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setBusyAction(null);
+        setSupplyProgress(null);
+      }
+    }
+  };
+
+  const handleConfirmPendingSupply = async () => {
+    if (
+      !activeAccount ||
+      !canSign ||
+      !pendingSupplyConfirmation ||
+      pendingSupplyConfirmation.targetAccountId !== activeAccount.contractId
+    ) {
+      return;
+    }
+    const liveExcess = pendingSupplyConfirmation.liveExcessStroops;
+    if (liveExcess === null || liveExcess <= 0n) {
+      return;
+    }
+
+    const pending = pendingSupplyConfirmation;
+    const targetAccountId = activeAccount.contractId;
+    setBusyAction("supply");
+    setNotice(null);
+    setSupplyProgress(`Supplying ${formatStroopsShort(liveExcess)} USDC to XOXNO…`);
+
+    try {
+      await executeSupplyExcessStep({
+        targetAccountId,
+        expectedStroops: liveExcess,
+        requiresBufferStep: true,
+        nextBufferStroops: pending.nextBufferStroops,
+      });
+    } catch (err) {
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "error",
+          title: "Supply to XOXNO failed",
+          message:
+            err instanceof Error
+              ? err.message
+              : "MeridianDeFiRouter.supply_excess failed.",
+        });
+      }
+    } finally {
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setBusyAction(null);
+        setSupplyProgress(null);
+      }
+    }
+  };
+
+  const handleReadjustAndSupplyOriginal = async () => {
+    if (
+      !activeAccount ||
+      !canSign ||
+      !pendingSupplyConfirmation ||
+      pendingSupplyConfirmation.targetAccountId !== activeAccount.contractId
+    ) {
+      return;
+    }
+    const liveBalance = pendingSupplyConfirmation.liveBalanceStroops;
+    if (
+      liveBalance === null ||
+      liveBalance < pendingSupplyConfirmation.intendedSupplyStroops
+    ) {
+      return;
+    }
+
+    const pending = pendingSupplyConfirmation;
+    const targetAccountId = activeAccount.contractId;
+    const adjustedBufferStroops = liveBalance - pending.intendedSupplyStroops;
+    const intendedDisplay = formatStroopsShort(pending.intendedSupplyStroops);
+
+    setBusyAction("supply");
+    setNotice(null);
+    setSupplyProgress(
+      `Re-adjusting reserve target to ${formatStroopsShort(adjustedBufferStroops)} USDC…`
+    );
+    let adjustTxHash: string | undefined;
+    let adjustExplorerUrl: string | undefined;
+
+    try {
+      const bufferCall = buildSetBufferCall({
+        smartAccountId: targetAccountId,
+        bufferStroops: adjustedBufferStroops,
+        contracts,
+      });
+      const bufferRes = await executeSmartAccountCall({
+        contractId: bufferCall.contractId,
+        method: bufferCall.method,
+        args: bufferCall.args,
+        txLabel: `Re-adjust Liquid USDC Buffer to ${formatStroopsShort(adjustedBufferStroops)} USDC`,
+        txCategory: "yield",
+        skipSummaryRefresh: true,
+      });
+      adjustTxHash = bufferRes.hash;
+      adjustExplorerUrl = bufferRes.explorerUrl;
+
+      // Preserve the original pre-Step-1 reserve target
+      writePriorBufferStroops(targetAccountId, pending.originalBufferStroops);
+      if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        void refreshSummary(targetAccountId);
+        return;
+      }
+      setPriorBufferRaw(pending.originalBufferStroops);
+      setRestoreBufferOnExit(true);
+
+      setSupplyProgress("Verifying live USDC balance before supplying…");
+      let freshSummary = null;
+      let fetchError: string | null = null;
+      try {
+        const freshRes = await fetchAccountSummary(targetAccountId);
+        freshSummary = freshRes.data;
+      } catch (freshErr) {
+        fetchError =
+          freshErr instanceof Error
+            ? freshErr.message
+            : "Failed to verify live USDC balance";
+      }
+
+      if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        return;
+      }
+
+      const balanceCheck = evaluatePreSupplyLiveBalance({
+        freshSummary,
+        nextBufferStroops: adjustedBufferStroops,
+        intendedSupplyStroops: pending.intendedSupplyStroops,
+        fetchError,
+      });
+
+      if (!balanceCheck.ok && balanceCheck.reason !== "matched") {
+        void refreshSummary(targetAccountId);
+        setPendingSupplyConfirmation({
+          ...pending,
+          nextBufferStroops: adjustedBufferStroops,
+          liveBalanceStroops: balanceCheck.liveBalanceStroops,
+          liveExcessStroops: balanceCheck.liveExcessStroops,
+          reason: balanceCheck.reason,
+          readError: balanceCheck.readError,
+          step1TxHash: adjustTxHash,
+          step1ExplorerUrl: adjustExplorerUrl,
+        });
+        setNotice({
+          tone: "warning",
+          title: "Balance changed again — confirm before supplying",
+          message:
+            balanceCheck.reason === "balance_unavailable"
+              ? `Could not verify live USDC balance (${balanceCheck.readError ?? "RPC error"}).`
+              : `Supplying now would move ${formatStroopsShort(balanceCheck.liveExcessStroops ?? 0n)} USDC instead of ${intendedDisplay} USDC.`,
+          txHash: adjustTxHash,
+          explorerUrl: adjustExplorerUrl,
+        });
+        return;
+      }
+
+      setSupplyProgress(`Supplying ${intendedDisplay} USDC to XOXNO…`);
+      await executeSupplyExcessStep({
+        targetAccountId,
+        expectedStroops: pending.intendedSupplyStroops,
+        requiresBufferStep: true,
+        nextBufferStroops: adjustedBufferStroops,
+      });
+    } catch (err) {
+      if (adjustTxHash) {
+        void refreshSummary(targetAccountId);
+      }
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "error",
+          title: "Re-adjust & supply failed",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Could not complete re-adjusted supply.",
+          txHash: adjustTxHash,
+          explorerUrl: adjustExplorerUrl,
+        });
+      }
+    } finally {
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setBusyAction(null);
+        setSupplyProgress(null);
+      }
+    }
+  };
+
+  const handleRecheckPendingBalance = async () => {
+    if (
+      !activeAccount ||
+      !pendingSupplyConfirmation ||
+      pendingSupplyConfirmation.targetAccountId !== activeAccount.contractId
+    ) {
+      return;
+    }
+    const targetAccountId = activeAccount.contractId;
+    const pending = pendingSupplyConfirmation;
+    setBusyAction("supply");
+    setNotice(null);
+    try {
+      const freshRes = await fetchAccountSummary(targetAccountId);
+      if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) return;
+      const check = evaluatePreSupplyLiveBalance({
+        freshSummary: freshRes.data,
+        nextBufferStroops: pending.nextBufferStroops,
+        intendedSupplyStroops: pending.intendedSupplyStroops,
+      });
+      if (check.ok) {
+        setPendingSupplyConfirmation({
+          ...pending,
+          liveBalanceStroops: check.liveBalanceStroops,
+          liveExcessStroops: check.liveExcessStroops,
+          reason: "ready_to_supply",
+          readError: null,
+        });
+      } else {
+        setPendingSupplyConfirmation({
+          ...pending,
+          liveBalanceStroops: check.liveBalanceStroops,
+          liveExcessStroops: check.liveExcessStroops,
+          reason: check.reason === "matched" ? "balance_changed" : check.reason,
+          readError: check.readError,
+        });
+      }
+    } catch (err) {
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "error",
+          title: "Balance re-check failed",
+          message:
+            err instanceof Error ? err.message : "Could not read live balance.",
+        });
+      }
+    } finally {
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setBusyAction(null);
+      }
     }
   };
 
   const handleRenewPosition = async () => {
     if (!activeAccount || !canSign || !hasPosition) return;
+    const targetAccountId = activeAccount.contractId;
+    const positionIdLabel = primaryPosition?.xoxnoAccountId ?? "";
     setBusyAction("renew");
     setNotice(null);
 
     try {
       const call = buildRenewPositionCall({
-        smartAccountId: activeAccount.contractId,
+        smartAccountId: targetAccountId,
         contracts,
       });
       const res = await executeSmartAccountCall({
@@ -515,30 +974,36 @@ export function GrowPage() {
         method: call.method,
         args: call.args,
         cpuLeeway: 2_000_000,
-        txLabel: `Renew XOXNO Yield Position #${primaryPosition?.xoxnoAccountId ?? ""} TTL`,
+        txLabel: `Renew XOXNO Yield Position #${positionIdLabel} TTL`,
         txCategory: "yield",
       });
 
-      setNotice({
-        tone: "success",
-        title: `Renewed XOXNO Position #${primaryPosition?.xoxnoAccountId ?? ""}`,
-        message:
-          "Extended on-chain storage TTL for your MeridianDeFiRouter yield record and active XOXNO Lending account.",
-        txHash: res.hash,
-        explorerUrl: res.explorerUrl,
-      });
-      void refreshSummary(activeAccount.contractId);
+      void refreshSummary(targetAccountId);
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "success",
+          title: `Renewed XOXNO Position #${positionIdLabel}`,
+          message:
+            "Extended on-chain storage TTL for your MeridianDeFiRouter yield record and active XOXNO Lending account.",
+          txHash: res.hash,
+          explorerUrl: res.explorerUrl,
+        });
+      }
     } catch (err) {
-      setNotice({
-        tone: "error",
-        title: "Position renewal failed",
-        message:
-          err instanceof Error
-            ? err.message
-            : "MeridianDeFiRouter.renew_position failed.",
-      });
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "error",
+          title: "Position renewal failed",
+          message:
+            err instanceof Error
+              ? err.message
+              : "MeridianDeFiRouter.renew_position failed.",
+        });
+      }
     } finally {
-      setBusyAction(null);
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setBusyAction(null);
+      }
     }
   };
 
@@ -576,6 +1041,7 @@ export function GrowPage() {
       }
     }
 
+    const targetAccountId = activeAccount.contractId;
     const shouldRestorePriorBuffer = Boolean(
       fullExit &&
         restoreBufferOnExit &&
@@ -588,7 +1054,7 @@ export function GrowPage() {
     setNotice(null);
     try {
       const call = buildWithdrawYieldCall({
-        smartAccountId: activeAccount.contractId,
+        smartAccountId: targetAccountId,
         amountStroops,
         hubId: primaryPosition?.hubId || 1,
         contracts,
@@ -607,11 +1073,14 @@ export function GrowPage() {
 
       let restoredBufferLabel: string | null = null;
       let restoreWarning: string | null = null;
-      if (restoreTargetStroops !== null) {
+      if (
+        restoreTargetStroops !== null &&
+        isSameAccount(targetAccountId, activeAccountIdRef.current)
+      ) {
         const targetLabel = formatStroopsShort(restoreTargetStroops);
         try {
           const restoreCall = buildSetBufferCall({
-            smartAccountId: activeAccount.contractId,
+            smartAccountId: targetAccountId,
             bufferStroops: restoreTargetStroops,
             contracts,
           });
@@ -623,15 +1092,23 @@ export function GrowPage() {
             txCategory: "yield",
           });
           restoredBufferLabel = targetLabel;
-          writePriorBufferStroops(activeAccount.contractId, null);
-          setPriorBufferRaw(null);
+          writePriorBufferStroops(targetAccountId, null);
+          if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+            setPriorBufferRaw(null);
+          }
         } catch (restoreErr) {
-          void refreshSummary(activeAccount.contractId);
+          void refreshSummary(targetAccountId);
           restoreWarning =
             restoreErr instanceof Error
               ? restoreErr.message
               : "Could not restore previous reserve target.";
         }
+      } else if (restoreTargetStroops !== null) {
+        void refreshSummary(targetAccountId);
+      }
+
+      if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        return;
       }
 
       setSupplyInput("");
@@ -654,16 +1131,20 @@ export function GrowPage() {
         explorerUrl: res.explorerUrl,
       });
     } catch (err) {
-      setNotice({
-        tone: "error",
-        title: "XOXNO withdrawal failed",
-        message:
-          err instanceof Error
-            ? err.message
-            : "MeridianDeFiRouter.withdraw_yield failed.",
-      });
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "error",
+          title: "XOXNO withdrawal failed",
+          message:
+            err instanceof Error
+              ? err.message
+              : "MeridianDeFiRouter.withdraw_yield failed.",
+        });
+      }
     } finally {
-      setBusyAction(null);
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setBusyAction(null);
+      }
     }
   };
 
@@ -695,6 +1176,20 @@ export function GrowPage() {
     !supplyInvalidFormat &&
     !supplyExceedsBalance &&
     effectiveSupplyStroops > 0n;
+
+  const showPriorBufferRecoveryBanner = Boolean(
+    canSign &&
+      !pendingSupplyConfirmation &&
+      canShowPriorBufferRestore({
+        priorBufferStroops: priorBufferRaw,
+        currentBufferStroops: bufferRaw,
+      })
+  );
+  const activePendingSupply =
+    pendingSupplyConfirmation &&
+    pendingSupplyConfirmation.targetAccountId === activeAccount?.contractId
+      ? pendingSupplyConfirmation
+      : null;
 
   return (
     <div className="space-y-5">
@@ -728,6 +1223,109 @@ export function GrowPage() {
       {oraclesError ? (
         <AlertBanner tone="error" title="Couldn't check the price oracles">
           {oraclesError}
+        </AlertBanner>
+      ) : null}
+
+      {activePendingSupply ? (
+        <AlertBanner
+          tone="warning"
+          title={
+            activePendingSupply.reason === "balance_unavailable"
+              ? "Step 1 confirmed — verify live balance before supplying"
+              : activePendingSupply.reason === "ready_to_supply"
+                ? "Live balance verified — ready for Step 2"
+                : "Balance changed during Step 1 — confirm before Step 2"
+          }
+        >
+          <div className="space-y-3">
+            <p>
+              {activePendingSupply.reason === "balance_unavailable"
+                ? `Your reserve target was updated to ${formatStroopsShort(activePendingSupply.nextBufferStroops)} USDC, but live USDC balance could not be verified (${activePendingSupply.readError ?? "RPC unavailable"}). Step 2 was paused before moving funds.`
+                : activePendingSupply.reason === "ready_to_supply"
+                  ? `Live USDC balance verified (${formatStroopsShort(activePendingSupply.liveBalanceStroops ?? 0n)} USDC). Supplying now will move ${formatStroopsShort(activePendingSupply.liveExcessStroops ?? 0n)} USDC into XOXNO Lending.`
+                  : activePendingSupply.reason === "no_excess_remaining"
+                    ? `Your reserve target was updated to ${formatStroopsShort(activePendingSupply.nextBufferStroops)} USDC, but your live balance (${formatStroopsShort(activePendingSupply.liveBalanceStroops ?? 0n)} USDC) leaves 0 USDC excess above the reserve target.`
+                    : `Balance changed during Step 1 — supplying now would move ${formatStroopsShort(activePendingSupply.liveExcessStroops ?? 0n)} USDC instead of ${formatStroopsShort(activePendingSupply.intendedSupplyStroops)} USDC.`}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {activePendingSupply.liveExcessStroops !== null &&
+              activePendingSupply.liveExcessStroops > 0n ? (
+                <Button
+                  size="sm"
+                  loading={busyAction === "supply"}
+                  disabled={!canSign || busyAction !== null || !usdcOracleHealthy}
+                  onClick={() => void handleConfirmPendingSupply()}
+                >
+                  Supply {formatStroopsShort(activePendingSupply.liveExcessStroops)} USDC now
+                </Button>
+              ) : null}
+              {activePendingSupply.liveBalanceStroops !== null &&
+              activePendingSupply.liveBalanceStroops >=
+                activePendingSupply.intendedSupplyStroops ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  loading={busyAction === "supply"}
+                  disabled={!canSign || busyAction !== null || !usdcOracleHealthy}
+                  onClick={() => void handleReadjustAndSupplyOriginal()}
+                >
+                  Re-adjust reserve to{" "}
+                  {formatStroopsShort(
+                    activePendingSupply.liveBalanceStroops -
+                      activePendingSupply.intendedSupplyStroops
+                  )}{" "}
+                  USDC &amp; supply{" "}
+                  {formatStroopsShort(activePendingSupply.intendedSupplyStroops)} USDC
+                </Button>
+              ) : null}
+              {activePendingSupply.reason === "balance_unavailable" ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  loading={busyAction === "supply"}
+                  disabled={busyAction !== null}
+                  onClick={() => void handleRecheckPendingBalance()}
+                >
+                  Re-check balance
+                </Button>
+              ) : null}
+              <Button
+                variant="outline"
+                size="sm"
+                loading={busyAction === "restore_buffer"}
+                disabled={!canSign || busyAction !== null}
+                onClick={() =>
+                  void handleRestorePriorBuffer(activePendingSupply.originalBufferStroops)
+                }
+              >
+                Restore reserve target to{" "}
+                {formatStroopsShort(activePendingSupply.originalBufferStroops)} USDC
+              </Button>
+            </div>
+          </div>
+        </AlertBanner>
+      ) : null}
+
+      {showPriorBufferRecoveryBanner && priorBufferRaw !== null ? (
+        <AlertBanner
+          tone="warning"
+          title="Temporary reserve target active"
+          action={
+            <Button
+              variant="outline"
+              size="sm"
+              loading={busyAction === "restore_buffer"}
+              disabled={busyAction !== null}
+              onClick={() => void handleRestorePriorBuffer(priorBufferRaw)}
+            >
+              Restore reserve target to {formatStroopsShort(priorBufferRaw)} USDC
+            </Button>
+          }
+        >
+          Your on-chain reserve target is currently {formatStroopsShort(bufferRaw)} USDC
+          (adjusted from {formatStroopsShort(priorBufferRaw)} USDC during a 2-step supply
+          {collateralRaw === 0n ? "; no USDC is currently supplied" : ""}). You can restore
+          your original reserve target any time.
         </AlertBanner>
       ) : null}
 

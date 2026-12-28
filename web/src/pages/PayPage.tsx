@@ -24,6 +24,11 @@ import {
   simulateContractCall,
   toStroops,
 } from "../lib/stellar";
+import {
+  evaluatePayQuoteState,
+  isSameAccount,
+  type PayQuotedParams,
+} from "../lib/pageGuards";
 import { useMeridian } from "../context/MeridianContext";
 import {
   AddressPill,
@@ -277,6 +282,7 @@ export function PayPage() {
   const [loadingOracles, setLoadingOracles] = useState<boolean>(true);
   const [quotingLive, setQuotingLive] = useState<boolean>(false);
   const [oraclesError, setOraclesError] = useState<string | null>(null);
+  const [quotedParams, setQuotedParams] = useState<PayQuotedParams | null>(null);
 
   // Payment form inputs (default 0.10 stays comfortably within live Testnet parity pool capacity)
   const [recipient, setRecipient] = useState<string>("");
@@ -294,6 +300,8 @@ export function PayPage() {
   const [refusalProof, setRefusalProof] = useState<RefusalProof | null>(null);
   const [swapReceipt, setSwapReceipt] = useState<SwapReceipt | null>(null);
   const [notice, setNotice] = useState<ActionNotice | null>(null);
+  const activeAccountIdRef = useRef<string | null>(activeAccount?.contractId ?? null);
+  activeAccountIdRef.current = activeAccount?.contractId ?? null;
   const noticeAccountRef = useRef<string | null>(activeAccount?.contractId ?? null);
   const quoteReqIdRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(false);
@@ -304,6 +312,8 @@ export function PayPage() {
       setNotice(null);
       setRefusalProof(null);
       setSwapReceipt(null);
+      setExecutingSwap(false);
+      setTestingRefusal(false);
       noticeAccountRef.current = currId;
     }
   }, [activeAccount?.contractId]);
@@ -335,8 +345,10 @@ export function PayPage() {
         if (reqId !== quoteReqIdRef.current) return;
         setOracles(res.data);
         setOraclesLedger(res.ledger ?? null);
+        setQuotedParams({ amountUsdc: cleanAmount, slippageBps: cleanBps });
       } catch (err) {
         if (reqId !== quoteReqIdRef.current) return;
+        setQuotedParams(null);
         setOraclesError(
           err instanceof Error
             ? err.message
@@ -559,16 +571,26 @@ export function PayPage() {
 
   const handleExecuteParitySwap = async () => {
     if (!activeAccount || !canSign) return;
+    if (!hasLiveQuoteForCurrentInputs || !activeQuote?.passesGuard) {
+      setNotice({
+        tone: "warning",
+        title: "Live 3-oracle quote required",
+        message:
+          "Live 3-oracle quote unavailable for current inputs — refresh rates to verify before paying.",
+      });
+      return;
+    }
     const validated = validateInputs();
     if (!validated) return;
 
+    const targetAccountId = activeAccount.contractId;
     setExecutingSwap(true);
     setNotice(null);
     setSwapReceipt(null);
 
     try {
       const call = buildSwapAndPayCall({
-        smartAccountId: activeAccount.contractId,
+        smartAccountId: targetAccountId,
         recipient: validated.target,
         amountInStroops: validated.amountStroops,
         maxSlippageBps: slippageBps,
@@ -584,6 +606,10 @@ export function PayPage() {
         txLabel: `Oracle-Guarded Swap-and-Pay (${amountUsdc} USDC -> EURC)`,
         txCategory: "swap",
       });
+
+      if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        return;
+      }
 
       const outEurc = extractAmountOutEurc(res.returnValue);
       setSwapReceipt({
@@ -609,15 +635,19 @@ export function PayPage() {
 
       void loadOracles(amountUsdc, slippageBps, { silent: true });
     } catch (err) {
-      const formatted = formatSwapErrorForUser(err, slippageBps);
-      setNotice({
-        tone: "error",
-        title: formatted.title,
-        message: formatted.message,
-        rawDetails: formatted.rawDetails,
-      });
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        const formatted = formatSwapErrorForUser(err, slippageBps);
+        setNotice({
+          tone: "error",
+          title: formatted.title,
+          message: formatted.message,
+          rawDetails: formatted.rawDetails,
+        });
+      }
     } finally {
-      setExecutingSwap(false);
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setExecutingSwap(false);
+      }
     }
   };
 
@@ -658,15 +688,28 @@ export function PayPage() {
       usdcBalanceRaw !== null &&
       parsedAmountStroops > usdcBalanceRaw
   );
-  const guardRefusingQuote = Boolean(activeQuote && !activeQuote.passesGuard);
-  const canSubmitSwap =
-    canSign &&
-    !testingRefusal &&
-    !executingSwap &&
-    recipientValid &&
-    amountValid &&
-    !amountExceedsBalance &&
-    !guardRefusingQuote;
+  const {
+    hasLiveQuoteForCurrentInputs,
+    guardRefusingQuote,
+    canClaimPassesLive,
+    canSubmitSwap,
+    quoteStatusKind,
+  } = evaluatePayQuoteState({
+    oracles,
+    activeQuote,
+    oraclesError,
+    loadingOracles,
+    quotingLive,
+    quotedParams,
+    amountUsdc,
+    slippageBps,
+    canSign,
+    testingRefusal,
+    executingSwap,
+    recipientValid,
+    amountValid,
+    amountExceedsBalance,
+  });
   const hasPoolCapacity =
     parityPool !== null &&
     Number.isFinite(parityPool.maxUsdcAt250Bps) &&
@@ -800,6 +843,7 @@ export function PayPage() {
                               )}
                             >
                               · {activeQuote.priceImpactPct.toFixed(2)}% impact
+                              {!hasLiveQuoteForCurrentInputs ? " (cached estimate)" : ""}
                             </span>
                           </span>
                         </>
@@ -914,43 +958,57 @@ export function PayPage() {
                 >
                   {executingSwap
                     ? "Paying…"
-                    : guardRefusingQuote
+                    : hasLiveQuoteForCurrentInputs && guardRefusingQuote
                       ? "Blocked by oracle guard (#7021)"
-                      : !trimmedRecipient
-                        ? "Enter supplier to swap & pay"
-                        : `Swap & pay ${typedAmountClean} USDC`}
+                      : quoteStatusKind === "unavailable"
+                        ? "Live quote unavailable — refresh rates"
+                        : quoteStatusKind === "refreshing"
+                          ? "Refreshing live 3-oracle quote…"
+                          : !trimmedRecipient
+                            ? "Enter supplier to swap & pay"
+                            : `Swap & pay ${typedAmountClean} USDC`}
                 </Button>
                 {canSign && !trimmedRecipient ? (
                   <p className="text-center text-xs text-subtle">
                     Enter a supplier address above or click Create a test supplier first.
                   </p>
                 ) : null}
-                {activeQuote ? (
-                  activeQuote.passesGuard ? (
-                    <p className="flex items-center justify-center gap-1.5 text-center text-xs text-subtle">
-                      <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-ok" />
-                      <span className="tabular-nums">
-                        Passes live 3-oracle {slippageBps / 100}% check for {typedAmountClean} USDC
-                        {" · "}min {formatEurcPrecision(activeQuote.oracleMinOutEurc)} EURC
-                      </span>
-                    </p>
-                  ) : (
-                    <p className="flex items-start justify-center gap-1.5 rounded-xl bg-warn-soft px-3 py-2 text-xs leading-relaxed text-warn">
-                      <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      <span className="tabular-nums">
-                        Refused at {slippageBps / 100}% (#7021): {typedAmountClean} USDC quotes{" "}
-                        {formatEurcPrecision(activeQuote.amountOutEurc)} EURC (
-                        {activeQuote.priceImpactPct.toFixed(2)}% price impact), below the oracle
-                        floor of {formatEurcPrecision(activeQuote.oracleMinOutEurc)} EURC.
-                        {parityPool &&
-                        (slippageBps >= 500
-                          ? parityPool.maxUsdcAt500Bps
-                          : parityPool.maxUsdcAt250Bps) < 0.01
-                          ? " Pool temporarily depleted by recent Testnet swaps — wait ~1–2 min for rebalance or click Refresh rates."
-                          : ""}
-                      </span>
-                    </p>
-                  )
+                {quoteStatusKind === "passes_live" && canClaimPassesLive && activeQuote ? (
+                  <p className="flex items-center justify-center gap-1.5 text-center text-xs text-subtle">
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-ok" />
+                    <span className="tabular-nums">
+                      Passes live 3-oracle {slippageBps / 100}% check for {typedAmountClean} USDC
+                      {" · "}min {formatEurcPrecision(activeQuote.oracleMinOutEurc)} EURC
+                    </span>
+                  </p>
+                ) : quoteStatusKind === "refused_live" && activeQuote ? (
+                  <p className="flex items-start justify-center gap-1.5 rounded-xl bg-warn-soft px-3 py-2 text-xs leading-relaxed text-warn">
+                    <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span className="tabular-nums">
+                      Refused at {slippageBps / 100}% (#7021): {typedAmountClean} USDC quotes{" "}
+                      {formatEurcPrecision(activeQuote.amountOutEurc)} EURC (
+                      {activeQuote.priceImpactPct.toFixed(2)}% price impact), below the oracle
+                      floor of {formatEurcPrecision(activeQuote.oracleMinOutEurc)} EURC.
+                      {parityPool &&
+                      (slippageBps >= 500
+                        ? parityPool.maxUsdcAt500Bps
+                        : parityPool.maxUsdcAt250Bps) < 0.01
+                        ? " Pool temporarily depleted by recent Testnet swaps — wait ~1–2 min for rebalance or click Refresh rates."
+                        : ""}
+                    </span>
+                  </p>
+                ) : quoteStatusKind === "refreshing" ? (
+                  <p className="flex items-center justify-center gap-1.5 text-center text-xs text-subtle">
+                    <Spinner size="xs" />
+                    <span>Refreshing live 3-oracle quote…</span>
+                  </p>
+                ) : quoteStatusKind === "unavailable" ? (
+                  <p className="flex items-start justify-center gap-1.5 rounded-xl bg-warn-soft px-3 py-2 text-xs leading-relaxed text-warn">
+                    <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      Live 3-oracle quote unavailable — refresh rates to verify before paying
+                    </span>
+                  </p>
                 ) : !firstLoad ? (
                   <p className="text-center text-xs text-subtle">
                     Enter a valid USDC amount above 0 to check live oracle price protection.
@@ -1087,9 +1145,11 @@ export function PayPage() {
                     </div>
                     <p className="mt-1.5 text-xs leading-relaxed text-subtle">
                       {pool.role === "parity_seeded" && activeQuote
-                        ? activeQuote.passesGuard
-                          ? `Quoted ${typedAmountClean} USDC output (${activeQuote.amountOutFormatted} EURC, ${activeQuote.effectiveDeviationBps} bps vs oracle fair ${formatEurcPrecision(activeQuote.oracleFairOutEurc)}, price impact ${Math.round(activeQuote.priceImpactPct * 100)} bps) meets the ${slippageBps} bps OracleGuard floor (${activeQuote.oracleMinOutFormatted} EURC).`
-                          : `Quoted ${typedAmountClean} USDC output (${activeQuote.amountOutFormatted} EURC, ${activeQuote.effectiveDeviationBps} bps including AMM fee & ${Math.round(activeQuote.priceImpactPct * 100)} bps price impact) is below the ${slippageBps} bps OracleGuard floor (${activeQuote.oracleMinOutFormatted} EURC) — MeridianDeFiRouter will fail closed (#7021).`
+                        ? !hasLiveQuoteForCurrentInputs
+                          ? `Cached estimate for ${typedAmountClean} USDC (${activeQuote.amountOutFormatted} EURC, ${activeQuote.effectiveDeviationBps} bps vs cached oracle fair ${formatEurcPrecision(activeQuote.oracleFairOutEurc)}) — refresh rates to verify against live 3-oracle quotes before paying.`
+                          : activeQuote.passesGuard
+                            ? `Quoted ${typedAmountClean} USDC output (${activeQuote.amountOutFormatted} EURC, ${activeQuote.effectiveDeviationBps} bps vs oracle fair ${formatEurcPrecision(activeQuote.oracleFairOutEurc)}, price impact ${Math.round(activeQuote.priceImpactPct * 100)} bps) meets the ${slippageBps} bps OracleGuard floor (${activeQuote.oracleMinOutFormatted} EURC).`
+                            : `Quoted ${typedAmountClean} USDC output (${activeQuote.amountOutFormatted} EURC, ${activeQuote.effectiveDeviationBps} bps including AMM fee & ${Math.round(activeQuote.priceImpactPct * 100)} bps price impact) is below the ${slippageBps} bps OracleGuard floor (${activeQuote.oracleMinOutFormatted} EURC) — MeridianDeFiRouter will fail closed (#7021).`
                         : pool.oracleGuardReason}
                     </p>
                   </div>

@@ -29,6 +29,14 @@ import {
   contractExplorerUrl,
   toStroops,
 } from "../lib/stellar";
+import {
+  classifyInvoiceLoadCompleteness,
+  formatFixedPointDecimal,
+  isSameAccount,
+  resolveInvoiceReconcileArgs,
+  selectInvoiceDisplayEvent,
+  shouldApplyScopedResponse,
+} from "../lib/pageGuards";
 import { useMeridian } from "../context/MeridianContext";
 import {
   ActionToast,
@@ -186,6 +194,9 @@ export function InvoicesPage() {
 
   const [notice, setNotice] = useState<ActionNotice | null>(null);
   const pollAbortRef = useRef<boolean>(false);
+  const activeAccountIdRef = useRef<string | null>(activeAccount?.contractId ?? null);
+  activeAccountIdRef.current = activeAccount?.contractId ?? null;
+  const loadReqSeqRef = useRef<number>(0);
   const noticeAccountRef = useRef<string | null>(activeAccount?.contractId ?? null);
 
   useEffect(() => {
@@ -196,10 +207,19 @@ export function InvoicesPage() {
 
   // Clear cross-account banners, form inputs & payment helpers on account change
   useEffect(() => {
+    loadReqSeqRef.current += 1;
+    pollAbortRef.current = true;
     setInvoicesData(null);
+    setLoadError(null);
+    setLoading(false);
     setExpandedId(null);
     setConfirmCancelId(null);
     setFilter("all");
+    setCreating(false);
+    setPayingInvoiceId(null);
+    setPollingInvoiceId(null);
+    setReconcilingInvoiceId(null);
+    setCancellingInvoiceId(null);
     const currId = activeAccount?.contractId ?? null;
     if (noticeAccountRef.current !== currId) {
       setNotice(null);
@@ -215,27 +235,66 @@ export function InvoicesPage() {
 
   const loadInvoices = useCallback(
     async (ownerOverride?: string, silent = false) => {
-      const targetOwner = ownerOverride ?? activeAccount?.contractId;
+      const targetOwner =
+        ownerOverride ?? activeAccountIdRef.current ?? activeAccount?.contractId;
+      const reqSeq = ++loadReqSeqRef.current;
+
       if (!targetOwner) {
-        setInvoicesData(null);
-        setLoadError(null);
+        if (!activeAccountIdRef.current) {
+          setInvoicesData(null);
+          setLoadError(null);
+          setLoading(false);
+        }
         return null;
       }
-      if (!silent) setLoading(true);
-      setLoadError(null);
+
+      if (isSameAccount(targetOwner, activeAccountIdRef.current)) {
+        if (!silent) setLoading(true);
+        setLoadError(null);
+      }
+
       try {
         const res = await fetchInvoices(targetOwner);
+        if (
+          !shouldApplyScopedResponse({
+            requestSeq: reqSeq,
+            latestSeq: loadReqSeqRef.current,
+            targetAccountId: targetOwner,
+            activeAccountId: activeAccountIdRef.current,
+          })
+        ) {
+          return null;
+        }
         setInvoicesData(res.data);
         return res.data;
       } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : "Failed to load on-chain invoices";
-        setLoadError(msg);
+        if (
+          shouldApplyScopedResponse({
+            requestSeq: reqSeq,
+            latestSeq: loadReqSeqRef.current,
+            targetAccountId: targetOwner,
+            activeAccountId: activeAccountIdRef.current,
+          })
+        ) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : "Failed to load on-chain invoices";
+          setLoadError(msg);
+        }
         return null;
       } finally {
-        if (!silent) setLoading(false);
+        if (
+          !silent &&
+          shouldApplyScopedResponse({
+            requestSeq: reqSeq,
+            latestSeq: loadReqSeqRef.current,
+            targetAccountId: targetOwner,
+            activeAccountId: activeAccountIdRef.current,
+          })
+        ) {
+          setLoading(false);
+        }
       }
     },
     [activeAccount?.contractId]
@@ -299,12 +358,13 @@ export function InvoicesPage() {
       return;
     }
 
+    const targetAccountId = activeAccount.contractId;
     setCreating(true);
     setNotice(null);
     const previousCount = invoicesData?.totalInvoices ?? 0;
     try {
       const call = buildInvoiceCreateCall({
-        owner: activeAccount.contractId,
+        owner: targetAccountId,
         label: trimmedLabel,
         expectedAmountStroops: stroops,
         memoNote: trimmedMemo,
@@ -318,6 +378,10 @@ export function InvoicesPage() {
         txCategory: "invoice",
         skipSummaryRefresh: true,
       });
+
+      if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        return;
+      }
 
       const createdId =
         typeof res.returnValue === "bigint" || typeof res.returnValue === "number"
@@ -347,7 +411,7 @@ export function InvoicesPage() {
       setSyncingNewInvoiceId(createdId ?? "new");
       pollAbortRef.current = false;
       try {
-        const loaded = await loadInvoices(activeAccount.contractId, true);
+        const loaded = await loadInvoices(targetAccountId, true);
         const isSynced = (data: InvoicesResponseData | null) =>
           Boolean(
             data &&
@@ -356,40 +420,67 @@ export function InvoicesPage() {
                 : data.totalInvoices > previousCount)
           );
 
-        if (!isSynced(loaded)) {
+        if (
+          !isSynced(loaded) &&
+          isSameAccount(targetAccountId, activeAccountIdRef.current)
+        ) {
           for (let attempt = 1; attempt <= 8; attempt += 1) {
-            if (pollAbortRef.current) break;
+            if (
+              pollAbortRef.current ||
+              !isSameAccount(targetAccountId, activeAccountIdRef.current)
+            ) {
+              break;
+            }
             await new Promise((r) => setTimeout(r, 1500));
-            if (pollAbortRef.current) break;
-            const retry = await loadInvoices(activeAccount.contractId, true);
+            if (
+              pollAbortRef.current ||
+              !isSameAccount(targetAccountId, activeAccountIdRef.current)
+            ) {
+              break;
+            }
+            const retry = await loadInvoices(targetAccountId, true);
             if (isSynced(retry)) break;
           }
         }
       } finally {
-        setSyncingNewInvoiceId(null);
+        if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+          setSyncingNewInvoiceId(null);
+        }
       }
     } catch (err) {
-      setNotice({
-        tone: "error",
-        title: "Invoice creation failed",
-        message:
-          err instanceof Error
-            ? err.message
-            : "Could not submit InvoiceRouter.create_invoice.",
-      });
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "error",
+          title: "Invoice creation failed",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Could not submit InvoiceRouter.create_invoice.",
+        });
+      }
     } finally {
-      setCreating(false);
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setCreating(false);
+      }
     }
   };
 
   const pollForMuxedEvent = async (ownerId: string, invoiceId: string) => {
     pollAbortRef.current = false;
-    setPollingInvoiceId(invoiceId);
+    if (isSameAccount(ownerId, activeAccountIdRef.current)) {
+      setPollingInvoiceId(invoiceId);
+    }
     try {
       // Public soroban-testnet RPC replicas can lag getTransaction by 1-2 ledgers (~2-4s)
       for (let attempt = 1; attempt <= 8; attempt += 1) {
-        if (pollAbortRef.current) break;
+        if (
+          pollAbortRef.current ||
+          !isSameAccount(ownerId, activeAccountIdRef.current)
+        ) {
+          break;
+        }
         const fresh = await loadInvoices(ownerId, true);
+        if (!isSameAccount(ownerId, activeAccountIdRef.current)) break;
         const match = fresh?.invoices.find((inv) => inv.id === invoiceId);
         if (match && (match.readyForReconciliation || match.reconciledOnChain)) {
           break;
@@ -397,32 +488,46 @@ export function InvoicesPage() {
         await new Promise((resolve) => setTimeout(resolve, 2000));
       }
     } finally {
-      setPollingInvoiceId(null);
+      if (isSameAccount(ownerId, activeAccountIdRef.current)) {
+        setPollingInvoiceId(null);
+      }
     }
   };
 
   const handleSimulateRemoteClientPayment = async (invoice: InvoiceRecord) => {
     if (!activeAccount) return;
+    const targetAccountId = activeAccount.contractId;
     setPayingInvoiceId(invoice.id);
     setNotice(null);
 
     try {
-      const amountStr = Number(invoice.expectedAmountFormatted).toString();
+      const amountStr = formatFixedPointDecimal(
+        invoice.expectedAmountFormatted,
+        invoice.expectedAmountRaw,
+        7
+      );
       const idempotencyKey = `inv-${invoice.id}-${invoice.expectedAmountRaw}`;
       const res = await payInvoiceFaucet(
         invoice.muxedAddress,
         amountStr,
         idempotencyKey
       );
-      setRemotePayments((prev) => ({ ...prev, [invoice.id]: res }));
       recordSessionTx({
         hash: res.transferTxHash,
         explorerUrl: res.explorerUrl,
         label: `Remote Testnet Client Paid Invoice #${invoice.id} (${res.amountUsdc} USDC -> W...)`,
         category: "invoice",
+        accountId: targetAccountId,
         ledger: res.ledger,
       });
 
+      void refreshSummary(targetAccountId);
+
+      if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        return;
+      }
+
+      setRemotePayments((prev) => ({ ...prev, [invoice.id]: res }));
       setNotice({
         tone: "info",
         title: `Real Testnet Client Payment Sent to Invoice #${invoice.id}`,
@@ -431,35 +536,40 @@ export function InvoicesPage() {
         explorerUrl: res.explorerUrl,
       });
 
-      void refreshSummary(activeAccount.contractId);
-      await pollForMuxedEvent(activeAccount.contractId, invoice.id);
+      await pollForMuxedEvent(targetAccountId, invoice.id);
     } catch (err) {
-      setNotice({
-        tone: "error",
-        title: `Remote client payment failed for Invoice #${invoice.id}`,
-        message:
-          err instanceof Error
-            ? err.message
-            : "POST /api/faucet/pay-invoice returned an error.",
-      });
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "error",
+          title: `Remote client payment failed for Invoice #${invoice.id}`,
+          message:
+            err instanceof Error
+              ? err.message
+              : "POST /api/faucet/pay-invoice returned an error.",
+        });
+      }
     } finally {
-      setPayingInvoiceId(null);
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setPayingInvoiceId(null);
+      }
     }
   };
 
   const handleReconcile = async (invoice: InvoiceRecord) => {
-    if (!activeAccount || !canSign || !invoice.reconcileSuggestion) return;
+    const reconcileArgs = resolveInvoiceReconcileArgs(invoice);
+    if (!activeAccount || !canSign || !reconcileArgs) return;
+    const targetAccountId = activeAccount.contractId;
+    const displayEvent = selectInvoiceDisplayEvent(invoice);
     setReconcilingInvoiceId(invoice.id);
     setNotice(null);
 
     try {
-      const { args } = invoice.reconcileSuggestion;
       const call = buildInvoiceReconcileCall({
-        owner: args.owner,
-        invoiceId: args.invoiceId,
-        payer: args.payer,
-        paidAmountStroops: args.paidAmountRaw,
-        txHashHex: args.txHashRef,
+        owner: reconcileArgs.owner,
+        invoiceId: reconcileArgs.invoiceId,
+        payer: reconcileArgs.payer,
+        paidAmountStroops: reconcileArgs.paidAmountRaw,
+        txHashHex: reconcileArgs.txHashRef,
         contracts,
       });
 
@@ -471,45 +581,60 @@ export function InvoicesPage() {
         txCategory: "invoice",
       });
 
+      if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        return;
+      }
+
+      const reconciledAmountLabel =
+        displayEvent?.amountFormatted ?? invoice.expectedAmountFormatted;
       setNotice({
         tone: "success",
         title: `Invoice #${invoice.id} Reconciled & Marked Paid On-Chain`,
-        message: `Recorded owner-attested settlement for ${invoice.expectedAmountFormatted} USDC via InvoiceRouter.record_muxed_settlement (verified against live RPC getEvents; replay-protected by tx hash #5010).`,
+        message: `Recorded owner-attested settlement for ${reconciledAmountLabel} ${displayEvent?.assetSymbol ?? invoice.assetSymbol} via InvoiceRouter.record_muxed_settlement (verified against live RPC getEvents; replay-protected by tx hash #5010).`,
         txHash: res.hash,
         explorerUrl: res.explorerUrl,
       });
 
-      const loaded = await loadInvoices(activeAccount.contractId);
+      const loaded = await loadInvoices(targetAccountId);
       const updatedInv = loaded?.invoices.find((i) => i.id === invoice.id);
-      if (!updatedInv?.reconciledOnChain) {
+      if (
+        !updatedInv?.reconciledOnChain &&
+        isSameAccount(targetAccountId, activeAccountIdRef.current)
+      ) {
         for (let attempt = 1; attempt <= 3; attempt += 1) {
           await new Promise((r) => setTimeout(r, 1500));
-          const retry = await loadInvoices(activeAccount.contractId, true);
+          if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) break;
+          const retry = await loadInvoices(targetAccountId, true);
           if (retry?.invoices.find((i) => i.id === invoice.id)?.reconciledOnChain) break;
         }
       }
     } catch (err) {
-      setNotice({
-        tone: "error",
-        title: `Reconciliation failed for Invoice #${invoice.id}`,
-        message:
-          err instanceof Error
-            ? err.message
-            : "Could not execute InvoiceRouter.record_muxed_settlement.",
-      });
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "error",
+          title: `Reconciliation failed for Invoice #${invoice.id}`,
+          message:
+            err instanceof Error
+              ? err.message
+              : "Could not execute InvoiceRouter.record_muxed_settlement.",
+        });
+      }
     } finally {
-      setReconcilingInvoiceId(null);
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setReconcilingInvoiceId(null);
+      }
     }
   };
 
   const handleCancelInvoice = async (invoice: InvoiceRecord) => {
     if (!activeAccount || !canSign || invoice.status !== "Open") return;
+    const targetAccountId = activeAccount.contractId;
     setCancellingInvoiceId(invoice.id);
     setNotice(null);
 
     try {
       const call = buildInvoiceCancelCall({
-        owner: activeAccount.contractId,
+        owner: targetAccountId,
         invoiceId: invoice.id,
         contracts,
       });
@@ -523,6 +648,10 @@ export function InvoicesPage() {
         skipSummaryRefresh: true,
       });
 
+      if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        return;
+      }
+
       setConfirmCancelId(null);
       setNotice({
         tone: "success",
@@ -532,26 +661,34 @@ export function InvoicesPage() {
         explorerUrl: res.explorerUrl,
       });
 
-      const loaded = await loadInvoices(activeAccount.contractId);
+      const loaded = await loadInvoices(targetAccountId);
       const updatedInv = loaded?.invoices.find((i) => i.id === invoice.id);
-      if (updatedInv?.status !== "Cancelled") {
+      if (
+        updatedInv?.status !== "Cancelled" &&
+        isSameAccount(targetAccountId, activeAccountIdRef.current)
+      ) {
         for (let attempt = 1; attempt <= 3; attempt += 1) {
           await new Promise((r) => setTimeout(r, 1500));
-          const retry = await loadInvoices(activeAccount.contractId, true);
+          if (!isSameAccount(targetAccountId, activeAccountIdRef.current)) break;
+          const retry = await loadInvoices(targetAccountId, true);
           if (retry?.invoices.find((i) => i.id === invoice.id)?.status === "Cancelled") break;
         }
       }
     } catch (err) {
-      setNotice({
-        tone: "error",
-        title: `Couldn't cancel Invoice #${invoice.id}`,
-        message:
-          err instanceof Error
-            ? err.message
-            : "Could not execute InvoiceRouter.cancel_invoice.",
-      });
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setNotice({
+          tone: "error",
+          title: `Couldn't cancel Invoice #${invoice.id}`,
+          message:
+            err instanceof Error
+              ? err.message
+              : "Could not execute InvoiceRouter.cancel_invoice.",
+        });
+      }
     } finally {
-      setCancellingInvoiceId(null);
+      if (isSameAccount(targetAccountId, activeAccountIdRef.current)) {
+        setCancellingInvoiceId(null);
+      }
     }
   };
 
@@ -572,6 +709,7 @@ export function InvoicesPage() {
   const visible = sortedInvoices.filter(matches[filter]);
   const count = (f: Filter) => (invoicesData ? sortedInvoices.filter(matches[f]).length : null);
 
+  const completeness = classifyInvoiceLoadCompleteness(invoicesData);
   const firstLoad = Boolean(activeAccount) && !invoicesData && !loadError;
   const showForm = formOpen || (canSign && Boolean(invoicesData) && sortedInvoices.length === 0);
 
@@ -631,6 +769,34 @@ export function InvoicesPage() {
           }
         >
           {loadError}
+        </AlertBanner>
+      ) : null}
+
+      {completeness.partialInvoiceRead && completeness.partialBannerTitle ? (
+        <AlertBanner
+          tone="warning"
+          title={completeness.partialBannerTitle}
+          action={
+            <Button variant="outline" size="sm" onClick={() => void loadInvoices()}>
+              Retry
+            </Button>
+          }
+        >
+          {completeness.partialBannerMessage}
+        </AlertBanner>
+      ) : null}
+
+      {completeness.scanBannerTitle && completeness.scanBannerMessage ? (
+        <AlertBanner
+          tone="warning"
+          title={completeness.scanBannerTitle}
+          action={
+            <Button variant="outline" size="sm" onClick={() => void loadInvoices()}>
+              Retry
+            </Button>
+          }
+        >
+          {completeness.scanBannerMessage}
         </AlertBanner>
       ) : null}
 
@@ -770,12 +936,15 @@ export function InvoicesPage() {
                   const remotePayment = remotePayments[inv.id];
                   const state = invoiceState(inv, Boolean(remotePayment));
                   const expanded = expandedId === inv.id;
-                  const detected = inv.readyForReconciliation || Boolean(inv.latestMuxedEvent);
-                  const paymentLedger = inv.paymentLedger ?? inv.latestMuxedEvent?.ledger ?? null;
+                  const displayEvent = selectInvoiceDisplayEvent(inv);
+                  const detected = inv.readyForReconciliation || Boolean(displayEvent);
+                  const paymentLedger = inv.reconciledOnChain
+                    ? (inv.paymentLedger ?? displayEvent?.ledger ?? null)
+                    : (displayEvent?.ledger ?? inv.paymentLedger ?? null);
                   const canReconcileNow =
                     inv.status === "Open" &&
                     inv.readyForReconciliation &&
-                    Boolean(inv.reconcileSuggestion);
+                    Boolean(resolveInvoiceReconcileArgs(inv));
 
                   return (
                     <li key={inv.id}>
@@ -900,10 +1069,10 @@ export function InvoicesPage() {
                                           hash={inv.receipt.txRef}
                                           explorerUrl={inv.receipt.txRefExplorerUrl ?? undefined}
                                         />
-                                      ) : inv.latestMuxedEvent ? (
+                                      ) : displayEvent ? (
                                         <TxHashLink
-                                          hash={inv.latestMuxedEvent.txHash}
-                                          explorerUrl={inv.latestMuxedEvent.explorerUrl}
+                                          hash={displayEvent.txHash}
+                                          explorerUrl={displayEvent.explorerUrl}
                                         />
                                       ) : (
                                         "—"
@@ -916,21 +1085,26 @@ export function InvoicesPage() {
                                       </span>
                                     </DetailRow>
                                   </>
-                                ) : inv.latestMuxedEvent ? (
+                                ) : displayEvent ? (
                                   <>
                                     <DetailRow label="Detected">
                                       <span className="tabular-nums text-ok">
-                                        +{inv.latestMuxedEvent.amountFormatted} {inv.latestMuxedEvent.assetSymbol}
+                                        +{displayEvent.amountFormatted} {displayEvent.assetSymbol}
                                       </span>
                                     </DetailRow>
                                     <DetailRow label="From">
-                                      <AddressPill address={inv.latestMuxedEvent.from} />
+                                      <AddressPill address={displayEvent.from} />
                                     </DetailRow>
                                     <DetailRow label="Transfer">
                                       <TxHashLink
-                                        hash={inv.latestMuxedEvent.txHash}
-                                        explorerUrl={inv.latestMuxedEvent.explorerUrl}
+                                        hash={displayEvent.txHash}
+                                        explorerUrl={displayEvent.explorerUrl}
                                       />
+                                    </DetailRow>
+                                    <DetailRow label="Payment ledger">
+                                      <span className="tabular-nums">
+                                        {displayEvent.ledger.toLocaleString()}
+                                      </span>
                                     </DetailRow>
                                   </>
                                 ) : remotePayment ? (
@@ -1078,9 +1252,7 @@ export function InvoicesPage() {
             <span className="tabular-nums">
               Scanned ledgers {invoicesData.scanWindow.startLedger.toLocaleString()}–
               {invoicesData.scanWindow.latestLedger.toLocaleString()}
-              {invoicesData.scanWindow.coversAllOpenInvoices === false
-                ? " (older open invoices predate RPC retention)"
-                : ""}
+              {completeness.footerNote ? ` ${completeness.footerNote}` : ""}
             </span>
           ) : null}
         </span>

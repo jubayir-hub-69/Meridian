@@ -80,6 +80,7 @@ export interface SacBalance {
   raw: string;
   formatted: string;
   amount: number;
+  available?: boolean;
   readError?: string;
 }
 
@@ -170,6 +171,8 @@ export interface SmartAccountRule {
   contextType: DecodedContextType;
   validUntil: number | null;
   expired: boolean;
+  ruleExpired?: boolean;
+  policyExpired?: boolean;
   active: boolean;
   policyStatusUnknown?: boolean;
   policyReadError?: string;
@@ -183,6 +186,8 @@ export interface SmartAccountInfo {
   contextRulesCount: number;
   activeContextRulesCount?: number;
   rules: SmartAccountRule[];
+  rulesComplete?: boolean;
+  failedRuleReadCount?: number;
   hasPasskeySigner: boolean;
   hasPqRecoverySigner: boolean;
   hasAgentSessionRule: boolean;
@@ -191,6 +196,14 @@ export interface SmartAccountInfo {
   passkeySigners?: Array<DecodedSigner & { ruleId: number; ruleName: string }>;
   pqRecoverySigners?: Array<DecodedSigner & { ruleId: number; ruleName: string }>;
   agentSessionRules?: SmartAccountRule[];
+  error?: string;
+}
+
+export interface RulePresenceResult {
+  status: "present" | "absent" | "unknown";
+  exists: boolean | null;
+  ruleId: number;
+  rule?: unknown;
   error?: string;
 }
 
@@ -353,6 +366,7 @@ export interface InvoiceRecord {
     | "cancelled"
     | "underpaid_detected";
   detectedMuxedEvents: MuxedTransferEvent[];
+  qualifyingMuxedEvent?: MuxedTransferEvent | null;
   latestMuxedEvent: MuxedTransferEvent | null;
   reconcileSuggestion: InvoiceReconcileSuggestion | null;
   olderThanScanWindow: boolean;
@@ -363,6 +377,10 @@ export interface InvoicesResponseData {
   invoiceRouterId: string;
   invoiceRouterExplorerUrl: string;
   totalInvoices: number;
+  totalOnChainInvoiceIds?: number;
+  failedInvoiceIds?: string[];
+  failedInvoiceReadsCount?: number;
+  partialInvoiceRead?: boolean;
   openCount: number;
   awaitingPaymentCount: number;
   paidCount: number;
@@ -381,6 +399,7 @@ export interface InvoicesResponseData {
     earliestOpenInvoiceCreatedLedger: number | null;
     pagesFetched: number;
     truncated: boolean;
+    incompleteReason?: "scan_error" | "truncated" | "older_than_retention" | null;
   };
 }
 
@@ -981,6 +1000,15 @@ export function fetchHealth(): Promise<ApiEnvelope<HealthData>> {
 export function fetchAccountSummary(contractId: string): Promise<ApiEnvelope<AccountSummaryData>> {
   return fetchJson<ApiEnvelope<AccountSummaryData>>(
     `/api/account/${encodeURIComponent(contractId)}/summary`
+  );
+}
+
+export function fetchRulePresence(
+  contractId: string,
+  ruleId: number
+): Promise<ApiEnvelope<RulePresenceResult>> {
+  return fetchJson<ApiEnvelope<RulePresenceResult>>(
+    `/api/account/${encodeURIComponent(contractId)}/rules/${encodeURIComponent(String(ruleId))}`
   );
 }
 

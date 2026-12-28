@@ -25,12 +25,22 @@ import {
   fetchAccountSummary,
   fetchHealth,
   fetchProofManifest,
+  fetchRulePresence,
   fundAccountFaucet,
   type AccountSummaryData,
   type FaucetFundAccountResponse,
   type HealthData,
   type ProofManifestData,
 } from "../lib/api";
+import {
+  confirmRuleAbsentOnChain,
+  isActiveAccountMatch,
+  normalizeAccountAgentSessions,
+  patchAccountById,
+  pickLatestAgentSession,
+  removeAgentSessionByRule,
+  shouldPublishSummaryResult,
+} from "../lib/accountGuards";
 import {
   STELLAR_TESTNET_DEFAULTS,
   bytesToHex,
@@ -256,6 +266,12 @@ export interface MeridianContextValue {
   clearReadOnlyAccounts: () => void;
   setActiveAccount: (account: ActiveSmartAccount | null) => void;
   resetAccount: (clearTxs?: boolean) => void;
+  updateAccountById: (
+    contractId: string,
+    patch:
+      | Partial<ActiveSmartAccount>
+      | ((prev: ActiveSmartAccount) => ActiveSmartAccount)
+  ) => void;
   updateActiveAccount: (
     patch:
       | Partial<ActiveSmartAccount>
@@ -282,65 +298,6 @@ export interface MeridianContextValue {
 }
 
 const MeridianContext = createContext<MeridianContextValue | null>(null);
-
-function isValidLocalAgentSessionObject(val: unknown): val is LocalAgentSession {
-  if (!val || typeof val !== "object") return false;
-  const s = val as Partial<LocalAgentSession>;
-  return (
-    typeof s.secret === "string" &&
-    typeof s.publicKey === "string" &&
-    typeof s.ruleId === "number" &&
-    Number.isInteger(s.ruleId) &&
-    s.ruleId >= 0
-  );
-}
-
-function pickLatestAgentSession(
-  byRule: Record<number, LocalAgentSession>
-): LocalAgentSession | undefined {
-  const ruleIds = Object.keys(byRule)
-    .map((k) => Number.parseInt(k, 10))
-    .filter((n) => Number.isInteger(n) && n >= 0)
-    .sort((a, b) => b - a);
-  return ruleIds.length > 0 ? byRule[ruleIds[0]] : undefined;
-}
-
-function normalizeAccountAgentSessions(
-  account: ActiveSmartAccount
-): ActiveSmartAccount {
-  const byRule: Record<number, LocalAgentSession> = {};
-
-  if (account.agentSessionsByRule && typeof account.agentSessionsByRule === "object") {
-    for (const [rawKey, entry] of Object.entries(account.agentSessionsByRule)) {
-      const parsedKey = Number.parseInt(rawKey, 10);
-      if (
-        Number.isInteger(parsedKey) &&
-        parsedKey >= 0 &&
-        isValidLocalAgentSessionObject(entry)
-      ) {
-        const normalizedEntry: LocalAgentSession = { ...entry, ruleId: entry.ruleId };
-        byRule[normalizedEntry.ruleId] = normalizedEntry;
-      }
-    }
-  }
-
-  let activeSession = isValidLocalAgentSessionObject(account.agentSession)
-    ? account.agentSession
-    : undefined;
-
-  if (activeSession) {
-    byRule[activeSession.ruleId] = activeSession;
-  } else {
-    activeSession = pickLatestAgentSession(byRule);
-  }
-
-  const hasMapEntries = Object.keys(byRule).length > 0;
-  return {
-    ...account,
-    agentSession: activeSession,
-    agentSessionsByRule: hasMapEntries ? byRule : undefined,
-  };
-}
 
 function validateBackupAgentSession(
   raw: unknown,
@@ -591,6 +548,9 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
   const summaryCacheRef = useRef<
     Map<string, { data: AccountSummaryData; ledger: number | null }>
   >(new Map());
+  // Monotonic request sequence for the active account view + per-account cache sequence
+  const summaryReqSeqRef = useRef<number>(0);
+  const summaryCacheSeqRef = useRef<Map<string, number>>(new Map());
 
   const [summary, setSummary] = useState<AccountSummaryData | null>(null);
   const [summaryLedger, setSummaryLedger] = useState<number | null>(null);
@@ -611,13 +571,19 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
 
   // Upsert account into savedAccounts and activate it (NEVER silently loses or displaces prior accounts)
   const persistAccount = useCallback((next: ActiveSmartAccount | null) => {
+    const nextActiveId = next ? next.contractId : null;
+    if (activeAccountIdRef.current !== nextActiveId) {
+      summaryReqSeqRef.current += 1;
+    }
+    activeAccountIdRef.current = nextActiveId;
+
     setAccountsState((prev) => {
       if (!next) {
         const updated: StoredAccountsState = {
           activeAccountId: null,
           accounts: prev.accounts,
         };
-        activeAccountIdRef.current = null;
+        savedAccountsRef.current = updated.accounts;
         writeStoredAccountsState(updated);
         return updated;
       }
@@ -656,6 +622,7 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
         accounts: nextAccounts,
       };
       activeAccountIdRef.current = normalizedNext.contractId;
+      savedAccountsRef.current = nextAccounts;
       writeStoredAccountsState(updated);
       return updated;
     });
@@ -663,6 +630,11 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
 
   const switchAccount = useCallback((contractId: string) => {
     const cleanId = contractId.trim();
+    if (!savedAccountsRef.current.some((a) => a.contractId === cleanId)) {
+      return;
+    }
+    summaryReqSeqRef.current += 1;
+    activeAccountIdRef.current = cleanId;
     setAccountsState((prev) => {
       if (!prev.accounts.some((a) => a.contractId === cleanId)) {
         return prev;
@@ -671,7 +643,6 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
         activeAccountId: cleanId,
         accounts: prev.accounts,
       };
-      activeAccountIdRef.current = cleanId;
       writeStoredAccountsState(updated);
       return updated;
     });
@@ -690,6 +661,10 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
   const removeAccount = useCallback((contractId: string) => {
     const cleanId = contractId.trim();
     summaryCacheRef.current.delete(cleanId);
+    summaryCacheSeqRef.current.delete(cleanId);
+    if (activeAccountIdRef.current === cleanId) {
+      summaryReqSeqRef.current += 1;
+    }
     setAccountsState((prev) => {
       const remaining = prev.accounts.filter((a) => a.contractId !== cleanId);
       const nextActiveId =
@@ -701,6 +676,7 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
         accounts: remaining,
       };
       activeAccountIdRef.current = nextActiveId;
+      savedAccountsRef.current = remaining;
       writeStoredAccountsState(updated);
       return updated;
     });
@@ -715,11 +691,15 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       const nextActiveId = activeStillPresent
         ? prev.activeAccountId
         : remaining[0]?.contractId ?? null;
+      if (nextActiveId !== prev.activeAccountId) {
+        summaryReqSeqRef.current += 1;
+      }
       const updated: StoredAccountsState = {
         activeAccountId: nextActiveId,
         accounts: remaining,
       };
       activeAccountIdRef.current = nextActiveId;
+      savedAccountsRef.current = remaining;
       writeStoredAccountsState(updated);
       return updated;
     });
@@ -813,44 +793,84 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
 
   const refreshSummary = useCallback(
     async (contractIdOverride?: string): Promise<AccountSummaryData | null> => {
-      const targetId = contractIdOverride ?? activeAccount?.contractId;
+      const targetId = contractIdOverride ?? activeAccountIdRef.current ?? undefined;
       if (!targetId) {
+        summaryReqSeqRef.current += 1;
         setSummary(null);
         setSummaryLedger(null);
         setSummaryError(null);
+        setSummaryLoading(false);
         return null;
       }
-      setSummaryLoading(true);
-      setSummaryError(null);
+
+      const startedForActive = isActiveAccountMatch(
+        activeAccountIdRef.current,
+        targetId
+      );
+      const activeReqSeq = startedForActive ? ++summaryReqSeqRef.current : -1;
+      const nextCacheSeq = (summaryCacheSeqRef.current.get(targetId) ?? 0) + 1;
+      summaryCacheSeqRef.current.set(targetId, nextCacheSeq);
+
+      if (startedForActive) {
+        setSummaryLoading(true);
+        setSummaryError(null);
+      }
+
       try {
         const res = await fetchAccountSummary(targetId);
-        summaryCacheRef.current.set(targetId, {
-          data: res.data,
-          ledger: res.ledger ?? null,
-        });
-        // Avoid overwriting summary if user switched accounts while request was in-flight
+        // Always update per-account cache under targetId (skip stale out-of-order responses)
+        if (summaryCacheSeqRef.current.get(targetId) === nextCacheSeq) {
+          summaryCacheRef.current.set(targetId, {
+            data: res.data,
+            ledger: res.ledger ?? null,
+          });
+        }
+        // Never overwrite the active account's view state if the user switched accounts
+        // or a newer active-view request has superseded this one.
         if (
-          !contractIdOverride &&
-          activeAccountIdRef.current &&
-          activeAccountIdRef.current !== targetId
+          !shouldPublishSummaryResult({
+            targetAccountId: targetId,
+            activeAccountId: activeAccountIdRef.current,
+            requestSeq: activeReqSeq,
+            latestActiveSeq: summaryReqSeqRef.current,
+          })
         ) {
           return res.data;
         }
         setSummary(res.data);
         setSummaryLedger(res.ledger ?? null);
+        setSummaryError(null);
         return res.data;
       } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : "Failed to load on-chain account summary";
-        setSummaryError(msg);
+        if (
+          shouldPublishSummaryResult({
+            targetAccountId: targetId,
+            activeAccountId: activeAccountIdRef.current,
+            requestSeq: activeReqSeq,
+            latestActiveSeq: summaryReqSeqRef.current,
+          })
+        ) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : "Failed to load on-chain account summary";
+          setSummaryError(msg);
+        }
         return null;
       } finally {
-        setSummaryLoading(false);
+        if (
+          shouldPublishSummaryResult({
+            targetAccountId: targetId,
+            activeAccountId: activeAccountIdRef.current,
+            requestSeq: activeReqSeq,
+            latestActiveSeq: summaryReqSeqRef.current,
+          })
+        ) {
+          setSummaryLoading(false);
+        }
       }
     },
-    [activeAccount?.contractId]
+    []
   );
 
   /**
@@ -972,8 +992,10 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
 
   /**
    * Live on-chain verification helper for transient relayer retries on `remove_context_rule`:
-   * re-fetches live on-chain rules (with one short follow-up poll for 1-ledger RPC lag) and
-   * returns `true` ONLY when the Smart Account is confirmed on-chain without `ruleId`.
+   * queries `GET /api/account/:contractId/rules/:ruleId` directly (up to 2 attempts, 1200ms apart)
+   * and returns `true` ONLY when `res.data.status === "absent"`.
+   * Returns `false` on `"present"`, `"unknown"`, or any RPC/network timeout so local state is
+   * preserved unless absence is definitively confirmed.
    */
   const verifyRuleRemovedOnChain = useCallback(
     async (
@@ -982,19 +1004,16 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
     ): Promise<boolean> => {
       const targetId = contractIdOverride ?? activeAccountIdRef.current ?? undefined;
       if (!targetId) return false;
-      for (let attempt = 1; attempt <= 2; attempt += 1) {
-        const fresh = await refreshSummary(targetId);
-        if (fresh?.smartAccount.isSmartAccount) {
-          const stillPresent = fresh.smartAccount.rules.some((r) => r.id === ruleId);
-          if (!stillPresent) {
-            return true;
-          }
-        }
-        if (attempt < 2) {
-          await new Promise((resolve) => setTimeout(resolve, 1200));
-        }
-      }
-      return false;
+      return confirmRuleAbsentOnChain({
+        contractId: targetId,
+        ruleId,
+        fetchRulePresence,
+        attempts: 2,
+        retryDelayMs: 1200,
+        onConfirmedAbsent: (confirmedContractId) => {
+          void refreshSummary(confirmedContractId);
+        },
+      });
     },
     [refreshSummary]
   );
@@ -1054,6 +1073,26 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
     }
   }, [activeAccount?.contractId, refreshSummary]);
 
+  const updateAccountById = useCallback(
+    (
+      contractId: string,
+      patch:
+        | Partial<ActiveSmartAccount>
+        | ((prev: ActiveSmartAccount) => ActiveSmartAccount)
+    ) => {
+      const cleanId = contractId.trim();
+      if (!cleanId) return;
+      setAccountsState((prev) => {
+        const updated = patchAccountById(prev, cleanId, patch);
+        if (updated === prev) return prev;
+        savedAccountsRef.current = updated.accounts;
+        writeStoredAccountsState(updated);
+        return updated;
+      });
+    },
+    []
+  );
+
   const updateActiveAccount = useCallback(
     (
       patch:
@@ -1062,45 +1101,9 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
     ) => {
       setAccountsState((prev) => {
         if (!prev.activeAccountId) return prev;
-        const idx = prev.accounts.findIndex(
-          (a) => a.contractId === prev.activeAccountId
-        );
-        if (idx < 0) return prev;
-        const current = normalizeAccountAgentSessions(prev.accounts[idx]);
-        let next: ActiveSmartAccount;
-        if (typeof patch === "function") {
-          next = normalizeAccountAgentSessions(patch(current));
-        } else {
-          const hasExplicitMap = "agentSessionsByRule" in patch;
-          const byRule: Record<number, LocalAgentSession> = hasExplicitMap
-            ? { ...(patch.agentSessionsByRule ?? {}) }
-            : { ...(current.agentSessionsByRule ?? {}) };
-          if (patch.agentSession) {
-            byRule[patch.agentSession.ruleId] = patch.agentSession;
-          }
-          const hasEntries = Object.keys(byRule).length > 0;
-          const nextActiveSession =
-            "agentSession" in patch
-              ? patch.agentSession
-              : hasExplicitMap
-                ? current.agentSession && byRule[current.agentSession.ruleId]
-                  ? byRule[current.agentSession.ruleId]
-                  : pickLatestAgentSession(byRule)
-                : current.agentSession;
-
-          next = {
-            ...current,
-            ...patch,
-            agentSession: nextActiveSession,
-            agentSessionsByRule: hasEntries ? byRule : undefined,
-          };
-        }
-        const nextAccounts = [...prev.accounts];
-        nextAccounts[idx] = next;
-        const updated: StoredAccountsState = {
-          activeAccountId: next.contractId,
-          accounts: nextAccounts,
-        };
+        const updated = patchAccountById(prev, prev.activeAccountId, patch);
+        if (updated === prev) return prev;
+        savedAccountsRef.current = updated.accounts;
         writeStoredAccountsState(updated);
         return updated;
       });
@@ -1129,35 +1132,9 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
     (ruleId: number, contractId?: string) => {
       if (!Number.isInteger(ruleId) || ruleId < 0) return;
       setAccountsState((prev) => {
-        const targetId = contractId ?? prev.activeAccountId;
-        if (!targetId) return prev;
-        const idx = prev.accounts.findIndex((a) => a.contractId === targetId);
-        if (idx < 0) return prev;
-
-        const current = normalizeAccountAgentSessions(prev.accounts[idx]);
-        const nextByRule: Record<number, LocalAgentSession> = {
-          ...(current.agentSessionsByRule ?? {}),
-        };
-        delete nextByRule[ruleId];
-
-        const nextActiveSession =
-          current.agentSession && current.agentSession.ruleId !== ruleId
-            ? current.agentSession
-            : pickLatestAgentSession(nextByRule);
-
-        const hasEntries = Object.keys(nextByRule).length > 0;
-        const nextAccount: ActiveSmartAccount = {
-          ...current,
-          agentSession: nextActiveSession,
-          agentSessionsByRule: hasEntries ? nextByRule : undefined,
-        };
-
-        const nextAccounts = [...prev.accounts];
-        nextAccounts[idx] = nextAccount;
-        const updated: StoredAccountsState = {
-          activeAccountId: prev.activeAccountId,
-          accounts: nextAccounts,
-        };
+        const updated = removeAgentSessionByRule(prev, ruleId, contractId);
+        if (updated === prev) return prev;
+        savedAccountsRef.current = updated.accounts;
         writeStoredAccountsState(updated);
         return updated;
       });
@@ -1728,6 +1705,7 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       clearReadOnlyAccounts,
       setActiveAccount: persistAccount,
       resetAccount,
+      updateAccountById,
       updateActiveAccount,
       getAgentSessionForRule,
       removeAgentSessionForRule,
@@ -1773,6 +1751,7 @@ export function MeridianProvider({ children }: { children: ReactNode }) {
       clearReadOnlyAccounts,
       persistAccount,
       resetAccount,
+      updateAccountById,
       updateActiveAccount,
       getAgentSessionForRule,
       removeAgentSessionForRule,

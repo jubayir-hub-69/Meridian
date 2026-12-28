@@ -22,6 +22,14 @@ import {
 } from "lucide-react";
 import { createSupplierFaucet } from "../lib/api";
 import {
+  clearRemovedRuleFromAccount,
+  extractRuleIdFromReturnValue,
+  findMlDsaRuleIdByKeyHash,
+  isActiveAccountMatch,
+  isBalanceUnavailable,
+  shouldClearMlDsaForRemovedRule,
+} from "../lib/accountGuards";
+import {
   MLDSA_CONTEXT,
   accountExplorerUrl,
   buildAddContextRuleTx,
@@ -106,19 +114,6 @@ function Step({
   );
 }
 
-function extractRuleIdFromReturnValue(val: unknown): number | null {
-  if (typeof val === "number" && Number.isInteger(val) && val >= 0) return val;
-  if (typeof val === "bigint" && val >= 0n) return Number(val);
-  if (val && typeof val === "object" && "id" in val) {
-    const rawId = (val as { id: unknown }).id;
-    if (typeof rawId === "number" && Number.isInteger(rawId) && rawId >= 0) {
-      return rawId;
-    }
-    if (typeof rawId === "bigint" && rawId >= 0n) return Number(rawId);
-  }
-  return null;
-}
-
 function ruleCategoryBadge(category: string) {
   switch (category) {
     case "pq_recovery":
@@ -162,7 +157,7 @@ export function RecoveryPage() {
     createPasskeyAccount,
     connectPasskeyAccount,
     fundActiveAccount,
-    updateActiveAccount,
+    updateAccountById,
     getAgentSessionForRule,
     removeAgentSessionForRule,
     exportAccountBackupJson,
@@ -231,6 +226,18 @@ export function RecoveryPage() {
   const noticeAccountRef = useRef<string | null>(
     activeAccount?.contractId ?? null
   );
+  const activeAccountIdRef = useRef<string | null>(
+    activeAccount?.contractId ?? null
+  );
+  activeAccountIdRef.current = activeAccount?.contractId ?? null;
+
+  // Track which account owns an in-flight async operation so switching accounts
+  // never leaves another account stuck busy or lets a late `finally` clear its spinner.
+  const registeringAccountRef = useRef<string | null>(null);
+  const removingRuleOpRef = useRef<{ accountId: string; ruleId: number } | null>(
+    null
+  );
+  const sendingPqAccountRef = useRef<string | null>(null);
 
   const webAuthnSupported = useMemo(() => isWebAuthnSupported(), []);
   const mldsaKeypair = activeAccount?.mldsaKeypair ?? ephemeralMlDsa;
@@ -244,6 +251,7 @@ export function RecoveryPage() {
       if (passkeyBusyRef.current === null) {
         setPasskeyStatus(null);
       }
+      setEphemeralMlDsa(null);
       setLastPqTransfer(null);
       setRotateConfirmOpen(false);
       setBackupDownloadedBeforeRotate(false);
@@ -251,7 +259,13 @@ export function RecoveryPage() {
       setPreviousRotatedRuleId(null);
       setOpenRuleId(null);
       setConfirmRemoveRuleId(null);
-      setRemovingRuleId(null);
+      setRemovingRuleId(
+        removingRuleOpRef.current?.accountId === currId
+          ? removingRuleOpRef.current.ruleId
+          : null
+      );
+      setRegisteringPq(registeringAccountRef.current === currId);
+      setSendingPqTx(sendingPqAccountRef.current === currId);
       setRecentlyRemovedRuleIds([]);
       noticeAccountRef.current = currId;
     }
@@ -319,14 +333,18 @@ export function RecoveryPage() {
   }, [previousRotatedRuleId, recentlyRemovedRuleIds, summary]);
 
   const handleCreateAndFund = async () => {
+    const capturedEphemeral = ephemeralMlDsa;
     setNotice(null);
     try {
       const { account, deployTxHash } = await createFreshAccount({
         fundUsdc: "15",
       });
       noticeAccountRef.current = account.contractId;
-      if (ephemeralMlDsa) {
-        updateActiveAccount({ mldsaKeypair: ephemeralMlDsa });
+      if (capturedEphemeral) {
+        updateAccountById(account.contractId, {
+          mldsaKeypair: capturedEphemeral,
+        });
+        setEphemeralMlDsa(null);
       }
       setNotice({
         tone: "success",
@@ -427,7 +445,7 @@ export function RecoveryPage() {
       const kp = generateMlDsa65Keypair();
       setEphemeralMlDsa(kp);
       if (activeAccount) {
-        updateActiveAccount({
+        updateAccountById(activeAccount.contractId, {
           mldsaKeypair: kp,
           mldsaRuleId: undefined,
         });
@@ -477,13 +495,16 @@ export function RecoveryPage() {
   ) => {
     const targetKeypair = keypairOverride ?? mldsaKeypair;
     if (!activeAccount || !canSign || !targetKeypair) return;
+    const targetAccountId = activeAccount.contractId;
+
+    registeringAccountRef.current = targetAccountId;
     setRegisteringPq(true);
     setNotice(null);
 
     try {
       const call = buildAddContextRuleTx({
         mode: "mldsa",
-        smartAccountId: activeAccount.contractId,
+        smartAccountId: targetAccountId,
         mldsaKeyHashHex: targetKeypair.keyHashHex,
         ruleName: "pq-recovery",
         contracts,
@@ -503,136 +524,151 @@ export function RecoveryPage() {
 
       let assignedRuleId = extractRuleIdFromReturnValue(res.returnValue);
       let refreshedSummary = await refreshSummaryAfterTx(
-        activeAccount.contractId,
+        targetAccountId,
         res.ledger
       );
       const expected = targetKeypair.keyHashHex.toLowerCase();
       for (let attempt = 1; attempt <= 3 && assignedRuleId === null; attempt += 1) {
-        const found = refreshedSummary?.smartAccount.rules.find((r) =>
-          r.signers.some(
-            (s) =>
-              s.role === "pq_recovery" &&
-              s.keyDataHex?.toLowerCase() === expected
-          )
+        assignedRuleId = findMlDsaRuleIdByKeyHash(
+          refreshedSummary?.smartAccount.rules,
+          expected
         );
-        if (found) {
-          assignedRuleId = found.id;
+        if (assignedRuleId !== null) {
           break;
         }
         if (attempt < 3) {
           await new Promise((r) => setTimeout(r, 1200));
-          refreshedSummary = await refreshSummary(activeAccount.contractId);
+          refreshedSummary = await refreshSummary(targetAccountId);
         }
       }
-      if (assignedRuleId === null) {
-        const existingMax = (refreshedSummary?.smartAccount.rules ?? []).reduce(
-          (max, r) => (r.id > max ? r.id : max),
-          0
-        );
-        assignedRuleId = existingMax + 1;
-      }
 
-      // Only replace stored ML-DSA keypair & rule ID AFTER add_context_rule succeeds on-chain
-      updateActiveAccount({
+      // Persist ONLY to targetAccountId (never activeAccount) so switching accounts mid-flight
+      // keeps A's recovery key on A and leaves B untouched. Never fabricate a rule ID if unresolved.
+      updateAccountById(targetAccountId, {
         mldsaKeypair: targetKeypair,
-        mldsaRuleId: assignedRuleId,
+        mldsaRuleId: assignedRuleId ?? undefined,
       });
-      setEphemeralMlDsa(null);
 
-      if (options?.isRotation) {
-        setPendingMldsaKeypair(null);
-        setRotateConfirmOpen(false);
-        setLastPqTransfer(null);
-        if (
-          options.previousRuleId !== null &&
-          options.previousRuleId !== undefined &&
-          options.previousRuleId !== assignedRuleId
-        ) {
-          setPreviousRotatedRuleId(options.previousRuleId);
+      if (isActiveAccountMatch(activeAccountIdRef.current, targetAccountId)) {
+        setEphemeralMlDsa(null);
+
+        if (options?.isRotation) {
+          setPendingMldsaKeypair(null);
+          setRotateConfirmOpen(false);
+          setLastPqTransfer(null);
+          if (
+            options.previousRuleId !== null &&
+            options.previousRuleId !== undefined &&
+            options.previousRuleId !== assignedRuleId
+          ) {
+            setPreviousRotatedRuleId(options.previousRuleId);
+          }
+        }
+
+        if (assignedRuleId !== null) {
+          setNotice({
+            tone: "success",
+            title: options?.isRotation
+              ? `New ML-DSA-65 Signer Active (Rule #${assignedRuleId})`
+              : `ML-DSA-65 Post-Quantum Signer Registered (Rule #${assignedRuleId})`,
+            message: options?.isRotation
+              ? `Switched your active local ML-DSA-65 key to Rule #${assignedRuleId}. You can remove the previous rule on-chain if you no longer need it.`
+              : `Attached Signer::External(MeridianMlDsaVerifier, sha256(pk)) alongside Rule #0 via gasless relayer. You can now authorize real Circle USDC transfers with ML-DSA-65.`,
+            txHash: res.hash,
+            explorerUrl: res.explorerUrl,
+          });
+        } else {
+          setNotice({
+            tone: "info",
+            title: options?.isRotation
+              ? "New ML-DSA-65 Signer Submitted (Awaiting Rule ID Confirmation)"
+              : "ML-DSA-65 Signer Submitted (Awaiting Rule ID Confirmation)",
+            message:
+              "Transaction confirmed on-chain and your local ML-DSA-65 key was saved, but RPC has not returned the new rule ID yet. Click Refresh to detect the confirmed rule ID before signing.",
+            txHash: res.hash,
+            explorerUrl: res.explorerUrl,
+          });
         }
       }
-
-      setNotice({
-        tone: "success",
-        title: options?.isRotation
-          ? `New ML-DSA-65 Signer Active (Rule #${assignedRuleId})`
-          : `ML-DSA-65 Post-Quantum Signer Registered (Rule #${assignedRuleId})`,
-        message: options?.isRotation
-          ? `Switched your active local ML-DSA-65 key to Rule #${assignedRuleId}. You can remove the previous rule on-chain if you no longer need it.`
-          : `Attached Signer::External(MeridianMlDsaVerifier, sha256(pk)) alongside Rule #0 via gasless relayer. You can now authorize real Circle USDC transfers with ML-DSA-65.`,
-        txHash: res.hash,
-        explorerUrl: res.explorerUrl,
-      });
     } catch (err) {
-      setNotice({
-        tone: "error",
-        title: options?.isRotation
-          ? "Failed to register new ML-DSA-65 key"
-          : "Failed to register ML-DSA-65 signer",
-        message:
-          err instanceof Error
-            ? err.message
-            : "add_context_rule failed on-chain. Your existing key was not modified.",
-      });
+      if (isActiveAccountMatch(activeAccountIdRef.current, targetAccountId)) {
+        setNotice({
+          tone: "error",
+          title: options?.isRotation
+            ? "Failed to register new ML-DSA-65 key"
+            : "Failed to register ML-DSA-65 signer",
+          message:
+            err instanceof Error
+              ? err.message
+              : "add_context_rule failed on-chain. Your existing key was not modified.",
+        });
+      }
     } finally {
-      setRegisteringPq(false);
+      if (registeringAccountRef.current === targetAccountId) {
+        registeringAccountRef.current = null;
+      }
+      if (isActiveAccountMatch(activeAccountIdRef.current, targetAccountId)) {
+        setRegisteringPq(false);
+      }
     }
   };
 
   const handleRemoveRuleById = async (ruleId: number) => {
     if (!activeAccount || !canSign || ruleId === 0) return;
-    setRemovingRuleId(ruleId);
-    setNotice(null);
-
+    const targetAccountId = activeAccount.contractId;
+    const capturedAccount = activeAccount;
+    const capturedEphemeral = ephemeralMlDsa;
     const ruleFromSummary =
       summary?.smartAccount.rules.find((r) => r.id === ruleId) ?? null;
 
+    removingRuleOpRef.current = { accountId: targetAccountId, ruleId };
+    setRemovingRuleId(ruleId);
+    setNotice(null);
+
     const cleanupRemovedRuleLocally = () => {
-      const matchesActiveLocalMldsa =
-        activeAccount.mldsaRuleId === ruleId ||
-        Boolean(
-          activeAccount.mldsaKeypair &&
-            ruleFromSummary?.signers.some(
-              (s) =>
-                s.role === "pq_recovery" &&
-                s.keyDataHex?.toLowerCase() ===
-                  activeAccount.mldsaKeypair?.keyHashHex?.toLowerCase()
-            )
-        );
-
-      if (matchesActiveLocalMldsa) {
-        updateActiveAccount({
-          mldsaKeypair: undefined,
-          mldsaRuleId: undefined,
-        });
-        setEphemeralMlDsa(null);
-        setLastPqTransfer(null);
-        setRotateConfirmOpen(false);
-      }
-
-      if (previousRotatedRuleId === ruleId) {
-        setPreviousRotatedRuleId(null);
-      }
-
-      if (getAgentSessionForRule(ruleId)) {
-        removeAgentSessionForRule(ruleId);
-      }
-
-      if (confirmRemoveRuleId === ruleId) {
-        setConfirmRemoveRuleId(null);
-      }
-      if (openRuleId === ruleId) {
-        setOpenRuleId(null);
-      }
-
-      setRecentlyRemovedRuleIds((prev) =>
-        prev.includes(ruleId) ? prev : [...prev, ruleId]
+      updateAccountById(targetAccountId, (prev) =>
+        clearRemovedRuleFromAccount(prev, ruleId, ruleFromSummary)
       );
+
+      if (getAgentSessionForRule(ruleId, targetAccountId)) {
+        removeAgentSessionForRule(ruleId, targetAccountId);
+      }
+
+      if (isActiveAccountMatch(activeAccountIdRef.current, targetAccountId)) {
+        const matchesActiveLocalMldsa =
+          shouldClearMlDsaForRemovedRule(
+            capturedAccount,
+            ruleId,
+            ruleFromSummary
+          ) ||
+          Boolean(
+            capturedEphemeral &&
+              ruleFromSummary?.signers.some(
+                (s) =>
+                  s.role === "pq_recovery" &&
+                  s.keyDataHex?.toLowerCase() ===
+                    capturedEphemeral.keyHashHex.toLowerCase()
+              )
+          );
+
+        if (matchesActiveLocalMldsa) {
+          setEphemeralMlDsa(null);
+          setLastPqTransfer(null);
+          setRotateConfirmOpen(false);
+        }
+
+        setPreviousRotatedRuleId((prev) => (prev === ruleId ? null : prev));
+        setConfirmRemoveRuleId((prev) => (prev === ruleId ? null : prev));
+        setOpenRuleId((prev) => (prev === ruleId ? null : prev));
+        setRecentlyRemovedRuleIds((prev) =>
+          prev.includes(ruleId) ? prev : [...prev, ruleId]
+        );
+      }
     };
 
     try {
       const call = buildRemoveContextRuleCall({
-        smartAccountId: activeAccount.contractId,
+        smartAccountId: targetAccountId,
         contextRuleId: ruleId,
       });
 
@@ -647,28 +683,36 @@ export function RecoveryPage() {
       });
 
       cleanupRemovedRuleLocally();
-      await refreshSummaryAfterTx(activeAccount.contractId, res.ledger);
+      await refreshSummaryAfterTx(targetAccountId, res.ledger);
 
-      setNotice({
-        tone: "success",
-        title: `Rule #${ruleId} removed on-chain`,
-        message: `Removed Rule #${ruleId} from your smart account via Rule #0 and cleaned up any matching local key reference.`,
-        txHash: res.hash,
-        explorerUrl: res.explorerUrl,
-      });
-    } catch (err) {
-      const confirmedGone = await verifyRuleRemovedOnChain(
-        ruleId,
-        activeAccount.contractId
-      );
-      if (confirmedGone) {
-        cleanupRemovedRuleLocally();
+      if (isActiveAccountMatch(activeAccountIdRef.current, targetAccountId)) {
         setNotice({
           tone: "success",
           title: `Rule #${ruleId} removed on-chain`,
-          message: `Verified on-chain that Rule #${ruleId} is no longer present on your smart account and refreshed your rules.`,
+          message: `Removed Rule #${ruleId} from your smart account via Rule #0 and cleaned up any matching local key reference.`,
+          txHash: res.hash,
+          explorerUrl: res.explorerUrl,
         });
-      } else {
+      }
+    } catch (err) {
+      // Only clear local ML-DSA / agent state if direct on-chain presence read
+      // definitively returns `status: "absent"` (never on `"present"`, `"unknown"`, or timeout).
+      const confirmedGone = await verifyRuleRemovedOnChain(
+        ruleId,
+        targetAccountId
+      );
+      if (confirmedGone) {
+        cleanupRemovedRuleLocally();
+        if (isActiveAccountMatch(activeAccountIdRef.current, targetAccountId)) {
+          setNotice({
+            tone: "success",
+            title: `Rule #${ruleId} removed on-chain`,
+            message: `Verified on-chain that Rule #${ruleId} is no longer present on your smart account and refreshed your rules.`,
+          });
+        }
+      } else if (
+        isActiveAccountMatch(activeAccountIdRef.current, targetAccountId)
+      ) {
         setNotice({
           tone: "error",
           title: `Failed to remove Rule #${ruleId}`,
@@ -679,39 +723,53 @@ export function RecoveryPage() {
         });
       }
     } finally {
-      setRemovingRuleId(null);
+      if (
+        removingRuleOpRef.current?.accountId === targetAccountId &&
+        removingRuleOpRef.current?.ruleId === ruleId
+      ) {
+        removingRuleOpRef.current = null;
+      }
+      if (isActiveAccountMatch(activeAccountIdRef.current, targetAccountId)) {
+        setRemovingRuleId(null);
+      }
     }
   };
 
   const handleCreateRecipient = async () => {
+    const targetAccountId = activeAccount?.contractId ?? null;
     setCreatingRecipient(true);
     setNotice(null);
     try {
       const res = await createSupplierFaucet(false);
-      setPqRecipient(res.publicKey);
       if (res.trustlineTx) {
         recordSessionTx({
           hash: res.trustlineTx,
           explorerUrl: res.explorerUrls.trustline ?? undefined,
           label: "Provision Real Testnet USDC Recovery Recipient",
           category: "faucet",
+          accountId: targetAccountId ?? undefined,
         });
       }
-      setNotice({
-        tone: "success",
-        title: "Real Testnet USDC Recipient Ready",
-        message: `Created ${res.publicKey.slice(0, 8)}... with an official Circle Testnet USDC trustline for your ML-DSA-65 transfer.`,
-        txHash: res.trustlineTx ?? res.friendbotTx ?? undefined,
-      });
+      if (activeAccountIdRef.current === targetAccountId) {
+        setPqRecipient(res.publicKey);
+        setNotice({
+          tone: "success",
+          title: "Real Testnet USDC Recipient Ready",
+          message: `Created ${res.publicKey.slice(0, 8)}... with an official Circle Testnet USDC trustline for your ML-DSA-65 transfer.`,
+          txHash: res.trustlineTx ?? res.friendbotTx ?? undefined,
+        });
+      }
     } catch (err) {
-      setNotice({
-        tone: "error",
-        title: "Could not provision Testnet recipient",
-        message:
-          err instanceof Error
-            ? err.message
-            : "POST /api/faucet/create-supplier failed.",
-      });
+      if (activeAccountIdRef.current === targetAccountId) {
+        setNotice({
+          tone: "error",
+          title: "Could not provision Testnet recipient",
+          message:
+            err instanceof Error
+              ? err.message
+              : "POST /api/faucet/create-supplier failed.",
+        });
+      }
     } finally {
       setCreatingRecipient(false);
     }
@@ -825,22 +883,35 @@ function formatPqTransferError(
       return;
     }
 
-    const availableUsdcRaw = summary ? BigInt(summary.balances.USDC.raw) : null;
+    const usdcBalance = summary?.balances.USDC;
+    const usdcUnavailable = isBalanceUnavailable(usdcBalance);
+    const availableUsdcRaw =
+      usdcBalance && !usdcUnavailable ? BigInt(usdcBalance.raw) : null;
     if (availableUsdcRaw !== null && stroops > availableUsdcRaw) {
       setNotice({
         tone: "error",
         title: "Insufficient USDC balance",
-        message: `You entered ${pqAmountUsdc.trim()} USDC, but your Smart Account currently holds ${Number(summary?.balances.USDC.formatted ?? "0").toFixed(2)} USDC available. No funds moved.`,
+        message: `You entered ${pqAmountUsdc.trim()} USDC, but your Smart Account currently holds ${Number(usdcBalance?.formatted ?? "0").toFixed(2)} USDC available. No funds moved.`,
       });
       return;
     }
 
+    const targetAccountId = activeAccount.contractId;
+    const targetRuleId = effectiveMldsaRuleId;
+    const targetKeypair = mldsaKeypair;
+    const capturedAmountUsdc = pqAmountUsdc.trim() || "0";
+    const capturedAvailableUsdc =
+      usdcBalance && !usdcUnavailable
+        ? Number(usdcBalance.formatted).toFixed(2)
+        : undefined;
+
+    sendingPqAccountRef.current = targetAccountId;
     setSendingPqTx(true);
     setNotice(null);
 
     try {
       const call = buildUsdcTransferCall({
-        from: activeAccount.contractId,
+        from: targetAccountId,
         to: target,
         amountStroops: stroops,
         contracts,
@@ -850,45 +921,52 @@ function formatPqTransferError(
         contractId: call.contractId,
         method: call.method,
         args: call.args,
-        ruleId: effectiveMldsaRuleId,
+        ruleId: targetRuleId,
         signerType: "mldsa",
-        mldsaKeypairOverride: mldsaKeypair,
+        mldsaKeypairOverride: targetKeypair,
         cpuLeeway: 2_000_000,
-        txLabel: `Post-Quantum ML-DSA-65 Transfer (${pqAmountUsdc} Circle USDC)`,
+        txLabel: `Post-Quantum ML-DSA-65 Transfer (${capturedAmountUsdc} Circle USDC)`,
         txCategory: "recovery",
       });
 
-      setLastPqTransfer({
-        txHash: res.hash,
-        explorerUrl: res.explorerUrl,
-        recipient: target,
-        amountUsdc: fromStroops(stroops, 7),
-        ruleId: effectiveMldsaRuleId,
-        sponsorMode: res.sponsorMode,
-      });
+      if (isActiveAccountMatch(activeAccountIdRef.current, targetAccountId)) {
+        setLastPqTransfer({
+          txHash: res.hash,
+          explorerUrl: res.explorerUrl,
+          recipient: target,
+          amountUsdc: fromStroops(stroops, 7),
+          ruleId: targetRuleId,
+          sponsorMode: res.sponsorMode,
+        });
 
-      setNotice({
-        tone: "success",
-        title: "Post-Quantum Authorized Circle USDC Transfer Confirmed!",
-        message: `Authorized exclusively by a 3,309-byte ML-DSA-65 signature (5,261-byte sigData incl. 1,952-byte public key; context "meridian-mldsa-v1") verified natively on Soroban Protocol 30 (CAP-87).`,
-        txHash: res.hash,
-        explorerUrl: res.explorerUrl,
-      });
+        setNotice({
+          tone: "success",
+          title: "Post-Quantum Authorized Circle USDC Transfer Confirmed!",
+          message: `Authorized exclusively by a 3,309-byte ML-DSA-65 signature (5,261-byte sigData incl. 1,952-byte public key; context "meridian-mldsa-v1") verified natively on Soroban Protocol 30 (CAP-87).`,
+          txHash: res.hash,
+          explorerUrl: res.explorerUrl,
+        });
+      }
     } catch (err) {
-      const formatted = formatPqTransferError(err, {
-        amountUsdc: pqAmountUsdc.trim() || "0",
-        availableUsdc: summary
-          ? Number(summary.balances.USDC.formatted).toFixed(2)
-          : undefined,
-      });
-      setNotice({
-        tone: "error",
-        title: formatted.title,
-        message: formatted.message,
-        rawDetails: formatted.rawDetails,
-      });
+      if (isActiveAccountMatch(activeAccountIdRef.current, targetAccountId)) {
+        const formatted = formatPqTransferError(err, {
+          amountUsdc: capturedAmountUsdc,
+          availableUsdc: capturedAvailableUsdc,
+        });
+        setNotice({
+          tone: "error",
+          title: formatted.title,
+          message: formatted.message,
+          rawDetails: formatted.rawDetails,
+        });
+      }
     } finally {
-      setSendingPqTx(false);
+      if (sendingPqAccountRef.current === targetAccountId) {
+        sendingPqAccountRef.current = null;
+      }
+      if (isActiveAccountMatch(activeAccountIdRef.current, targetAccountId)) {
+        setSendingPqTx(false);
+      }
     }
   };
 
@@ -930,27 +1008,31 @@ function formatPqTransferError(
   };
 
   const handleFundPasskeyAccount = async () => {
+    const targetAccountId = activeAccount?.contractId ?? null;
     setPasskeyBusy("fund");
     setNotice(null);
     try {
       const res = await fundActiveAccount("15");
-      noticeAccountRef.current = activeAccount?.contractId ?? null;
-      setNotice({
-        tone: "success",
-        title: `Funded ${res.usdcAmount} Testnet Circle USDC`,
-        message: `Added ${res.usdcAmount} Circle Testnet USDC to your active Passkey Smart Account.`,
-        txHash: res.transferTx,
-        explorerUrl: res.explorerUrls.transfer,
-      });
+      if (isActiveAccountMatch(activeAccountIdRef.current, targetAccountId)) {
+        setNotice({
+          tone: "success",
+          title: `Funded ${res.usdcAmount} Testnet Circle USDC`,
+          message: `Added ${res.usdcAmount} Circle Testnet USDC to your active Passkey Smart Account.`,
+          txHash: res.transferTx,
+          explorerUrl: res.explorerUrls.transfer,
+        });
+      }
     } catch (err) {
-      setNotice({
-        tone: "error",
-        title: "Testnet USDC funding failed",
-        message:
-          err instanceof Error
-            ? err.message
-            : "Could not fund Passkey Smart Account via /api/faucet/fund-account.",
-      });
+      if (isActiveAccountMatch(activeAccountIdRef.current, targetAccountId)) {
+        setNotice({
+          tone: "error",
+          title: "Testnet USDC funding failed",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Could not fund Passkey Smart Account via /api/faucet/fund-account.",
+        });
+      }
     } finally {
       setPasskeyBusy(null);
     }
@@ -1006,10 +1088,12 @@ function formatPqTransferError(
   const displayedRules =
     ruleView === "all" || inactiveRulesCount === 0 ? rules : activeRules;
 
+  const usdcBalanceUnavailable = isBalanceUnavailable(summary?.balances.USDC);
   const activeUsdcBalanceRaw = BigInt(summary?.balances.USDC.raw ?? "0");
   const showPasskeyTopUp = Boolean(
     activeAccount?.mode === "passkey" &&
       summary &&
+      !usdcBalanceUnavailable &&
       activeUsdcBalanceRaw === 0n
   );
 
@@ -1346,7 +1430,9 @@ function formatPqTransferError(
                           </label>
                           {summary ? (
                             <span className="text-[11px] tabular-nums text-subtle">
-                              Avail. {Number(summary.balances.USDC.formatted).toFixed(2)}
+                              {usdcBalanceUnavailable
+                                ? "Balance unavailable"
+                                : `Avail. ${Number(summary.balances.USDC.formatted).toFixed(2)}`}
                             </span>
                           ) : null}
                         </div>
@@ -1511,7 +1597,21 @@ function formatPqTransferError(
             description="This address doesn't expose smart account rules."
           />
         ) : (
-          <ul key={ruleView} className="stagger divide-y divide-line">
+          <>
+            {summary?.smartAccount.rulesComplete === false ? (
+              <div
+                role="status"
+                className="flex items-start gap-2.5 border-b border-line bg-warn-soft px-5 py-3 text-xs text-muted"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warn" />
+                <span>
+                  Some on-chain access rules couldn&apos;t be loaded from RPC (
+                  {summary.smartAccount.failedRuleReadCount ?? 1} read failed). Click
+                  Refresh to retry.
+                </span>
+              </div>
+            ) : null}
+            <ul key={ruleView} className="stagger divide-y divide-line">
             {displayedRules.map((rule) => {
               const open = openRuleId === rule.id;
               const confirmingRemove = confirmRemoveRuleId === rule.id;
@@ -1700,6 +1800,7 @@ function formatPqTransferError(
               );
             })}
           </ul>
+          </>
         )}
       </Card>
 
