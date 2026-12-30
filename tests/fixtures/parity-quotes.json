@@ -1,0 +1,12 @@
+{
+  "ledger": 6521286,
+  "reserveUsdc": "443675770",
+  "reserveEurc": "412805829",
+  "priceIn": "99979088876724",
+  "priceOut": "106260589015994",
+  "slippageBps": 250,
+  "quotes": [
+    { "amountIn": "4980666", "amountOut": "4569082", "minOut": "4569082" },
+    { "amountIn": "4980669", "amountOut": "4569083", "minOut": "4569084" }
+  ]
+}

@@ -498,10 +498,10 @@ impl StubSoroswapRouter {
                 .instance()
                 .get(&StubRouterKey::Reserves(a, b))
                 .unwrap_or_else(|| panic_with_error!(&e, StubRouterError::PairDoesNotExist));
-            // Exact Soroswap 0.30% constant-product formula:
-            let amount_in_with_fee = cur_in * 997;
+            // Soroswap rounds the fee up before computing the output.
+            let amount_in_with_fee = cur_in * 997 / 1000;
             let numerator = amount_in_with_fee * res_out;
-            let denominator = res_in * 1000 + amount_in_with_fee;
+            let denominator = res_in + amount_in_with_fee;
             cur_in = numerator / denominator;
             amounts.push_back(cur_in);
         }
@@ -1161,6 +1161,8 @@ fn swap_and_pay_supports_multi_hop_path_at_oracle_parity() {
         &path,
         &deadline,
     );
+    // Round the fee up on each hop. Deferring rounding pays one extra stroop.
+    assert_eq!(res.amount_out, 92_849_193);
     assert!(res.amount_out >= res.min_acceptable_out);
     assert_eq!(f.eurc.balance(&supplier), res.amount_out);
     assert_eq!(f.usdc.balance(&pair_usdc_xlm), amount_in);

@@ -145,8 +145,9 @@ function computeDynamicPayQuote(
   const reserveOut = BigInt(parityPool.reserves.eurcRaw || "0");
   if (reserveIn <= 0n || reserveOut <= 0n) return null;
 
-  const amountInWithFee = amountInRaw * 997n;
-  const denom = reserveIn * 1000n + amountInWithFee;
+  // Soroswap rounds the 0.3% fee up before computing the output.
+  const amountInWithFee = (amountInRaw * 997n) / 1000n;
+  const denom = reserveIn + amountInWithFee;
   if (denom <= 0n) return null;
   const amountOutRaw = (amountInWithFee * reserveOut) / denom;
 
@@ -156,7 +157,7 @@ function computeDynamicPayQuote(
   // Exact integer constant-product price impact matching server/indexer.mjs (excluding 0.30% fee)
   const priceImpactBps =
     reserveIn > 0n
-      ? Number((amountInWithFee * 10_000n) / (reserveIn * 1000n + amountInWithFee))
+      ? Number((amountInWithFee * 10_000n) / (reserveIn + amountInWithFee))
       : 10_000;
   const priceImpactPct = priceImpactBps / 100;
 

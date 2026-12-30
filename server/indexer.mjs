@@ -2177,17 +2177,19 @@ function parseSlippageBps(rawInput, defaultBps = 250) {
   return parsed;
 }
 
-function computeSoroswapV1AmountOut(amountInRaw, reserveInRaw, reserveOutRaw) {
+export function computeSoroswapV1AmountOut(amountInRaw, reserveInRaw, reserveOutRaw) {
   if (amountInRaw <= 0n || reserveInRaw <= 0n || reserveOutRaw <= 0n) {
     return 0n;
   }
-  const amountInWithFee = amountInRaw * 997n;
+  // Soroswap get_amount_out subtracts ceil(3 * input / 1000) before pricing.
+  // For positive amounts the remainder is floor(997 * input / 1000).
+  const amountInWithFee = (amountInRaw * 997n) / 1000n;
   const numerator = amountInWithFee * reserveOutRaw;
-  const denominator = reserveInRaw * 1000n + amountInWithFee;
+  const denominator = reserveInRaw + amountInWithFee;
   return denominator > 0n ? numerator / denominator : 0n;
 }
 
-function computeOracleFairAndMinOut(amountInRaw, priceIn, priceOut, slippageBps) {
+export function computeOracleFairAndMinOut(amountInRaw, priceIn, priceOut, slippageBps) {
   if (amountInRaw <= 0n || priceIn <= 0n || priceOut <= 0n) {
     return { fairOut: 0n, minOut: 0n };
   }
@@ -2349,12 +2351,12 @@ async function inspectSoroswapPool({
     500
   );
 
-  const reqAmountInWithFee = requestedAmountRaw * 997n;
+  const reqAmountInWithFee = (requestedAmountRaw * 997n) / 1000n;
   const reqPriceImpactBps =
     reserveUsdc > 0n
       ? Number(
           (reqAmountInWithFee * 10_000n) /
-            (reserveUsdc * 1000n + reqAmountInWithFee)
+            (reserveUsdc + reqAmountInWithFee)
         )
       : 10_000;
   const reqEffectiveDeviationBps =
